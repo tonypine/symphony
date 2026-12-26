@@ -1211,8 +1211,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   end
 
   # A sandbox may use every core of its host: the system splits them between the sandboxes that compete.
-  # Its memory is the room the host has for its tickets' sandboxes, of which its reserve is its own
-  # whatever the others use: the host's agent shares the room between the sandboxes that run at once.
+  # Its memory is the room the host has for its tickets' sandboxes, of which its reserve is guaranteed to it
+  # whatever the others use: while several run, the host's agent keeps each one's reserve from the others.
   # On a host nobody set limits on, or whose agent said nothing of its size yet, it gets what the
   # agent's slot is sized for.
   defp sandbox_limits(host_id) do

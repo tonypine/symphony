@@ -5971,7 +5971,9 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   cut off, it did not fail. No failed try is counted, no `run_failed` goes out, the run counts towards
   no dispatch loop and nobody is asked; the ticket's next run starts at once and, on the same host,
   goes on at the step the restart stopped, in that step's session. On another host it starts from the
-  ticket's pushed or saved work, as any run placed anew. A host that never comes back is a person's to
+  ticket's pushed or saved work, as any run placed anew. A run its host stopped for memory (section 10,
+  `ended_because: "out_of_memory"`, with `memory_used_mb` and `memory_guaranteed_mb`) was cut off the same way, but the
+  second of a ticket's runs in a row that ends so is a failed try. A host that never comes back is a person's to
   say: a stop of a run on a host silent past placement's window ends the run `stopped` at once; if the
   host comes back, its runner's revoked token stops it. A run whose reports Symphony has refused for
   ten minutes (it could not store them, the Run API's `503`, or their apply raised, its `500`; kept in
@@ -6163,10 +6165,14 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   allow. The wait is recorded on the ticket (`heavy_step.waiting` with what it waits for, such as "SY-12's build", then
   `heavy_step.started`) and MUST NOT count against the step's, the tool's or the turn's time limit. A host whose agent
   gives no turns runs the step at once, and its `heavy_step.started` says why (`without_turn`).
-- When the system kills a process of a step's command because the run used all of its memory, the step's reason MUST say
-  so, with the memory the run may use, decided from the sandbox's own count of such kills and never from an exit status
-  alone.
-- A run with no sandbox to go back to goes, of the hosts that can take it, to the Linux host where it gets the most memory,
+- The runs of a Linux host with limits share the memory it has for them. Each is guaranteed its reserve, and may use
+  whatever the others leave, what they do not use of their guarantees included. A run MUST NOT be stopped for memory while the host has some for its runs; once
+  it has none, the run furthest above what is guaranteed to it is stopped, whole, and never one that is within it, a
+  deployed site, a GitHub job or the agent. The run's end MUST say that the host ran out, what the run used and what was
+  guaranteed to it.
+- When the system kills a process of a step's command for memory, the step's reason MUST say so, with what the run used
+  and what is guaranteed to it, decided from the sandbox's own count of such kills and never from an exit status alone.
+- A run with no sandbox to go back to goes, of the hosts that can take it, to the Linux host with the most memory for it,
   then to the one with the most free places.
 - An agent's tool whose own code fails MUST record it on the ticket (`tool.crashed`: the tool, the `reference` its
   answer gives the agent, the error with its stack trace, secrets taken out), wherever the tool ran. An argument of

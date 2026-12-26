@@ -17,13 +17,13 @@ defmodule SymphonyElixir.Runner.MemoryKillsTest do
 
   # A host agent on a unix socket that answers one request with `body`.
   defp agent!(body) do
-    socket = Path.join("/tmp", "memory-share-#{System.unique_integer([:positive])}.sock")
+    socket = Path.join("/tmp", "run-memory-#{System.unique_integer([:positive])}.sock")
     {:ok, listener} = :gen_tcp.listen(0, [:binary, ifaddr: {:local, socket}, active: false])
     on_exit(fn -> File.rm(socket) end)
 
     spawn_link(fn ->
       {:ok, connection} = :gen_tcp.accept(listener)
-      {:ok, "GET /run/memory-share " <> _head} = :gen_tcp.recv(connection, 0)
+      {:ok, "GET /run/memory " <> _head} = :gen_tcp.recv(connection, 0)
       :ok = :gen_tcp.send(connection, "HTTP/1.1 200 OK\r\nContent-Length: #{byte_size(body)}\r\n\r\n#{body}")
     end)
 
@@ -40,9 +40,9 @@ defmodule SymphonyElixir.Runner.MemoryKillsTest do
     assert output |> String.split("\n") |> Enum.filter(&MemoryKills.memory_line?/1) |> length() == 1
 
     for {body, memory} <- [
-          {~s({"going_runs":2}), "this run may use 2,918 MB while 2 tickets run on this host"},
-          {~s({"going_runs":1}), "this run may use 2,918 MB, alone on this host"},
-          {~s({"going_runs":0}), "this run may use 2,918 MB"},
+          {~s({"going_runs":1,"guaranteed_mb":2048}), "this host ran out of memory for its runs: this one, alone there, used 2,918 MB and is guaranteed 2,048 MB"},
+          {~s({"going_runs":2,"guaranteed_mb":2048}), "this host ran out of memory for its runs: this one, with 2 tickets there, used 2,918 MB and is guaranteed 2,048 MB"},
+          {~s({"going_runs":0,"guaranteed_mb":0}), "this run may use 2,918 MB"},
           {"not found", "this run may use 2,918 MB"}
         ] do
       count!(cgroup, 1)

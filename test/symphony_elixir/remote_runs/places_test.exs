@@ -45,14 +45,14 @@ defmodule SymphonyElixir.RemoteRuns.PlacesTest do
     linux = put_in(host([], limits, %{"places_by_runs" => true}), [:last_report, "ram_gb"], 9.7)
     held = &%{"hst_1" => MapSet.new(&1)}
 
-    assert Places.run_memory_mb(linux, held.([])) == 7884
-    assert Places.run_memory_mb(linux, held.([{:ticket, "web-issue-1"}])) == 3942
-    assert Places.run_memory_mb(linux, held.([{:github_job, "job-1"}])) == 7884 - 3072
-    assert Places.run_memory_mb(linux, held.([{:ticket, "web-issue-1"}, {:ticket, "web-issue-2"}])) == 3072
+    assert Places.even_memory_part_mb(linux, held.([])) == 7884
+    assert Places.even_memory_part_mb(linux, held.([{:ticket, "web-issue-1"}])) == 3942
+    assert Places.even_memory_part_mb(linux, held.([{:github_job, "job-1"}])) == 7884 - 3072
+    assert Places.even_memory_part_mb(linux, held.([{:ticket, "web-issue-1"}, {:ticket, "web-issue-2"}])) == 3072
 
     # Not known, or shared by nobody: what one place holds.
-    assert Places.run_memory_mb(host([], Map.put(limits, :place_max_mb, 5000)), held.([])) == 5000
-    assert Places.run_memory_mb(host([], nil), held.([])) == 4096
+    assert Places.even_memory_part_mb(host([], Map.put(limits, :place_max_mb, 5000)), held.([])) == 5000
+    assert Places.even_memory_part_mb(host([], nil), held.([])) == 4096
   end
 
   test "tickets never take the place kept for GitHub" do

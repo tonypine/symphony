@@ -13,8 +13,8 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
       lib/x.ex", "4 type warnings in a.ts, b.ts, c.ts and 1 more", "1 generated file out of date: a.json", "the
       formatter could not read a.ts:3: Expected a semicolon"; a command whose output named no finding and a
       check that did not run say so;
-    * a command the system killed a process of for memory: "`typecheck` was stopped for memory: this run may use
-      2,918 MB while 2 tickets run on this host", beside the failed tests when there are some.
+    * a command the system killed a process of for memory: "`typecheck` was stopped for memory: this host ran
+      out of memory for its runs: this one, alone there, used 7,884 MB and is guaranteed 3,072 MB", beside the failed tests when there are some.
 
   A test tier that passed and ran no test, or not all it was given, says so ("Passed, no tests to
   run", `tests_passed/1`), and one names the tests that passed only when their runner ran them again. Nil when the outcome says no failure. The step's raw output stays its artifact, and its report

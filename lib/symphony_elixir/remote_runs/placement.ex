@@ -17,7 +17,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   it is, since that folder is the ticket's place there. A sandbox removed since
   (a `run.removed` that names that run: the ticket ended or started over) is nowhere any more, so
   the ticket is placed afresh like any other: on the enrolled host of the kind with a free slot where
-  the run gets the most memory (`Places.run_memory_mb/2`, for Linux VMs), then the one with the most free
+  an even part of the memory is the largest (`Places.even_memory_part_mb/2`, for Linux VMs), then the one with the most free
   slots, the oldest first on a tie, one that holds the pinned Claude Code before any that is still to
   fetch it. A run with a sandbox of its own (a pull request's run, whose
   sandbox is made for it and removed at its end) has no host to go back to, and is placed afresh too.
@@ -727,10 +727,10 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   defp room_rank({host, {free, _}}, held) when free > 0, do: {1, memory_rank(host, held), free}
   defp room_rank({_host, {_full, reason}}, _held), do: {0, nearness(reason), 0}
 
-  # The runs of a Linux VM share its memory, so the one with fewer tickets on it gives a run more. A ticket's VM on a
+  # The runs of a Linux VM share its memory, so the one with fewer tickets on it leaves a run more. A ticket's VM on a
   # Mac has a size of its own whatever else runs there: the free slots alone tell those hosts apart.
   defp memory_rank(%{last_report: %{"capacity" => %{"host_kind" => "linux"}}} = host, held),
-    do: Places.run_memory_mb(host, held)
+    do: Places.even_memory_part_mb(host, held)
 
   defp memory_rank(_mac, _held), do: 0
 

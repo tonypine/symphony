@@ -8,9 +8,9 @@ defmodule SymphonyElixir.Infrastructure.VmLimits do
   - `kept_for_github`: the places tickets never take. A ticket that waits for an answer keeps its place, so a GitHub job
     would otherwise wait as long;
   - `heavy_steps`: how many builds, test runs and the like run at the same time;
-  - `place_reserve_mb` and `place_max_mb`: the memory a place is counted with, which a ticket's run keeps whatever
-    the others use, and the most a GitHub job may use. A ticket's run may use all the VM has for its tickets
-    (`SymphonyElixir.Infrastructure.HostMemory.sandboxes_room_mb/3`), shared while several run;
+  - `place_reserve_mb` and `place_max_mb`: the memory a place is counted with, which is guaranteed to a ticket's
+    run whatever the others use, and the most a GitHub job may use. A ticket's run may use all the VM has for its tickets
+    (`SymphonyElixir.Infrastructure.HostMemory.sandboxes_room_mb/3`) that the others leave;
   - `free_memory_floor_mb`: the memory that stays free when work starts.
 
   They hold from the moment they are set: Symphony places by them (`SymphonyElixir.RemoteRuns.Places`), and the VM's
