@@ -3457,7 +3457,11 @@ exactly as before.
   again" or "Close it as it is"), and the ticket stays in the waiting state until they answer. That
   is so when the check answered `done: false` and carried nothing out, when none of the sub-tickets it
   wanted could be created, when the move to `Done` failed, and when the turn failed or could not be
-  read 2 times in a row (each counted in a status note).
+  read 2 times in a row (each counted in a status note). A check that answered `done: false` with a
+  `move` that sent the ticket on to another stage concluded, and nobody is asked: the ticket only
+  waited on what ended, and goes on with its own work. When that move is refused and the check
+  changed nothing else, Symphony asks. The check is also the look at each sub-ticket that ended, so
+  no `sub_ticket_ended` turn follows it for them.
 - **Waiting for the Conductor.** While no provider of `runs.conductor` can take a run (paused, or
   at its usage limit), a turn the ticket is owed waits, and the ticket says so in one status note
   per wait that names every provider of the list ("Waiting for the Conductor: Claude and OpenCode Go

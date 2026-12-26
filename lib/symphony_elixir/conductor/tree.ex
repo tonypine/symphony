@@ -113,7 +113,8 @@ defmodule SymphonyElixir.Conductor.Tree do
   the check answered that the ticket is not done and added nothing, when none of the sub-tickets it
   wanted could be created, when its `done` could not move the ticket, and when the turn itself
   failed or could not be read 2 times in a row (each counted by `checked/3`, a status note under
-  `final_check.try:<n>`).
+  `final_check.try:<n>`). A check whose own `move` sent the ticket on to another stage (a ticket that
+  only waited on what blocked it, with work of its own left) concluded: nobody is asked.
   """
 
   require Logger
@@ -715,7 +716,8 @@ defmodule SymphonyElixir.Conductor.Tree do
   # Only a final check that cannot run at all (the Conductor or its junction is off) is skipped, and
   # then a ticket that never had a sub-ticket or a merge waits for a person. A
   # ticket whose own pull request has not merged does not close: it waited on a sub-ticket that
-  # blocked it (TP-1692), and the turn on the sub-ticket that ended decides where it goes on.
+  # blocked it (TP-1692), and the turn on the sub-ticket that ended decides where it goes on. One that
+  # has no pull request yet reads as one built by its sub-tickets: its final check decides that.
   defp due_ended(%Issue{id: issue_id, sub_issues: sub_issues}, settings, unmerged) do
     cond do
       RunStore.merged_wait?(issue_id) != true and SubIssueWait.pull_request(issue_id) == :unmerged -> unmerged.()
@@ -842,7 +844,7 @@ defmodule SymphonyElixir.Conductor.Tree do
 
   defp turn?(settings, junction), do: settings.enabled == true and junction in settings.junctions
 
-  # The sub-tickets that ended and that no `sub_ticket_ended` turn was started for yet.
+  # The sub-tickets that ended and that no `sub_ticket_ended` or `final_check` turn was started for yet.
   defp unseen(%Issue{sub_issues: sub_issues} = issue, terminal_states, events) do
     open = MapSet.new(Issue.open_sub_issues(issue, terminal_states), & &1.id)
     seen = for %{type: "note", idempotency: @ended_key <> id} <- events, into: MapSet.new(), do: id
@@ -852,7 +854,7 @@ defmodule SymphonyElixir.Conductor.Tree do
   @doc """
   Whether the ticket `issue` is owed a `sub_ticket_ended` turn for a sub-ticket that blocked it
   (TP-1692), whatever its state and whatever holds it (a question, a pause): a blocker of it ended
-  and no such turn looked at it yet. A blocker is a sub-ticket a run or the Conductor filed to split
+  and neither such a turn nor a final check looked at it yet. A blocker is a sub-ticket a run or the Conductor filed to split
   off from it (`ticket.filed` of kind `split_off`) or one it holds a stored dependency on
   (`SymphonyElixir.RunStore.dependencies/1`). False while the Conductor or its `sub_ticket_ended`
   junction is off, for a ticket with no ended sub-ticket (read before any event is), and when its
@@ -948,8 +950,8 @@ defmodule SymphonyElixir.Conductor.Tree do
 
   @doc """
   Records each sub-ticket of `issue` that ended and was not looked at yet as seen (a status note
-  under `tree.ended:<its id>`), as the `sub_ticket_ended` turn that looks at them starts: one turn
-  is owed for them, whatever it answers.
+  under `tree.ended:<its id>`), as the turn that looks at them starts (`sub_ticket_ended`, or the
+  final check, which reads the whole tree): one turn is owed for them, whatever it answers.
   """
   @spec seen(String.t(), Issue.t(), Enumerable.t(String.t())) :: :ok
   def seen(repo_key, %Issue{id: issue_id} = issue, terminal_states) do
@@ -1272,7 +1274,9 @@ defmodule SymphonyElixir.Conductor.Tree do
   (`round_limit/2`), else `{:ask, :rounds, question}` is answered and nothing is added: the person
   decides. A check that concluded nothing (not done with nothing carried out, no sub-ticket it
   wanted could be created, or the move to `Done` failed) answers `{:ask, :stuck, question}`: the
-  ticket never closes on such a check.
+  ticket never closes on such a check. One not done whose answer holds a `move` answers `:ok` in
+  place of that question: the move is carried out after the tree, so `checked/3` reads whether the
+  ticket went on, and asks when it did not.
 
   An operation that can't be carried out (the ticket it names is not a sub-ticket of this one, or it
   ended, or the step failed) is left out, and why is said on the ticket (`not_done/5`), so the
@@ -1285,15 +1289,15 @@ defmodule SymphonyElixir.Conductor.Tree do
   and `recalibrate` (`(issue_id, ask event -> term)`, what a `rewrite` starts on the sub-ticket).
   """
   @spec apply(map(), map(), keyword()) :: :ok | {:ask, :rounds | :stuck, map()}
-  def apply(%{done: done, tree: operations}, %{junction: "final_check", issue: %Issue{id: issue_id} = issue} = ctx, opts) do
+  def apply(%{done: done, tree: operations} = answer, %{junction: "final_check", issue: %Issue{id: issue_id} = issue} = ctx, opts) do
     {adds, others} = Enum.split_with(operations, &(&1.op == "add"))
     carried = carry_out(others, @recalibration, ctx, opts)
 
     cond do
       adds == [] and done -> pass(ctx.repo_key, issue, opts)
       adds == [] and carried > 0 -> :ok
-      adds == [] -> {:ask, :stuck, stuck_question(issue_id, "it answered that the ticket is not done, and added no sub-ticket")}
-      true -> next_round(adds, ctx, opts)
+      adds == [] -> unless_moving(answer, {:ask, :stuck, stuck_question(issue_id, "it answered that the ticket is not done, and added no sub-ticket")})
+      true -> unless_moving(answer, next_round(adds, ctx, opts))
     end
   end
 
@@ -1301,6 +1305,10 @@ defmodule SymphonyElixir.Conductor.Tree do
     _carried = carry_out(operations, @recalibration, ctx, opts)
     :ok
   end
+
+  # Whether a check that changed no sub-ticket concluded nothing is known once its move is carried out.
+  defp unless_moving(%{move: %{}}, {:ask, :stuck, _question}), do: :ok
+  defp unless_moving(_answer, outcome), do: outcome
 
   # A final check's adds make the next round, within the rounds' limit.
   defp next_round(adds, %{issue: %Issue{id: issue_id}} = ctx, opts) do
@@ -1828,39 +1836,47 @@ defmodule SymphonyElixir.Conductor.Tree do
 
   @doc """
   Looks at what a `final_check` turn left: `before` holds whether it paused the ticket (`held`),
-  how many rounds were made when it started (`rounds`), when (`at`) and how the turn ended (`exit`).
-  A turn that closed the ticket, paused it, made a round or found a sub-ticket added meanwhile
-  changed something. Its answer is already the second one when the first concluded nothing: that
+  how many rounds were made when it started (`rounds`), when (`at`) and how the turn ended (`exit`,
+  `{:move, stage}` for an answer that moves the ticket to `stage`, once that move was tried).
+  A turn that closed the ticket or moved it to another stage, paused it, made a round or found a sub-ticket added meanwhile
+  changed something. One whose move left the ticket where it was, and that changed nothing else,
+  concluded nothing: `{:ask, :stuck, question}` is answered at once. Its answer is already the second one when the first concluded nothing: that
   one was given back to the Conductor in the same turn (`SymphonyElixir.Conductor.tend/4`). Any
   other did not finish and is counted, as a status note (see the module doc): the next poll tries once more, and after 2 in a
   row `{:ask, :stuck, question}` is answered, since the ticket never closes without its check.
   """
   @spec checked(String.t(), Issue.t(), map()) :: :ok | {:ask, :stuck, map()}
-  def checked(repo_key, %Issue{id: issue_id}, %{held: held, rounds: before, exit: exit} = left) do
+  def checked(repo_key, %Issue{id: issue_id} = issue, %{held: held, rounds: before, exit: exit} = left) do
     events = Facts.events(issue_id)
 
-    if held == :held or concluded?(issue_id, events, Map.get(left, :at)) or rounds(events) > before do
-      :ok
-    else
-      try = tries(events) + 1
-      key = "#{@final_try_key}#{keyed(events, @final_try_key) + 1}"
+    if held == :held or concluded?(issue, events, Map.get(left, :at)) or rounds(events) > before,
+      do: :ok,
+      else: unconcluded(exit, repo_key, issue_id, events)
+  end
 
-      if try < @final_tries do
-        note(repo_key, issue_id, "The final check did not finish (#{exit}). Symphony tries once more.", key)
-      else
-        note(repo_key, issue_id, "The final check did not finish, #{try} times in a row (#{exit}). Symphony asks what to do.", key)
-        {:ask, :stuck, stuck_question(issue_id, "the turn failed or its answer could not be read, #{try} times in a row")}
-      end
+  defp unconcluded({:move, stage}, _repo_key, issue_id, _events),
+    do: {:ask, :stuck, stuck_question(issue_id, "it answered that the ticket is not done, and its move to #{stage} moved nothing")}
+
+  defp unconcluded(exit, repo_key, issue_id, events) do
+    try = tries(events) + 1
+    key = "#{@final_try_key}#{keyed(events, @final_try_key) + 1}"
+
+    if try < @final_tries do
+      note(repo_key, issue_id, "The final check did not finish (#{exit}). Symphony tries once more.", key)
+    else
+      note(repo_key, issue_id, "The final check did not finish, #{try} times in a row (#{exit}). Symphony asks what to do.", key)
+      {:ask, :stuck, stuck_question(issue_id, "the turn failed or its answer could not be read, #{try} times in a row")}
     end
   end
 
   # A pass that found a sub-ticket added meanwhile settled the check (the ticket waits on that
-  # one), and so did a check that closed the ticket or changed its open sub-tickets.
-  defp concluded?(issue_id, events, since) do
+  # one), and so did a check that closed the ticket, moved it on from the state it was checked in
+  # or changed its open sub-tickets.
+  defp concluded?(%Issue{id: issue_id, state: state}, events, since) do
     since? = &(is_nil(since) or DateTime.compare(&1.at, since) != :lt)
 
     Enum.any?(events, &(keyed?(&1, @waits_key) and since?.(&1))) or
-      match?(%{phase: @done}, RunStore.get_ticket_state(issue_id)) or
+      match?(%{phase: phase} when is_binary(phase) and phase != state, RunStore.get_ticket_state(issue_id)) or
       Enum.any?(TicketPlan.versions(issue_id), &(String.starts_with?(Map.get(&1, :reason) || "", @recalibration) and since?.(&1)))
   end
 

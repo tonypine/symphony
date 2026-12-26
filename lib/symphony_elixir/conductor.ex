@@ -786,6 +786,7 @@ defmodule SymphonyElixir.Conductor do
   answer is carried out as it is recorded (`Tree.apply/3`). A final check whose answer concludes
   nothing (not done, nothing to add or change, no question) is given back to the Conductor once,
   inside the same turn and its time limit, and the second answer is the one carried out. A final
+  check whose `move` sent the ticket on to another stage concluded, and asks nobody. A final
   check that did not conclude never closes the ticket: one that did not finish is counted and tried
   once more, then the person is asked (`Tree.checked/3`). Always `:ok`. `opts`: `plan/4`'s and `run/3`'s.
   """
@@ -863,7 +864,8 @@ defmodule SymphonyElixir.Conductor do
     terminal_states = Config.settings_for_repo!(plan.repo_key).tracker.terminal_states
     # What ended is read before it is recorded as seen: the turn's facts name it (TP-1692).
     plan = if junction == @sub_ticket_ended, do: Map.put(plan, :ended, Tree.ended(issue, terminal_states)), else: plan
-    if junction != @final_check, do: Tree.seen(plan.repo_key, issue, terminal_states)
+    # The final check reads the whole tree, so what ended owes no second turn once the check moved the ticket on.
+    Tree.seen(plan.repo_key, issue, terminal_states)
     {exit, held, _route} = turn(plan, issue, opts)
     left = %{held: held, rounds: made, exit: exit, at: started}
     if junction == @final_check, do: ask_about(Tree.checked(plan.repo_key, issue, left), plan, issue)
@@ -1505,6 +1507,8 @@ defmodule SymphonyElixir.Conductor do
     do: if(why = waiting(reason), do: {:waiting, why}, else: exit)
 
   defp left({:ok, answer, _tokens}, exit, %{junction: @run_failed}, {:ok, phase}), do: if(why = unstopped(answer, phase), do: {:unstopped, why}, else: exit)
+  # A final check that moves the ticket concluded once the ticket is there (`Tree.checked/3`).
+  defp left({:ok, %{move: %{stage: stage}, ask_person: nil}, _tokens}, _exit, %{junction: @final_check}, _left), do: {:move, stage}
   defp left(_outcome, exit, _plan, _left), do: exit
 
   # What the answer decided that would have stopped the next run, and Symphony could not carry out.
