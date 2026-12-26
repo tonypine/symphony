@@ -2882,6 +2882,10 @@ The QA agent:
   names launch settings the app does not run in, and then it says so. A place's proof MUST use each of its
   params, so one record's page never passes for another's. An app that takes requests opens what one asks
   for as its first launch would (no filter, search, selection or sheet of before), and takes each once.
+- A `ui_find` nothing matches MUST answer a result, never a failed call: an empty list of elements, with
+  words that say so and the names on the screen most like the one asked for. It MUST stay a failed call when
+  nothing was searched (no app started, a refused argument, a `within` that names no element, an adapter's
+  failure). An action whose target nothing matches, and a wait whose element never shows, MUST fail.
 - An action's answer MUST say the screen changed, or did not, only where the adapter knows it, and
   otherwise leave it out.
 - A plan's new check on a client that declares places MUST name one (`setting.place`), and a place, a

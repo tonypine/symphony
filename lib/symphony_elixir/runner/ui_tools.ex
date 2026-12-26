@@ -52,6 +52,9 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   A name that matches nothing (`ui_find`, a target, `ui_wait_for`) answers with the names on the
   screen most like it, and the place it names when it names one (`SymphonyElixir.UiDriver.NearestNames`).
+  For `ui_find` that is a result, `elements` empty and `none` saying so: whether an element is there is what
+  it is asked. For a target and a wait it is an error, as what they were asked for was not done. An adapter
+  answers no match as `not_found` to all three.
 
   A tool's target may be a locator, as `ui_find` takes it: Symphony finds it and acts on the one
   match, else the one visible match (more is `invalid_params`, none `not_found`). Every picture says
@@ -1502,26 +1505,32 @@ defmodule SymphonyElixir.Runner.UiTools do
     %{"products" => products, "app" => "not started", "next" => "{{tool:ui_start_app}} starts a product's app; {{tool:ui_open}} then opens one of its places by name."}
   end
 
-  # Asked by role alone, which elements there are is the question, and that there are none is its answer:
-  # the same list as when there are some, empty. A name, a test id or a text says one is expected.
+  # Which elements there are is what a find is asked, and that there are none is its answer: the same list
+  # as when there are some, empty, with what was searched in words. Any other failure stays one.
   defp find_told(state, entry, locator) do
     by_role_alone? = not Enum.any?(~w(name test_id text), &is_map_key(locator, &1))
+    answer = act(state, entry, "find", locator, nil)
+    answer = if by_role_alone?, do: answer, else: found_by_part_of_name(answer, entry, locator)
 
-    case act(state, entry, "find", locator, nil) do
-      {{:error, "not_found", _detail}, _state} = not_found when by_role_alone? -> none_of_role(not_found, entry, locator)
-      answer -> found_by_part_of_name(answer, entry, locator)
+    with {{:error, "not_found", detail}, state} <- answer,
+         {{:ok, searched}, state} <- searched_element(state, entry, locator) do
+      none = if by_role_alone?, do: none_of_role(locator, searched), else: capitalized(detail)
+      {{:ok, %{"elements" => [], "none" => none}}, state}
     end
   end
 
-  # A handle that names no element is said as the adapter says it: nothing was searched.
-  defp none_of_role({_not_found, state} = answer, entry, %{"role" => role, "within" => handle}) do
-    case request(state, entry, "read", %{"handle" => handle}) do
-      {{:ok, %{"element" => element}}, state} -> {{:ok, %{"elements" => [], "none" => "No element of the role #{role}. #{NearestNames.describe_searched(handle, element)}"}}, state}
-      {_not_read, state} -> put_elem(answer, 1, state)
-    end
+  # The element a find was kept `within`, nil for the whole screen. A handle that names no element fails as
+  # the adapter says it: nothing was searched.
+  defp searched_element(state, entry, %{"within" => handle}) do
+    with {{:ok, %{"element" => element}}, state} <- request(state, entry, "read", %{"handle" => handle}), do: {{:ok, element}, state}
   end
 
-  defp none_of_role({_not_found, state}, _entry, %{"role" => role}), do: {{:ok, %{"elements" => [], "none" => "No element of the role #{role} is on the screen."}}, state}
+  defp searched_element(state, _entry, _locator), do: {{:ok, nil}, state}
+
+  defp none_of_role(%{"role" => role}, nil), do: "No element of the role #{role} is on the screen."
+  defp none_of_role(%{"role" => role, "within" => handle}, searched), do: "No element of the role #{role}. #{NearestNames.describe_searched(handle, searched)}"
+
+  defp capitalized(<<first::utf8, rest::binary>>), do: String.upcase(<<first::utf8>>) <> rest
 
   # The app as it runs, in the place's launch settings, then the place: opened and proved by the code
   # every platform shares, over the adapter's own calls.
@@ -1667,7 +1676,8 @@ defmodule SymphonyElixir.Runner.UiTools do
       [name] ->
         case request(state, entry, "find", %{locator | "name" => name}) do
           {{:ok, found}, state} -> {{:ok, Map.put(found, "matched_names", %{locator["name"] => name})}, state}
-          {_not_found, state} -> told_with_nearest(put_elem(not_found, 1, state), entry, locator, tree)
+          {{:error, "not_found", _detail}, state} -> told_with_nearest(put_elem(not_found, 1, state), entry, locator, tree)
+          failed -> failed
         end
 
       [_one, _other | _more] = names ->
@@ -3450,7 +3460,8 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_find",
-        "Elements matching a role, name, test id or text, with handles and frames: the first #{Protocol.find_limit()}, and more: true when others match (narrow with within, test_id or name). An element that has one says its url (where a link goes, the file an image shows), opens_new_tab and placeholder. With a role alone, none is an answer: elements is empty.",
+        "Elements matching a role, name, test id or text, with handles and frames: the first #{Protocol.find_limit()}, and more: true when others match (narrow with within, test_id or name). An element that has one says its url (where a link goes, the file an image shows), opens_new_tab and placeholder. " <>
+          "When nothing matches, elements is empty and none says so, with the names most like the one asked for: that an element is gone is an answer, not a failed call.",
         @locator
       )
 

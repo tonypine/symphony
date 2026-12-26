@@ -126,7 +126,8 @@ to `registry.yml`.
   call's error, with its reason. An action that gets no answer in time is a `timeout`.
 - A handle is valid for one view. After the view changes, the old handle answers `stale`; so does
   one whose element left the view (a closed menu's item, a removed row). `not_found` is a locator
-  nothing matches, never a handle.
+  nothing matches, never a handle; the runner then answers `ui_find` with an empty list, and refuses
+  an action's target or a wait.
 - `find` describes at most the first 20 elements its query matched (`FIND_LIMIT` in
   `lib/protocol.mjs`), with `more: true` when others matched too: ask the platform for no more
   than that where its query can stop early, and read their attributes with its bulk call where it
@@ -176,7 +177,7 @@ to `registry.yml`.
 An app's named places (the manifest's `ui.<platform>.places`) are opened, proved and listed by
 Symphony's shared code (`SymphonyElixir.UiDriver.PlaceOpening`) over the methods above: `open`,
 `find`, the actions and `status`. An adapter never hears of a place, so a new one has them all. The
-nearest names a `not_found` answers with are found there too (`SymphonyElixir.UiDriver.NearestNames`).
+nearest names told when nothing matches are found there too (`SymphonyElixir.UiDriver.NearestNames`).
 
 ## Capabilities
 

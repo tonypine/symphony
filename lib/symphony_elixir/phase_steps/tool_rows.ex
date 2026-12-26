@@ -106,7 +106,7 @@ defmodule SymphonyElixir.PhaseSteps.ToolRows do
     "ui_open" => {@app, "Opened a screen"},
     "ui_places" => {"list.bullet", "Listed the app's places"},
     "ui_look" => {"eye", "Looked at the screen"},
-    "ui_find" => {"scope", "Found on screen"},
+    "ui_find" => {"scope", "Searched the screen"},
     "ui_read" => {"text.viewfinder", "Read the screen"},
     "ui_measure" => {"ruler", "Measured the screen"},
     "ui_wait_for" => {"hourglass", "Waited on the screen"},
@@ -321,6 +321,9 @@ defmodule SymphonyElixir.PhaseSteps.ToolRows do
   defp fields_summary("ticket_record", %{"event" => %{"type" => type}}) when is_binary(type), do: String.replace(type, ".", " ")
   defp fields_summary("ticket_events", %{"events" => events}) when is_list(events), do: counted(length(events), "event")
   defp fields_summary("code_search", %{"matches" => matches}) when is_list(matches), do: counted(length(matches), "match")
+  defp fields_summary("ui_find", %{"elements" => []}), do: "nothing matches"
+  defp fields_summary("ui_find", %{"elements" => elements, "more" => true}) when is_list(elements), do: "more than " <> counted(length(elements), "element")
+  defp fields_summary("ui_find", %{"elements" => elements}) when is_list(elements), do: counted(length(elements), "element")
   defp fields_summary(_name, _fields), do: nil
 
   defp state(%{"state" => state}) when is_binary(state), do: String.downcase(state)
