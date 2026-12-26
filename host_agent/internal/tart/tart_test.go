@@ -271,7 +271,7 @@ func TestCreate(t *testing.T) {
 		t.Fatalf("owner %+v", vm.readOwner())
 	}
 	job, err := os.ReadFile(filepath.Join(vm.LaunchAgents, Label+".plist"))
-	if err != nil || !strings.Contains(string(job), "<string>/opt/homebrew/bin/tart</string>\n\t\t<string>run</string>\n\t\t<string>--no-graphics</string>\n\t\t<string>symphony-host</string>") ||
+	if err != nil || !strings.Contains(string(job), "<string>/opt/homebrew/bin/tart</string>\n\t\t<string>run</string>\n\t\t<string>--no-graphics</string>\n\t\t<string>--no-audio</string>\n\t\t<string>symphony-host</string>") ||
 		!strings.Contains(string(job), "<key>KeepAlive</key>\n\t<true/>") {
 		t.Fatalf("job %s, %v", job, err)
 	}

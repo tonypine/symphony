@@ -110,7 +110,7 @@ func (v *VM) setUp(ctx context.Context, script string, settings hostvm.Settings)
 		return false, fmt.Errorf("setting up the host VM: %w", err)
 	}
 	// Not kept alive: the guest shuts itself down at the end, and is copied as it is then.
-	command := []string{v.Tart, "run", "--no-graphics", ShareImages(v.ImagesDir), v.Name}
+	command := append(RunCommand(v.Tart), ShareImages(v.ImagesDir), v.Name)
 	if err := v.writeJobText(jobText(command, v.label(), v.runLog(), false)); err != nil {
 		return false, fmt.Errorf("setting up the host VM: %w", err)
 	}

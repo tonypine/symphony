@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/tart"
 )
 
 // fenceFlags have tart run the VM on softnet's network, which keeps it off the Mac (and so off every port the Mac
@@ -322,7 +324,7 @@ func (m *Machine) writeJob(name, disk string, options ...string) error {
 	if err := removeIfThere(m.runLog(name)); err != nil {
 		return fmt.Errorf("the job VM's log: %w", err)
 	}
-	command := append([]string{m.Tart, "run", "--no-graphics"}, fenceFlags...)
+	command := append(tart.RunCommand(m.Tart), fenceFlags...)
 	if disk != "" {
 		command = append(command, "--disk", disk)
 	}
