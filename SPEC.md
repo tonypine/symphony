@@ -3671,8 +3671,8 @@ Important nuance:
   `Rework` (one that started on that head) keeps turning up to `execution.limits.max_turns`, while a
   CI-caused one follows the exception above. In `CI Fix`, the first idle turn with checks pending
   on that head MUST end the run in a wait on CI (`{:ci_pending, info}`), which counts towards no
-  dispatch loop, and while the watcher's decision waits on those checks or reruns one no CI Fix run
-  MAY start. So MUST the first idle turn of a `CI Fix` run whose `HEAD` moved past the one it started
+  dispatch loop, and while the watcher's decision waits on those checks or reruns one, or was made
+  under a pause that has since ended, no CI Fix run MAY start. So MUST the first idle turn of a `CI Fix` run whose `HEAD` moved past the one it started
   on only by merging the base branch in, with nothing left uncommitted, whatever GitHub lists on that
   head yet: its head is pushed first, and the watcher reads the checks on it. Nor does it apply, outside `Rework`, to a run started by
   a CI failure once the PR head is the workspace `HEAD` and all its checks have passed: the red

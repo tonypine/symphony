@@ -256,7 +256,8 @@ instead (see [When CI keeps failing](#when-ci-keeps-failing)).
 While a `CI Fix` ticket's decision waits on CI (R23, R24), reruns a check (R19, R22, U2) or updates
 the branch from the base (R20a), or while the only failure is Symphony's runner's (R19c), no CI Fix
 run starts: there is nothing to repair yet, and the next decision returns the ticket (R25) or sends
-a fix run (R14, R21). Nor while GitHub has yet to say whether the PR can merge (R16), unless a fix is
+a fix run (R14, R21). Nor on a decision made while the ticket was paused (R4): it says nothing of the PR, and
+the pause may have ended because the checks went green, so the watcher reads the PR first. Nor while GitHub has yet to say whether the PR can merge (R16), unless a fix is
 pending on the head: a mergeability GitHub hasn't computed is never read as conflict-free, in any
 phase, so R25 returns a ticket only on a reading that says the PR can merge, and a timed read that
 finds it `unknown` reads the PR again within seconds. Nor once the CI Fix run sent on the decision ended:

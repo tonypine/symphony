@@ -195,7 +195,8 @@ defmodule SymphonyElixir.PrWatch do
   person's answer (R6). A ticket the watcher hasn't decided on yet waits for it. `CI Fix` runs unless
   the decision waits on CI or reruns a check (R19, R22, R23, R24, U2), or the only failure is
   Symphony's runner's (R19c): with its checks still to report there is nothing to repair yet, and the next decision returns the ticket (R25) or sends a fix run
-  (R14, R21). Nor while GitHub has yet to say whether the PR can merge (R16) with no fix pending on
+  (R14, R21). Nor on a decision made while the ticket was paused (R4), which says nothing of its PR: the pause may have
+  ended because the checks went green. Nor while GitHub has yet to say whether the PR can merge (R16) with no fix pending on
   it: the next read says whether there is a conflict to fix. A fix pending on the head (decided, its
   run not ended) still starts its run, but once that run ended the decision is older than its end: the watcher's next read
   settles it first. With no decision on it, a CI Fix run still starts. In every
@@ -240,6 +241,9 @@ defmodule SymphonyElixir.PrWatch do
   end
 
   defp gated_phase(_state, _settings), do: nil
+
+  # Made under a pause, the decision says nothing of the PR: once the pause is off, the watcher reads the PR first.
+  defp gate(:ci_fix, %{decision: %{rule: "R4"}}), do: "its pause just ended; the PR watcher reads its PR first"
 
   # A decision the watcher holds back for a slot holds the run back in every gated phase: the
   # orchestrator gives the ticket its slot first, and the watcher acts on its next read.
