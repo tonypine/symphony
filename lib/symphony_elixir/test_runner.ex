@@ -60,7 +60,7 @@ defmodule SymphonyElixir.TestRunner do
   alias SymphonyElixir.ProjectFiles
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.RepoManifest.{ShellOperators, Toolchain}
-  alias SymphonyElixir.Runner.SecretRedaction
+  alias SymphonyElixir.Runner.{MemoryKills, SecretRedaction}
   alias SymphonyElixir.TestRunner.{Adapter, ExitStatus, ExUnit, GoTest, Gradle, Jest}
   alias SymphonyElixir.TestRunner.{Playwright, PythonUnittest, SwiftPackage, Vitest}
   alias SymphonyElixir.Workspace
@@ -88,7 +88,8 @@ defmodule SymphonyElixir.TestRunner do
   non-zero with no failing test read), `:no_result` when it is not (the command timed out, its tool
   is missing, it could not run or start). A runner whose `coverage` is on that exited non-zero with
   every test passed and named a gap failed its coverage check of what changed: its error says so (`coverage_gap`).
-  `exit_status` is the command's, when it ended with one.
+  `exit_status` is the command's, when it ended with one. One with `stopped_for_memory` failed as the system killed a
+  process of it (`SymphonyElixir.Runner.MemoryKills`): its reason says so.
   """
   @type runner_error :: %{
           required(:runner) => String.t(),
@@ -96,7 +97,8 @@ defmodule SymphonyElixir.TestRunner do
           required(:lines) => [String.t()],
           required(:ended) => :failed | :no_result,
           optional(:exit_status) => integer(),
-          optional(:coverage_gap) => true
+          optional(:coverage_gap) => true,
+          optional(:stopped_for_memory) => true
         }
 
   @typedoc "Why a command that passed has no counts: it had no test to run, or its results could not be read."
@@ -688,6 +690,7 @@ defmodule SymphonyElixir.TestRunner do
 
         outcome
         |> not_reached(result, command, finished, toolchain)
+        |> say_stopped_for_memory(result, command)
         |> keep_failed_output(command_line, printed(result))
       else
         {:error, reason} ->
@@ -725,6 +728,20 @@ defmodule SymphonyElixir.TestRunner do
 
   defp finished_with(finished, {:ok, {output, status}}), do: Map.merge(finished, %{output: output, exit_status: status})
   defp finished_with(finished, _no_end), do: finished
+
+  # A process killed for memory is why a command failed: its error says so, beside its failed tests when it has some.
+  defp say_stopped_for_memory(outcome, {:ok, {output, status}}, command) do
+    case MemoryKills.split(output) do
+      {_output, nil} ->
+        outcome
+
+      {_output, memory} ->
+        error = command |> runner_error("stopped for memory: #{memory}", output, :failed) |> Map.merge(%{exit_status: status, stopped_for_memory: true})
+        %{outcome | errors: [error | Enum.reject(outcome.errors, &(&1.ended == :failed))]}
+    end
+  end
+
+  defp say_stopped_for_memory(outcome, _no_end, _command), do: outcome
 
   # Takes what a command that did not pass is not known to have reached out of what passed.
   defp not_reached(%{results: {_counts, _failures, _duration_ms}} = outcome, {:ok, {output, status}}, command, finished, toolchain) when status != 0 do
@@ -832,10 +849,17 @@ defmodule SymphonyElixir.TestRunner do
 
       case runner.(step["run"], step_dir, Map.merge(env, Map.get(step, "env", %{})), max(deadline - System.monotonic_time(:millisecond), 1)) do
         {:ok, {_output, 0}} -> :ok
-        {:ok, {output, status}} -> {:failed_before, step["run"], "`#{step["run"]}` failed before the tests (exit status #{status})", output, status}
+        {:ok, {output, status}} -> {:failed_before, step["run"], "`#{step["run"]}` #{failed_before(output, status)}", output, status}
         {:timeout, output} -> {:failed_before, step["run"], "`#{step["run"]}` stopped before the tests with no result", output, :no_result}
         {:error, reason} -> {:failed_before, step["run"], "`#{step["run"]}` could not run: #{FailureCause.describe(reason)}", "", :no_result}
       end
+    end
+  end
+
+  defp failed_before(output, status) do
+    case MemoryKills.split(output) do
+      {_output, nil} -> "failed before the tests (exit status #{status})"
+      {_output, memory} -> "was stopped for memory before the tests: #{memory}"
     end
   end
 

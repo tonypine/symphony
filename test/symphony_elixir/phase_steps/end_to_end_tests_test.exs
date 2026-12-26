@@ -207,6 +207,14 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
       refute Enum.any?(events("step.started"), &(&1.payload.step_id == "handoff"))
     end
 
+    test "a suite a process of which was killed for memory says so in the step's reason", ctx do
+      web_suite!(ctx.repo, "printf 'Killed\\n\\nThe system stopped a process of this command for memory: this run may use 3,345 MB.\\n'; exit 137\n")
+
+      assert {:turn, %{id: "code"}, _output} = walk(context(ctx, ["web/e2e.sh"], []))
+      assert [%{outcome: "failed", reason: reason}] = completed()
+      assert reason == "Failed: the web-e2e suite (playwright) exited 137: stopped for memory: this run may use 3,345 MB"
+    end
+
     test "a run on no macOS host's desktop leaves its desktop suite to CI: skipped alone, said in the output beside the others", ctx do
       assert {:turn, %{id: "handoff"}, nil} = walk(context(ctx, ["macos/Sources/Home.swift"], []))
 

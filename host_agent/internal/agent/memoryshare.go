@@ -59,17 +59,21 @@ func (r *Runs) shareMemory(ctx context.Context, arriving *sandbox.Spec) {
 	if arriving != nil {
 		floors = append(floors, arriving.Limits.MemoryReservationMB)
 	}
+	goingRuns := len(going)
+	if arriving != nil && !slices.Contains(going, arriving.SandboxKey()) {
+		goingRuns++
+	}
 	fair := capacity.FairShares(room, floors)
 	for index, key := range resized {
 		parts[key] = fair[index]
-		if err := driver.HoldMemory(ctx, sandbox.Sandbox{Key: key}, fair[index]); err != nil {
+		if err := driver.HoldMemory(ctx, sandbox.Sandbox{Key: key}, fair[index], goingRuns); err != nil {
 			r.Log.Printf("sandbox %s not held to %d MB of the host's memory: %v", key, fair[index], err)
 		}
 	}
 	if arriving != nil {
 		part := fair[len(fair)-1]
 		parts[arriving.SandboxKey()] = part
-		arriving.Limits.MemoryMB = part
+		arriving.Limits.MemoryMB, arriving.Limits.GoingRuns = part, goingRuns
 		if !slices.Contains(going, arriving.SandboxKey()) {
 			going = append(going, arriving.SandboxKey())
 			slices.Sort(going)

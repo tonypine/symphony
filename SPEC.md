@@ -6151,6 +6151,11 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   allow. The wait is recorded on the ticket (`heavy_step.waiting` with what it waits for, such as "SY-12's build", then
   `heavy_step.started`) and MUST NOT count against the step's, the tool's or the turn's time limit. A host whose agent
   gives no turns runs the step at once, and its `heavy_step.started` says why (`without_turn`).
+- When the system kills a process of a step's command because the run used all of its memory, the step's reason MUST say
+  so, with the memory the run may use, decided from the sandbox's own count of such kills and never from an exit status
+  alone.
+- A run with no sandbox to go back to goes, of the hosts that can take it, to the Linux host where it gets the most memory,
+  then to the one with the most free places.
 - An agent's tool whose own code fails MUST record it on the ticket (`tool.crashed`: the tool, the `reference` its
   answer gives the agent, the error with its stack trace, secrets taken out), wherever the tool ran. An argument of
   another shape than the tool's schema gives (text where an object or a list goes) MUST be refused in words that name

@@ -82,6 +82,26 @@ defmodule SymphonyElixir.RemoteRuns.Places do
   end
 
   @doc """
+  The memory one more ticket's run would be held to on the Linux VM `host`, its app services included, in MB: an even part
+  of the room the host has for its tickets' sandboxes (`SymphonyElixir.Infrastructure.HostMemory.sandboxes_room_mb/3`) with
+  the tickets `held` says are there, less the reserve of each GitHub job beyond the places kept for them, and never less
+  than a run's own reserve. The host's agent shares the room so while each run needs little. A host nobody set limits on,
+  or whose memory is not known, gives each run what one place holds.
+  """
+  @spec run_memory_mb(map(), holders()) :: pos_integer()
+  def run_memory_mb(host, held) do
+    with %VmLimits{} = limits <- VmLimits.read(host),
+         promises when is_list(promises) <- read_promises(host),
+         room_mb when is_integer(room_mb) <- HostMemory.sandboxes_room_mb(host, limits, promises) do
+      %{ticket: tickets, github_job: github_jobs} = taken(host, held, nil)
+      unkept_jobs_mb = max(github_jobs - limits.kept_for_github, 0) * limits.place_reserve_mb
+      max(div(room_mb - unkept_jobs_mb, tickets + 1), limits.place_reserve_mb)
+    else
+      _not_set_or_known -> VmLimits.of(host).place_max_mb
+    end
+  end
+
+  @doc """
   How many more macOS VMs the Mac `mac` runs now, whether a ticket's or a repository's job VM; nil for one whose agent takes
   no ticket, which says nothing of its places.
   """

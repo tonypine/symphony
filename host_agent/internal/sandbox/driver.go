@@ -68,11 +68,12 @@ type MemoryKills interface {
 // MemoryShares is a driver whose sandboxes share the host's memory: one alone may use all the host has for sandboxes
 // (Limits.MemoryMB of a spec that reserves), and while several run each is held to its part of it.
 type MemoryShares interface {
-	// MemoryNeededMB is the least the sandbox can be held to now, in MB: what it and its app services use and a margin
-	// to grow in, never less than its reserve. False for a sandbox it can't be read of: one not made yet, or stopped.
+	// MemoryNeededMB is the least the sandbox can be held to now, in MB: what it uses and a margin to grow in, the same
+	// of its app services, never less than its reserve. False for a sandbox it can't be read of: one not made yet, or stopped.
 	MemoryNeededMB(ctx context.Context, sandbox Sandbox) (int, bool)
-	// HoldMemory holds the sandbox, its app services included, to memoryMB from now on.
-	HoldMemory(ctx context.Context, sandbox Sandbox, memoryMB int) error
+	// HoldMemory holds the sandbox, its app services included, to memoryMB from now on, while goingRuns runs, its own
+	// included, share the host's memory.
+	HoldMemory(ctx context.Context, sandbox Sandbox, memoryMB, goingRuns int) error
 }
 
 // RunnerEnd is how a runner's process ended: its exit status as the system says it ("exit status
@@ -301,6 +302,9 @@ type Limits struct {
 	CPUs                float64 `json:"cpus"`
 	MemoryMB            int     `json:"memory_mb"`
 	MemoryReservationMB int     `json:"memory_reservation_mb"`
+	// GoingRuns is how many runs, this one included, shared the host's memory when the agent last worked their parts
+	// out: the agent's own, never a spec's. Zero where nothing is shared.
+	GoingRuns int `json:"-"`
 }
 
 // Toolchain is what the repository manifest's toolchain says a sandbox needs.

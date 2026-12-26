@@ -15,6 +15,12 @@ defmodule SymphonyElixir.PhaseSteps.StepSentenceTest do
     assert StepSentence.tests(%{failures: [failure(nil), failure(nil)], errors: []}) == "2 tests failed: test"
   end
 
+  test "tests that failed beside a process killed for memory say so" do
+    killed = "stopped for memory" |> error() |> Map.put(:stopped_for_memory, true)
+    assert StepSentence.tests(%{failures: [failure("test/a_test.exs:4")], errors: [error("not reached"), killed]}) == "1 test failed: test/a_test.exs:4; exunit: stopped for memory"
+    assert StepSentence.tests(%{failures: [], errors: [killed]}) == "exunit: stopped for memory"
+  end
+
   test "SY-17: a test that failed beside the others and passed alone says so" do
     unsteady = failure("test/linear/audit_test.exs:416", %{unsteady: true})
 
