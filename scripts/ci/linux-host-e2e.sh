@@ -114,10 +114,13 @@ wait_line() {
   log "no ready line in $file:"; cat "$file" >&2; return 1
 }
 
+# A control request. One Symphony refuses fails as before, and says what Symphony answered.
 control() {
   method="$1" path="$2"; shift 2
-  curl -fsS -X "$method" -H "Authorization: Bearer $(cat "$work/state/control_token")" \
-    -H 'content-type: application/json' "$engine/api/v1/control/$path" "$@"
+  answer="$(curl -sS --fail-with-body -X "$method" -H "Authorization: Bearer $(cat "$work/state/control_token")" \
+    -H 'content-type: application/json' "$engine/api/v1/control/$path" "$@")" \
+    || { status=$?; printf 'linux-host-e2e: %s control/%s was refused: %s\n' "$method" "$path" "$answer" >&2; return "$status"; }
+  printf '%s\n' "$answer"
 }
 
 ticket_events() {

@@ -35,6 +35,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
     Store
   }
 
+  alias SymphonyElixir.Config
+  alias SymphonyElixir.RemoteRuns.RepoClone
   alias SymphonyElixir.TicketEvents
 
   @memory_steps_mb [128, 256, 384, 512, 1024, 2048, 4096]
@@ -72,11 +74,14 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
   # What the page starts with
 
   @doc """
-  What a new environment of the repository starts with, or the one with `environment_id` as it is saved. `memory_steps` and
+  What a new environment of the repository starts with, or the one with `environment_id` as it is saved, with the services
+  of the manifest on the base branch's newest commit (the origin is asked first). `memory_steps` and
   `storage_limit_steps` are the limits a person can choose, in MB: of a size limit, none below what the live version has.
   """
   @spec setup(String.t(), String.t() | nil) :: {:ok, map()} | {:error, term()}
   def setup(repository_id, environment_id) do
+    fetch_base(repository_id)
+
     with {:ok, manifest} <- manifest(repository_id),
          {:ok, saved} <- saved(repository_id, environment_id) do
       domains = domains()
@@ -101,6 +106,14 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
     with {:error, sentence} <- EnvironmentServices.read_manifest(repository_id) do
       {:error, {:cannot_save, [sentence]}}
     end
+  end
+
+  # Asks the origin for the base branch's newest commit, as a deploy's plan does, so the form a person opens and
+  # the draft that is saved read the manifest as it was merged, not as the clone last had it. A fetch that fails
+  # leaves what the clone has: the plan says the newest commit could not be read. `check/1` asks nothing: the
+  # page calls it while a person types.
+  defp fetch_base(repository_id) do
+    with {:ok, clone} <- RepoClone.path(repository_id), do: RepoClone.fetch_base(clone, Config.base_branch(repository_id))
   end
 
   defp saved(repository_id, environment_id), do: Store.read(fn -> read_saved(repository_id, environment_id) end)
@@ -462,12 +475,14 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
   # Saving it
 
   @doc """
-  Saves `draft`, which `by` made, when nothing stands in its way, and answers the environment with its revision. A new one
+  Saves `draft`, which `by` made, when nothing stands in its way, and answers the environment with its revision. Its services
+  are checked against the manifest on the base branch's newest commit (the origin is asked first). A new one
   is created, not deployed: its memory counts as taken on its host from then on. One saved as it is already stays as it is.
   """
   @spec save(t(), String.t() | nil) :: {:ok, %{environment: map(), revision: map()}} | {:error, term()}
   def save(draft, by) do
     now = DateTime.utc_now()
+    fetch_base(draft.repository_id)
 
     with {:ok, resolved} <- resolve(draft),
          by_others = records_by_others(resolved),

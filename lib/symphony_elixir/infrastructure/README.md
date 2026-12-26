@@ -243,7 +243,8 @@ the memory limit of each service and the address of each web app that is on. Onl
 another, and not the last one. A part of the manifest that another service `needs` can't be off either.
 
 `EnvironmentDraft.check/1` is the one place that says what is wrong: the page asks it while a person types, the save and the
-agent's tool go through it. An address is refused when another environment has it, or a DNS record Symphony did not make.
+agent's tool go through it. The form's setup and the save ask the origin for the base branch's newest commit first, as a deploy's
+plan does, so a service a merge just added to the manifest is there; the check asks nothing, and reads what the clone has. An address is refused when another environment has it, or a DNS record Symphony did not make.
 
 **Memory.** `HostMemory.promises/1` lists who was promised what of a host: each environment the sum of its limits (or
 what its live version was started with, while that is more), from the moment it is saved. The connector takes 256 MB and each ticket 4 GB. The

@@ -295,6 +295,20 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraftTest do
     assert {:ok, _saved} = EnvironmentDraft.save(sized.(51_200), "tony")
   end
 
+  test "the form and a save read the manifest as it was just merged, which the clone has not fetched; a check while typing asks nothing", world do
+    DeployWorld.commit!(world.upstream, DeployWorld.file_storage_manifest(), "File storage")
+    draft = DeployWorld.draft(world, "production")
+    with_storage = %{draft | services: Map.put(draft.services, "file-storage", %{})}
+
+    assert EnvironmentDraft.check(with_storage) == {:error, {:cannot_save, ["The manifest has no service file-storage."]}}
+    assert {:ok, %{revision: revision}} = EnvironmentDraft.save(with_storage, "tony")
+    assert revision.services["file-storage"] == %{"memory_mb" => 256, "storage_limit_mb" => 5120}
+
+    DeployWorld.commit!(world.upstream, DeployWorld.manifest(), "No file storage")
+    assert {:ok, setup} = EnvironmentDraft.setup("shop", nil)
+    refute Enum.any?(setup.services, &(&1.name == "file-storage"))
+  end
+
   test "an environment that is none or another repository's, a repository with nothing to deploy, and no domain account", world do
     assert EnvironmentDraft.setup("shop", "env_none") == {:error, {:not_found, "env_none"}}
     other = SavedEnvironments.save!("blog", "live", %{host_id: world.host.id})
