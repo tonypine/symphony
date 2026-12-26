@@ -34,9 +34,8 @@ defmodule SymphonyElixirWeb.RepositoryPauseStateTest do
     ]
 
     snapshot = %{running: [], retrying: [], rate_limits: nil, repositories: repositories, dispatch_skipped: skipped}
-    {:ok, pid} = SnapshotOrchestrator.start_link(snapshot)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
-    pid
+    # Each under the test's supervisor, which stops it: one linked to the test may be gone before an exit callback asks.
+    start_supervised!({SnapshotOrchestrator, snapshot}, id: make_ref())
   end
 
   test "the state payload shows the pause on the paused repository only, and not every repository is paused", %{pause: pause} do
