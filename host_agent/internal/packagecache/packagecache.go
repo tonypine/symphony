@@ -214,27 +214,43 @@ func (c *Cache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if wanted.neverChanges && c.serveCopy(w, r, wanted) {
 		return
 	}
-	going := c.join(wanted)
-	select {
-	case <-going.begun:
-	case <-r.Context().Done():
+	got, brokeBefore, answered := c.shareRead(w, r, wanted)
+	if brokeBefore {
+		// The registry broke off before this request could read any of it: that failure is the earlier requests', and
+		// this one gets a read of its own.
+		got, _, answered = c.shareRead(w, r, wanted)
+	}
+	if answered {
 		return
 	}
-	if going.coming != nil && c.serveComing(w, r, wanted, going.coming) {
-		return
-	}
-	select {
-	case <-going.done:
-	case <-r.Context().Done():
-		return
-	}
-	switch got := going.answer; {
+	switch {
 	case got.refusal != nil:
 		got.refusal.write(w)
 	case got.kept && c.serveCopy(w, r, wanted):
 	default:
 		c.relay(w, r, wanted, nothingSent)
 	}
+}
+
+// shareRead joins the read of wanted and answers the request from it as it comes. When it could not, it gives the read's
+// answer once it ended, and whether the read broke off before the request could read any of it. A request whose client went
+// is answered.
+func (c *Cache) shareRead(w http.ResponseWriter, r *http.Request, wanted file) (got answer, brokeBefore, answered bool) {
+	going := c.join(wanted)
+	select {
+	case <-going.begun:
+	case <-r.Context().Done():
+		return answer{}, false, true
+	}
+	if going.coming != nil && c.serveComing(w, r, wanted, going.coming) {
+		return answer{}, false, true
+	}
+	select {
+	case <-going.done:
+	case <-r.Context().Done():
+		return answer{}, false, true
+	}
+	return going.answer, going.coming != nil && going.answer.refusal != nil, false
 }
 
 // serveCopy answers with the copy of wanted, false when there is none that is whole.
