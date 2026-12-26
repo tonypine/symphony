@@ -4155,7 +4155,8 @@ the Needs Decision hold and the self-heal lane, GitHub calls through `AutoMerge`
   Once the base is green and the same head reads as a plain failure, R20a updates its branch from
   the base (the same update-branch call, no agent run) instead of rerunning the check (R22) or
   sending it to `CI Fix` (R21); the next rules read the new head, so only a head still red after the
-  update goes to `CI Fix`. A head GitHub can't update loses the mark and follows R22 and R21.
+  update goes to `CI Fix`. A head GitHub can't update loses the mark, MUST be read
+  again at once, and follows R22 and R21.
 - A check that failed for Symphony's own runner, not for the code (the runner or its VM broke, or the job
   filled a disk of the runner's, as the runner's record says), MUST NOT count as a failed check: no rerun
   (R22), no `CI Fix` run (R21), no attempt spent. While Symphony's own rerun of the job is to report, or

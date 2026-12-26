@@ -104,7 +104,11 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
 
     defdelegate list_open_pull_requests(pr_url, opts), to: FakeGitHub
 
-    def update_branch(pr_url, head, _opts), do: send(Application.fetch_env!(:symphony_elixir, :pr_watch_test_pid), {:update_branch, pr_url, head}) && :ok
+    def update_branch(pr_url, head, _opts) do
+      send(Application.fetch_env!(:symphony_elixir, :pr_watch_test_pid), {:update_branch, pr_url, head})
+      if head == "sha-up-to-date", do: {:error, {:gh_failed, [], 1, "HTTP 422: merge-commit has no new commits"}}, else: :ok
+    end
+
     def rerun_failed(run_id, _opts), do: send(Application.fetch_env!(:symphony_elixir, :pr_watch_test_pid), {:rerun_failed, run_id}) && :ok
     def cancel_stale_runs(_pr_url, head, _opts), do: send(Application.fetch_env!(:symphony_elixir, :pr_watch_test_pid), {:cancel_stale_runs, head}) && {:ok, []}
   end
@@ -1232,6 +1236,38 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       assert %{decision: %{rule: "R22", kind: :rerun_failed}, facts: %Facts{base_held: false}} = watch(repo_key, "1")
       refute_received {:update_branch, _url, _head}
     end
+  end
+
+  test "a branch already up to date with its green base is read again at once, and its failed check reruns", %{repo_key: repo_key} do
+    write_workflow_file!(Workflow.workflow_file_path(), ci: %{enabled: true})
+    issues!([repo_key |> with_pr(issue("1", "Merging"), 1)])
+    test_pid = self()
+    timer = fn message, delay_ms -> send(test_pid, {:timer, message, delay_ms}) && make_ref() end
+    pid = start_repo!(repo_key, github: BaseFixGitHub, timer: timer)
+    url = pr_url(1)
+
+    red = fn kind ->
+      checks = [%{name: "checks", run_id: "52"}]
+      failed = %{red_kind: kind, failing_check: "checks", failed_checks: checks, check_names: ["checks"]}
+      reads!(%{url => {:ok, read_of(url, Map.merge(failed, %{head_sha: "sha-up-to-date", ci: :red}))}})
+    end
+
+    red.(:also_red_on_base)
+    assert {:ok, _summary} = Repo.poll(pid)
+    assert %{decision: %{rule: "R23"}} = watch(repo_key, "1")
+    refute_received {:timer, :reread, _delay_ms}
+
+    red.(:failure)
+    capture_log(fn -> assert {:ok, _summary} = Repo.poll(pid) end)
+    assert_received {:update_branch, ^url, "sha-up-to-date"}
+    assert %{decision: %{rule: "R20a", kind: :wait}} = watch(repo_key, "1")
+    assert_received {:timer, :reread, 1_000}
+
+    send(pid, :reread)
+    assert %{rereads: []} = :sys.get_state(pid)
+    assert_received {:rerun_failed, "52"}
+    assert %{decision: %{rule: "R22", kind: :rerun_failed}} = watch(repo_key, "1")
+    refute_received {:timer, :reread, _delay_ms}
   end
 
   describe "a check GitHub left running after it finished (TP-1426)" do

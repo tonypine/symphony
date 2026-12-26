@@ -79,7 +79,8 @@ defmodule SymphonyElixir.PrWatch.Repo do
   GitHub's webhook deliveries come in through `ingest/3` (`SymphonyElixir.PrWatch.Ingest`): a
   delivery patches the records it names (`source: :webhook`) and they are read again 3 seconds
   later (the confirm read), or, for a push to their base, one by one 1 second apart (a PR whose
-  mergeability GitHub hasn't computed yet is read again after the others, up to 5 times). A confirm read
+  mergeability GitHub hasn't computed yet is read again after the others, up to 5 times). A PR whose
+  branch GitHub did not update from its green base (R20a) is read again 1 second later too. A confirm read
   is a tick of those PRs only: it decides and acts as a timed tick does, keeping the landing order
   of the last one, unless one of them conflicts, waits on its competitors, or is `BEHIND` and last
   waited on a PR ahead of it: then it reads every watched PR and the open PRs, as a timed tick, so
@@ -489,6 +490,11 @@ defmodule SymphonyElixir.PrWatch.Repo do
     reread(state, unknown)
   end
 
+  # A branch GitHub did not update from its green base (R20a) has its failed checks rerun by the next
+  # read (R22), and no delivery brings one: nothing changed on GitHub.
+  defp reread_not_updated(state, written),
+    do: reread(state, for({entry, %{decision: %{rule: "R20a", kind: :wait}}} <- written, do: entry.issue.id))
+
   defp arm_reread(%{rereads: [_ | _], reread_timer: nil} = state), do: %{state | reread_timer: timer(state, :reread, @reread_gap_ms)}
   defp arm_reread(state), do: state
 
@@ -545,9 +551,11 @@ defmodule SymphonyElixir.PrWatch.Repo do
       race = race(watched, reads, pulls, members, now)
       watched = Enum.map(watched, &settle(&1, pulls, Map.get(landings, &1.issue.id), race, state, settings))
       seen = {if(mode == :record, do: :record, else: seen_source(scope)), now}
-      {watches, health} = write_all(in_scope(watched, decided), {reads, landings, pulls}, race, seen, state, settings)
+      written = in_scope(watched, decided)
+      {watches, health} = write_all(written, {reads, landings, pulls}, race, seen, state, settings)
       state = put_health(state, fn _health -> Health.learn_url(health, repository_url(watched)) end)
       clear_left(records, watched, state)
+      state = reread_not_updated(state, Enum.zip(written, watches))
       state = if scope == :all, do: %{state | held: Map.take(state.held, Enum.map(watched, & &1.issue.id))}, else: state
       if scope == :all and Keyword.get(state.opts, :app_release, false), do: poll_release(state, now)
       summarize(scope, watched, reads, settings, report_red_bases(watches, state), now)
