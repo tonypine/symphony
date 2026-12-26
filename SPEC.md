@@ -4337,6 +4337,11 @@ every published build.
 - One fix ticket is open per repo and workflow. While it is, the workflow's next failure adds its
   evidence to it as a comment and leaves it where it is in the queue; a redelivery of the run and attempt already added adds nothing. A failure
   after the ticket is terminal files a new one.
+- Once the ticket has the failure of a run's first attempt, GitHub MUST be asked to run the failed jobs
+  again, once: nothing else runs the workflow on `main` before the next merge, and a pull request red on
+  the same check waits for `main` (R23), so each would wait for the other. A rerun GitHub refuses MUST be
+  said on the ticket's history. A later attempt that fails is not run again. The `release` workflow has
+  its own rule, next.
 - The release build watch names the gate's failed job and step from the same jobs API, with the
   jobs' times, so a job that only waited on a failed one is not the one named. A gate's job that failed
   for its Symphony runner MUST be left out in the same way: when nothing else failed, no fix ticket is

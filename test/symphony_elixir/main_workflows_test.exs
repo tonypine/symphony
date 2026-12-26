@@ -126,8 +126,13 @@ defmodule SymphonyElixir.MainWorkflowsTest do
   defp jobs(jobs), do: {Jason.encode!(%{jobs: jobs}), 0}
 
   # `gh` as GitHub answers the failed attempt's jobs, a job's log, the commit and its pull requests.
+  # A rerun it is asked for is told to the test.
   defp gh(overrides \\ %{}) do
     fn
+      ["run", "rerun" | rerun], _opts ->
+        send(test_pid(), {:rerun, rerun})
+        Map.get(overrides, :rerun, {"", 0})
+
       ["api", "repos/acme/symphony/actions/runs/" <> _jobs], _opts ->
         Map.get(overrides, :jobs, jobs([job("release gate", "Test the update")]))
 
@@ -835,6 +840,28 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       assert MainWorkflows.failed(%{}, opts) == {:error, :invalid_build}
       put_fix("sandbox-ci", %{red: true})
       assert MainWorkflows.red_workflows(opts) == []
+    end
+
+    test "the failed jobs of a first attempt run again once, and a rerun that fails too is left for the fix", %{opts: opts} do
+      opts = Keyword.put(opts, :gh_runner, gh_jobs(coverage_failed()))
+      capture_log(fn -> assert deliver(event(%{run_attempt: 1}), opts) == :started end)
+      assert_received {:rerun, [@run_id, "--failed", "-R", @repo]}
+      put_issue("TP-1520", "Todo")
+
+      capture_log(fn -> assert deliver(event(%{run_attempt: 2}), opts) == :started end)
+      assert_received {:attach, "TP-1520", _body}
+      refute_received {:rerun, _run}
+    end
+
+    test "a rerun GitHub refuses is logged and said on the fix ticket's history", %{opts: opts} do
+      put_issue("TP-1520", "Todo")
+      refused = {"HTTP 403: Resource not accessible by personal access token", 1}
+      opts = Keyword.put(opts, :gh_runner, gh(%{jobs: coverage_failed(), rerun: refused}))
+      log = capture_log(fn -> assert deliver(event(%{run_attempt: 1}), opts) == :started end)
+      assert log =~ "GitHub did not run the failed jobs of The workflow backend-ci on"
+
+      assert [text] = for(%{payload: %{text: text}} = event <- Facts.events("id-TP-1520"), RunNote.note?(event), text =~ "run the failed jobs", do: text)
+      assert text =~ "and it did not. GitHub answered: HTTP 403: Resource not accessible"
     end
 
     test "a run on another branch, a pull request's, a cancelled, a release, or another repository's files nothing", %{opts: opts} do
