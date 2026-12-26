@@ -1471,17 +1471,22 @@ defmodule SymphonyElixir.Infrastructure do
     end
   end
 
-  @doc "Makes a password for each application secret of `names` Symphony has none of."
+  @doc "Makes a password, or a key, for each application secret of `names` Symphony has none of."
   @spec generate_passwords([String.t()]) :: :ok | error()
   def generate_passwords(names) when is_list(names) do
     names
     |> Enum.reject(&application_secret?/1)
     |> Enum.reduce_while(:ok, fn name, :ok ->
-      case put_secret("application_secret", name, random()) do
+      case put_secret("application_secret", name, generated(name)) do
         {:ok, _secret_id} -> {:cont, :ok}
         error -> {:halt, error}
       end
     end)
+  end
+
+  # An access key ID is a name, which the file storage's server also keeps on disk: letters and digits only.
+  defp generated(name) do
+    if String.ends_with?(name, "/FILE_STORAGE_ACCESS_KEY_ID"), do: Base.encode32(:crypto.strong_rand_bytes(20)), else: random()
   end
 
   @doc "What a driver is called with for the domain account `account_id`: its credentials and its provider."
@@ -2294,6 +2299,7 @@ defmodule SymphonyElixir.Infrastructure do
          carries_removals: true_or_nil(attr(report, :carries_removals)),
          removals: EnvironmentRemoval.read_report(attr(report, :removals)),
          stopping: texts_or_nil(attr(report, :stopping)),
+         file_storage: file_storage(attr(report, :file_storage)),
          usage: ServiceUsage.read_report(attr(report, :usage)),
          usage_minutes: UsageMinute.read_report(attr(report, :usage_minutes)),
          vm_diagnostics: UsageFiles.read_diagnostics(attr(report, :vm_diagnostics)),
@@ -2318,6 +2324,11 @@ defmodule SymphonyElixir.Infrastructure do
   end
 
   defp job_vm_fence(_none), do: nil
+
+  # Whether the host can hold a site's file storage, and the disk it has to give; nil from an agent before it.
+  defp file_storage(%{"ready" => true, "room_gb" => room_gb}) when is_integer(room_gb), do: %{"ready" => true, "room_gb" => room_gb}
+  defp file_storage(%{"ready" => false} = readiness), do: %{"ready" => false, "reason" => text_or_nil(readiness["reason"]) || "its agent did not say why"}
+  defp file_storage(_none), do: nil
 
   # Kept only when the agent lists its VMs: that is how an agent that tells one from another is known.
   defp listed_vms(host_vms, entries) when is_list(host_vms), do: Enum.map(entries, & &1.vm)
@@ -2378,6 +2389,7 @@ defmodule SymphonyElixir.Infrastructure do
           |> put_present("carries_removals", report.carries_removals)
           |> put_present("host_manifest_id", report.host_manifest_id)
           |> put_present("stopping", report.stopping)
+          |> put_present("file_storage", report.file_storage)
           |> put_present("usage", report.usage && Map.take(report.usage, ["now", "storage_mb"]))
           |> Map.merge(%{"deploys" => report.deploys.deploys, "adopted" => report.deploys.adopted, "removals" => report.removals})
 

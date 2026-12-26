@@ -257,6 +257,14 @@ private struct ServiceCard: View {
                             drawnOpen: still.openMenu == .memoryLimit(name), items: limitItems
                         )
                     }
+                    if let storageLimit = form.storageLimitsMB[name] {
+                        fact("Size limit") {
+                            ChoicePopUp(
+                                label: "\(name) size limit", value: MemoryText.limit(storageLimit), drawnOpen: still.openMenu == .storageLimit(name),
+                                items: storageLimitItems(storageLimit)
+                            )
+                        }
+                    }
                 }
             }
             .padding(.horizontal, tokens.cardPadding)
@@ -278,6 +286,12 @@ private struct ServiceCard: View {
         let steps = form.setup?.memoryStepsMB ?? []
         return (steps.contains(limit) ? steps : (steps + [limit]).sorted()).map { step in
             MenuItem(MemoryText.limit(step), checked: step == limit) { actions.changeForm { $0.choose(memoryMB: step, of: service.name) } }
+        }
+    }
+
+    private func storageLimitItems(_ limit: Int) -> [MenuItem] {
+        form.storageLimitStepsMB(of: service.name).map { step in
+            MenuItem(MemoryText.limit(step), checked: step == limit) { actions.changeForm { $0.choose(storageLimitMB: step, of: service.name) } }
         }
     }
 

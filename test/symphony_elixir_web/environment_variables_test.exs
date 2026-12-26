@@ -230,6 +230,19 @@ defmodule SymphonyElixirWeb.EnvironmentVariablesTest do
     assert EnvironmentVariables.missing(DeployWorld.environment(world), []) == []
   end
 
+  test "what file storage gives is shown: where it is as it is, its keys as secrets", world do
+    DeployWorld.commit!(world.upstream, DeployWorld.file_storage_manifest(), "With files")
+    :ok = RepoClone.fetch_newest(Path.join(world.root, "clone"), "main")
+
+    assert for(%{"from" => "file-storage"} = given <- page(world)["variables"]["given"], do: {given["name"], given["value"], given["secret"], given["services"]}) == [
+             {"FILE_STORAGE_ACCESS_KEY_ID", nil, true, ["api"]},
+             {"FILE_STORAGE_BUCKET", "files", false, ["api"]},
+             {"FILE_STORAGE_ENDPOINT", "http://file-storage:7070", false, ["api"]},
+             {"FILE_STORAGE_REGION", "us-east-1", false, ["api"]},
+             {"FILE_STORAGE_SECRET_ACCESS_KEY", nil, true, ["api"]}
+           ]
+  end
+
   test "a web app with no address yet gives a variable with no value", world do
     DeployWorld.save_unchecked!(world, %{services: ["site", "api"], addresses: %{}})
     assert %{"value" => nil, "secret" => false, "from" => "address"} = hd(page(world)["variables"]["given"])

@@ -172,6 +172,12 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
     /// The services that run: the live version's own, else those saved.
     public var runningServices: Set<String> { Set(live?.services ?? revision.map { Array($0.memoryLimitsMB.keys) } ?? []) }
 
+    /// The storage limits its live version runs with: one can only grow from there.
+    public var appliedStorageLimitsMB: [String: Int] {
+        guard live != nil else { return [:] }
+        return Dictionary(services.compactMap { service in service.storageLimitMB.map { (service.name, $0) } }, uniquingKeysWith: { first, _ in first })
+    }
+
     /// The hostnames it answers at, or will once it is deployed.
     public var hostnames: [String] { addresses.isEmpty ? (revision?.addresses.values.map(\.name).sorted() ?? []) : addresses }
 

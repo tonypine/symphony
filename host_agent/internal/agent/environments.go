@@ -101,6 +101,29 @@ func (a *Agent) converge(ctx context.Context, m manifest.Manifest, changed bool)
 	return err
 }
 
+// restoreVolumes mounts the volumes with a size limit again after the host's restart, and starts what waits for them:
+// beside the passes, which need Symphony's answer, and again every Interval until all of them are.
+func (a *Agent) restoreVolumes(ctx context.Context) {
+	told := ""
+	for {
+		a.converging.Lock()
+		err := a.applier.RestoreVolumes(ctx)
+		a.converging.Unlock()
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		if err.Error() != told {
+			told = err.Error()
+			a.Log.Printf("the volumes at the agent's start: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(a.Interval):
+		}
+	}
+}
+
 func splitWritable(all []manifest.SiteData) (writable, others []manifest.SiteData) {
 	for _, data := range all {
 		if data.State == manifest.SiteDataWritable {
@@ -213,6 +236,9 @@ func (a *Agent) putDeploys(report *manifest.Report) {
 	report.Adopted = a.adopted.reports
 	report.MovesSites, report.SiteData = true, a.adopted.siteData
 	a.adopted.mu.Unlock()
+	if a.VM == nil {
+		report.FileStorage = apply.ReadFileStorageReadiness()
+	}
 	a.putLeaving(report)
 }
 

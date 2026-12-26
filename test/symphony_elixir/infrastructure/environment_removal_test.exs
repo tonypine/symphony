@@ -201,7 +201,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemovalTest do
 
   test "its secrets go, and no other environment's", world do
     SavedEnvironments.save!("shop", "other", %{host_id: world.host.id})
-    :ok = Infrastructure.generate_passwords(["shop/production/POSTGRES_PASSWORD", "shop/other/POSTGRES_PASSWORD"])
+    names = ~w(POSTGRES_PASSWORD FILE_STORAGE_ACCESS_KEY_ID FILE_STORAGE_SECRET_ACCESS_KEY)
+    :ok = Infrastructure.generate_passwords(["shop/other/POSTGRES_PASSWORD" | for(name <- names, do: "shop/production/" <> name)])
     {:ok, _environment} = EnvironmentRemoval.start(world.environment_id, @asked)
     assert advance(world) == :ended
     assert [%{name: "shop/other/POSTGRES_PASSWORD"}] = Store.read(fn -> Enum.filter(Store.all(Secret), &(&1.kind == "application_secret" and &1.name =~ "shop/")) end)

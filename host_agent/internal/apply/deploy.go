@@ -215,7 +215,10 @@ func (d *Deployer) start(ctx context.Context, deploy manifest.Deploy, projects e
 		if deploy.Data == "" {
 			return nil
 		}
-		return d.healthy(ctx, deploy.Data, d.DataWithin)
+		if err := d.healthy(ctx, deploy.Data, d.DataWithin); err != nil {
+			return err
+		}
+		return d.makeBucket(ctx, deploy.Data)
 	}); err != nil {
 		return err
 	}
@@ -336,6 +339,21 @@ func (d *Deployer) healthy(ctx context.Context, name string, within time.Duratio
 			return err
 		}
 	}
+}
+
+// makeBucket has the file storage of the data project, when it has one, hold the bucket the app uses.
+func (d *Deployer) makeBucket(ctx context.Context, data string) error {
+	err := d.Applier.ensureBucket(ctx, data)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	// The server's own words, without its keys.
+	project := manifest.Project{Name: data}
+	secrets, _ := filepath.Glob(filepath.Join(d.Applier.Root, data, "secrets", "*"))
+	for _, secret := range secrets {
+		project.Secrets = append(project.Secrets, manifest.Secret{File: filepath.Join("secrets", filepath.Base(secret))})
+	}
+	return failed("", "The file storage's bucket could not be made: %s", d.redactor(project)(err.Error()))
 }
 
 // migrate runs the deploy's migration once.

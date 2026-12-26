@@ -390,6 +390,21 @@ func TestAServiceIsAddedBesideTheRunningOnesWhichKeepRunning(t *testing.T) {
 	}
 }
 
+func TestAServiceWhoseImageIsPinnedByDigestIsLeftAsItIsWhenAskedForAgain(t *testing.T) {
+	f := setup(t)
+	services := appServices{ticket: "formbricks-SY-1", limits: slot}
+	pinned := "versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158"
+	fileStorage := []uisession.Service{{Name: "file-storage", Image: pinned, Port: 7070}}
+	for range 2 {
+		if err := services.Add(context.Background(), fileStorage); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if started := f.linesStarting(t, "run -d "); len(started) != 1 || !strings.HasSuffix(started[0], " "+pinned) {
+		t.Fatalf("started %q", started)
+	}
+}
+
 func TestAnAddedImageIsOneOfDockerHubOrOneTheSpecNames(t *testing.T) {
 	for image, registry := range map[string]string{
 		"redis:7":                        "",

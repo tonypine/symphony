@@ -406,7 +406,7 @@ defmodule SymphonyElixir.QaSeedTest do
     assert [host] = Infrastructure.list_hosts()
 
     assert [preview, production] = "symphony" |> Infrastructure.environments() |> Enum.sort_by(& &1.environment.name)
-    assert %{"status" => "draft", "live" => nil, "current_revision" => %{"addresses" => %{"site" => %{"name" => "preview.symphony-qa.dev"}}}, "memory_mb" => 2048} = Payload.environment(preview)
+    assert %{"status" => "draft", "live" => nil, "current_revision" => %{"addresses" => %{"site" => %{"name" => "preview.symphony-qa.dev"}}}, "memory_mb" => 2304} = Payload.environment(preview)
     assert %{"live" => %{"title" => "Search looks at" <> _}, "deploy" => %{"state" => "failed", "output" => "Error: " <> _}} = Payload.environment(production)
     assert {:ok, page} = Infrastructure.environment("env_qa_production")
     assert %{"services" => [_api, _postgres, _site]} = Payload.environment_page(page, %{problem: nil, list: []}, nil)

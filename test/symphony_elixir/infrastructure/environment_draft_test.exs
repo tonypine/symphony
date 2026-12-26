@@ -262,6 +262,53 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraftTest do
     assert revision.services["postgres"] == %{"memory_mb" => 1024}
   end
 
+  test "file storage has a size limit of 5 GB, one of the steps, kept when none is sent and never less than what is live", world do
+    merge!(world, DeployWorld.file_storage_manifest())
+
+    storage = fn id ->
+      {:ok, setup} = EnvironmentDraft.setup("shop", id)
+      limits = for %{storage_limit_mb: mb, name: name} when mb != nil <- setup.services, do: {name, mb}
+      {setup.storage_limit_steps, limits}
+    end
+
+    steps = [1024, 2048, 5120, 10_240, 20_480, 51_200, 102_400]
+    assert storage.(nil) == {steps, [{"file-storage", 5120}]}
+    draft = DeployWorld.draft(world, "production")
+    sized = fn size -> %{draft | services: %{"site" => %{}, "file-storage" => %{"storage_limit_mb" => size}, "postgres" => %{"storage_limit_mb" => 1024}}} end
+
+    for size <- [3000, "5 GB"] do
+      assert EnvironmentDraft.check(sized.(size)) ==
+               {:error, {:cannot_save, ["The size limit of file-storage must be one of 1 GB, 2 GB, 5 GB, 10 GB, 20 GB, 50 GB, 100 GB."]}}
+    end
+
+    assert {:ok, %{revision: revision}} = EnvironmentDraft.save(sized.(20_480), "tony")
+    assert revision.services["file-storage"] == %{"memory_mb" => 256, "storage_limit_mb" => 20_480}
+    assert revision.services["postgres"] == %{"memory_mb" => 1024}
+    # Nothing runs with it yet, so it may still go down.
+    assert %{can_save: true} = check!(sized.(1024))
+    assert {:ok, %{revision: kept}} = EnvironmentDraft.save(draft, "tony")
+    assert kept.services["file-storage"]["storage_limit_mb"] == 20_480
+
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    assert storage.(world.environment_id) == {[20_480, 51_200, 102_400], [{"file-storage", 20_480}]}
+    assert EnvironmentDraft.save(sized.(10_240), "tony") == {:error, {:cannot_save, ["File storage has 20 GB now, and its size limit can only go up."]}}
+    assert {:ok, _saved} = EnvironmentDraft.save(sized.(51_200), "tony")
+  end
+
+  test "the form and a save read the manifest as it was just merged, which the clone has not fetched; a check while typing asks nothing", world do
+    DeployWorld.commit!(world.upstream, DeployWorld.file_storage_manifest(), "File storage")
+    draft = DeployWorld.draft(world, "production")
+    with_storage = %{draft | services: Map.put(draft.services, "file-storage", %{})}
+
+    assert EnvironmentDraft.check(with_storage) == {:error, {:cannot_save, ["The manifest has no service file-storage."]}}
+    assert {:ok, %{revision: revision}} = EnvironmentDraft.save(with_storage, "tony")
+    assert revision.services["file-storage"] == %{"memory_mb" => 256, "storage_limit_mb" => 5120}
+
+    DeployWorld.commit!(world.upstream, DeployWorld.manifest(), "No file storage")
+    assert {:ok, setup} = EnvironmentDraft.setup("shop", nil)
+    refute Enum.any?(setup.services, &(&1.name == "file-storage"))
+  end
+
   test "an environment that is none or another repository's, a repository with nothing to deploy, and no domain account", world do
     assert EnvironmentDraft.setup("shop", "env_none") == {:error, {:not_found, "env_none"}}
     other = SavedEnvironments.save!("blog", "live", %{host_id: world.host.id})

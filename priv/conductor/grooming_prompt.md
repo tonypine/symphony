@@ -310,7 +310,7 @@ Write your answer as one JSON object and nothing else:
   },
   "answers": [{"gap": "<the id of an open gap>", "answer": "<what changed in the plan, or why it is no gap, at most 1000 characters>"}],
   "wait_for": null or {"tickets": ["<an identifier from open_tickets>", ...], "reason": "<what this ticket needs of them, at most 1000 characters>"},
-  "services": null or ["<a service the ticket's runs start with: redis, postgres, ...>"],
+  "services": null or ["<a service the ticket's runs start with: redis, postgres, file-storage, ...>"],
   "update": "<for the person> or null",
   "ask_person": null or {"title": "<at most 120 characters>", "question": "<one question>", "why": "<why the ask is ambiguous>",
     "if_unanswered": "<what happens if nobody answers>", "recommendation_reason": "<why the recommended option>",

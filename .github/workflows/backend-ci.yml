@@ -246,6 +246,14 @@ jobs:
       - name: Test the host agent
         run: time make host-agent-test
 
+      # It makes and mounts a real image, which takes root, so the step above skips it: skipped here too, it fails.
+      - name: Test a volume with a size limit on a real disk
+        working-directory: host_agent
+        run: |
+          go test -c -o "$RUNNER_TEMP/apply.test" ./internal/apply
+          sudo "$RUNNER_TEMP/apply.test" -test.v -test.run '^TestARealVolumeHoldsItsSizeAndGrows$' | tee "$RUNNER_TEMP/real-volume.txt"
+          grep -q '^--- PASS: TestARealVolumeHoldsItsSizeAndGrows' "$RUNNER_TEMP/real-volume.txt"
+
       - name: Build the host agent
         run: time make host-agent
 

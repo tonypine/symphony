@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -66,7 +67,12 @@ func TestTheContractManifestOfADeployDecodes(t *testing.T) {
 			t.Errorf("compose.yml lacks %q:\n%s", text, d.Project.Files["compose.yml"])
 		}
 	}
-	want := []Secret{{Name: "shop/production/DATABASE_URL", File: "secrets/database_url"}, {Name: "shop/production/REDIS_URL", File: "secrets/redis_url"}}
+	want := []Secret{
+		{Name: "shop/production/FILE_STORAGE_ACCESS_KEY_ID", File: "secrets/file_storage_access_key_id"},
+		{Name: "shop/production/FILE_STORAGE_SECRET_ACCESS_KEY", File: "secrets/file_storage_secret_access_key"},
+		{Name: "shop/production/DATABASE_URL", File: "secrets/database_url"},
+		{Name: "shop/production/REDIS_URL", File: "secrets/redis_url"},
+	}
 	if !reflect.DeepEqual(d.Project.Secrets, want) {
 		t.Fatalf("secrets = %+v", d.Project.Secrets)
 	}
@@ -193,8 +199,9 @@ func TestAReportEncodesAsTheContractReport(t *testing.T) {
 			ID: "dep_contract", Project: "shop-production-abc", State: DeployStarted, Steps: []DeployStep{{Name: DeployStepPull, State: StepDone, StartedAt: started, Seconds: 4}},
 			Undo: &UndoReport{State: StepFailed, StartedAt: started, Seconds: 3, Error: "The undo ended with status 1.", Output: "relation does not exist"},
 		}},
-		Removals: []RemovalReport{{ID: "env_contract", State: RemovalDone}, {ID: "env_stuck", State: RemovalFailed, Error: "shop-old: volume is in use"}},
-		Stopping: &[]string{"shop-production-old"},
+		Removals:    []RemovalReport{{ID: "env_contract", State: RemovalDone}, {ID: "env_stuck", State: RemovalFailed, Error: "shop-old: volume is in use"}},
+		Stopping:    &[]string{"shop-production-old"},
+		FileStorage: &FileStorageReadiness{Ready: true, RoomGB: 42},
 		Usage: &Usage{
 			Now:       map[string]ServiceUsage{"storefront-staging/postgres": {CPUPercent: &cpu, MemoryMB: 53, LimitMB: 1024}, "storefront-staging/redis": {MemoryMB: 9}},
 			StorageMB: map[string]int{"storefront-staging/postgres": 48},
@@ -221,6 +228,110 @@ func TestAReportEncodesAsTheContractReport(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("report = %s", encoded)
+	}
+}
+
+// encodedKeys is value as it is sent, by its top-level keys.
+func encodedKeys(t *testing.T, value any) map[string]any {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys map[string]any
+	if err := json.Unmarshal(encoded, &keys); err != nil {
+		t.Fatal(err)
+	}
+	return keys
+}
+
+func TestTheContractVolumeOfAProjectDecodesAndEncodesBack(t *testing.T) {
+	var fixture struct {
+		Project Project `json:"file_storage_project"`
+	}
+	var wanted struct {
+		Project map[string]any `json:"file_storage_project"`
+	}
+	data := contract(t, "manifest.json")
+	if json.Unmarshal(data, &fixture) != nil || json.Unmarshal(data, &wanted) != nil {
+		t.Fatal("the contract manifest does not read")
+	}
+	want := []Volume{{Name: "storefront-preview_file-storage_data", Service: "file-storage", SizeLimitMB: 5120}}
+	if !reflect.DeepEqual(fixture.Project.Volumes, want) {
+		t.Fatalf("volumes = %+v", fixture.Project.Volumes)
+	}
+	if got := encodedKeys(t, fixture.Project)["volumes"]; !reflect.DeepEqual(got, wanted.Project["volumes"]) {
+		t.Fatalf("volumes = %v, want %v", got, wanted.Project["volumes"])
+	}
+}
+
+func TestAProjectWithoutVolumesEncodesWithoutThem(t *testing.T) {
+	for _, name := range []string{"manifest.json", "deploy_manifest.json"} {
+		var m Manifest
+		if err := json.Unmarshal(contract(t, name), &m); err != nil {
+			t.Fatal(err)
+		}
+		for _, project := range m.Projects {
+			if slices.Contains(project.Services, "file-storage") {
+				continue
+			}
+			if volumes, said := encodedKeys(t, project)["volumes"]; said || project.Volumes != nil {
+				t.Errorf("%s: the volumes of %s = %v", name, project.Name, volumes)
+			}
+		}
+	}
+}
+
+func TestTheContractMoveOfFileStorageDecodesAndEncodesBack(t *testing.T) {
+	var fixture struct {
+		FileStorage struct {
+			SiteData []SiteData `json:"site_data"`
+		} `json:"file_storage"`
+	}
+	var wanted struct {
+		FileStorage struct {
+			SiteData []map[string]any `json:"site_data"`
+		} `json:"file_storage"`
+	}
+	data := contract(t, "move.json")
+	if json.Unmarshal(data, &fixture) != nil || json.Unmarshal(data, &wanted) != nil {
+		t.Fatal("the contract move does not read")
+	}
+	want := []SiteData{{ID: "mov_contract", Project: "shop-production", Services: []string{"file-storage", "postgres", "redis"}, State: SiteDataReadOnly}}
+	if !reflect.DeepEqual(fixture.FileStorage.SiteData, want) {
+		t.Fatalf("site data = %+v", fixture.FileStorage.SiteData)
+	}
+	if got := encodedKeys(t, fixture.FileStorage.SiteData[0]); !reflect.DeepEqual(got, wanted.FileStorage.SiteData[0]) {
+		t.Fatalf("site data = %v", got)
+	}
+}
+
+func TestTheFileStorageOfTheContractReportDecodes(t *testing.T) {
+	var report Report
+	if err := json.Unmarshal(contract(t, "report.json"), &report); err != nil {
+		t.Fatal(err)
+	}
+	if want := (&FileStorageReadiness{Ready: true, RoomGB: 42}); !reflect.DeepEqual(report.FileStorage, want) {
+		t.Fatalf("file storage = %+v", report.FileStorage)
+	}
+}
+
+// A report from an agent before file storage says nothing of it, apart from a host with no room or not ready.
+func TestAReportWithoutFileStorageSaysNothingOfIt(t *testing.T) {
+	var report Report
+	if err := json.Unmarshal([]byte(`{"status":"live"}`), &report); err != nil || report.FileStorage != nil {
+		t.Fatalf("file storage = %+v, %v", report.FileStorage, err)
+	}
+	if said, there := encodedKeys(t, report)["file_storage"]; there {
+		t.Fatalf("file storage = %v", said)
+	}
+	for want, readiness := range map[string]FileStorageReadiness{
+		`{"ready":true,"room_gb":0}`:                                    {Ready: true},
+		`{"ready":false,"reason":"it has no loop devices","room_gb":0}`: {Reason: "it has no loop devices"},
+	} {
+		if encoded, err := json.Marshal(readiness); err != nil || string(encoded) != want {
+			t.Errorf("file storage = %s, want %s (%v)", encoded, want, err)
+		}
 	}
 }
 

@@ -483,4 +483,16 @@ final class RepoInfrastructureModelTests: XCTestCase {
         await model.show(repository: "docs-site")
         XCTAssertNil(model.form, "another repository's page closes it")
     }
+
+    func testFileStorageIsEditedFromItsAppliedLimitAndIsAmongTheDataARemovalTakes() async throws {
+        let symphony = Symphony()
+        symphony.answers["environments"] = (200, try RepoInfrastructureTests.data("environments/file-storage"))
+        symphony.answers[production] = (200, try RepoInfrastructureTests.data("environment/file-storage"))
+        symphony.answers["setup"] = (200, try RepoInfrastructureTests.data("setup/file-storage"))
+        let model = await shown(symphony)
+        await model.openEditForm(production)
+        XCTAssertEqual(model.form?.storageLimitStepsMB(of: "file-storage").first, 5120)
+        model.openRemoval(production)
+        XCTAssertEqual(model.removalSheet?.dataLine, "The data of postgres and file-storage")
+    }
 }

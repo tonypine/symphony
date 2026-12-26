@@ -928,6 +928,48 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     assert DeployWorld.records(world) == %{@hostname => tunnel(world.to)}
   end
 
+  test "a site's files move with its database: both hosts must be able to, and files that differ end the move", world do
+    merge!(world, DeployWorld.file_storage_manifest(), "With files")
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    for host <- [world.host, world.to], do: pass!(world, host)
+
+    blocked = fn host, file_storage ->
+      pass!(world, host, %{report: %{"file_storage" => file_storage}})
+      {:ok, %{blocked: blocked}} = EnvironmentMove.plan(world.environment_id, world.to.id)
+      pass!(world, host)
+      blocked
+    end
+
+    assert ["The agent on pc is too old to run file storage" <> _] = blocked.(world.host, nil)
+    assert blocked.(world.host, %{"ready" => false}) == ["pc can't run file storage: its agent did not say why."]
+    # The host it leaves needs no more disk.
+    assert blocked.(world.host, %{"ready" => true, "room_gb" => 0}) == []
+    assert ["The agent on sites-1 is too old to run file storage" <> _] = blocked.(world.to, nil)
+    assert ["sites-1 has 4 GB of disk to give, and the file storage needs 5 GB" <> _] = blocked.(world.to, %{"ready" => true, "room_gb" => 4})
+
+    {:ok, _waiting} = CommandStream.connect(world.host.id, nil)
+    asked = Task.async(fn -> EnvironmentMove.plan(world.environment_id, world.to.id) end)
+    assert_receive {CommandStream, :command, %{type: "host.read_projects", request_id: request_id}}, 5_000
+    containers = [%{"service" => "file-storage", "data_bytes" => 800 * 1024 * 1024}]
+    :ok = HostReading.answer(world.host.id, request_id, %{"projects" => [%{"name" => "shop-production", "containers" => containers}]})
+    # 90 seconds, and 800 MB at 8 MB a second.
+    assert {:ok, %{saving_off_seconds: 190, data: [%{service: "file-storage", bytes: 838_860_800} | _rest]}} = Task.await(asked)
+    CommandStream.disconnect(world.host.id)
+
+    move = start!(world)
+    advance()
+    contract = "../../support/fixtures/host_agent/move.json" |> Path.expand(__DIR__) |> File.read!() |> Jason.decode!()
+    assert Enum.map(manifest(world.to).site_data, &%{&1 | "id" => "mov_contract"}) == contract["file_storage"]["site_data"]
+
+    until!(world, move.id, "copy")
+    advance()
+    %{copy: %{"id" => id}} = move(move.id)
+    files = Map.put(@counts, "file-storage", %{"files" => 3, "bytes" => 9})
+    :ok = DataCopy.finish(id, world.host.id, {:ok, copied(files)})
+    :ok = DataCopy.finish(id, world.to.id, {:ok, copied(put_in(files, ["file-storage", "files"], 2))})
+    assert %{state: "failed", cause: "The copy is not the same as the data: file-storage files has 2 of 3."} = until!(world, move.id, nil)
+  end
+
   # What is refused
 
   test "what can't be moved is refused with why, and nothing else is done to a site that moves", world do

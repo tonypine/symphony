@@ -48,7 +48,8 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
   @connector_image "cloudflare/cloudflared"
   # How long an adoption waits for its host to be connected.
   @away_seconds 10 * 60
-  # What a data service's password file must open: `Compose` writes the addresses for this user and database.
+  # The data services a person's site can be taken over with, and what each one's password file must open: `Compose`
+  # writes the addresses for this user and database.
   @opens %{"postgres" => "the user app and the database app", "redis" => "the default user"}
 
   @typedoc """
@@ -109,7 +110,7 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
          [] <- Enum.reject(Deploys.of_environment(environment_id), &(&1.state == "failed")),
          nil <- Enum.find(Store.where(Deploy, :host_id, host.id), &(&1.state == "running")) do
       data_project = Compose.project_name(environment.repository_id, environment.name)
-      names = Enum.map(Compose.rendered_services(), &password_name(environment, &1))
+      names = Enum.map(Map.keys(@opens), &password_name(environment, &1))
       held = Enum.filter(names, &Infrastructure.application_secret?/1)
       {:ok, %{environment: environment, revision: revision, host: host, data_project: data_project, held: held}}
     else
@@ -364,7 +365,7 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
 
   defp data_services(%{revision: revision}) do
     on = Enum.map(Map.keys(revision.services || %{}), &to_string/1)
-    Enum.filter(Enum.sort(Compose.rendered_services()), &(&1 in on))
+    Enum.filter(Enum.sort(Map.keys(@opens)), &(&1 in on))
   end
 
   defp secret_file(service), do: "#{service}_password"

@@ -232,6 +232,15 @@ func (a *Agent) Run(ctx context.Context) error {
 		go a.githubRunners.WatchDisk(ctx, func() (float64, float64) { return machine.DiskGB(), machine.DiskFreeGB() })
 		go a.githubRunners.WatchMemory(ctx, func() (int, int) { return machine.AvailableMB(), a.runs.FreeMemoryFloorMB() })
 	}
+	if !a.EnvironmentsOff {
+		var restoring sync.WaitGroup
+		restoring.Add(1)
+		go func() {
+			defer restoring.Done()
+			a.restoreVolumes(ctx)
+		}()
+		defer restoring.Wait()
+	}
 	defer a.readUsage(ctx)()
 	defer a.recordVMUsage(ctx)()
 	// The heartbeat reports the host while its sandboxes are set up again, which may wait on a
@@ -360,7 +369,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.hostCommands.Scopes = hostcommand.SystemdScopes(filepath.Join(a.StateDir, "host-commands"))
 	a.hostCommands.Scopes.EndLeftovers(ctx, a.Log)
 	a.setUpVMSessions()
-	a.applier = apply.Applier{Root: filepath.Join(a.StateDir, "projects"), Run: a.Docker, Secret: a.client.Secret}
+	a.applier = apply.Applier{Root: filepath.Join(a.StateDir, "projects"), Run: a.Docker, Secret: a.client.Secret, RunProgram: apply.RunHostProgram}
 	a.deployer = a.newDeployer()
 	a.dataCopier.Applier, a.dataCopier.Symphony, a.dataCopier.Stream, a.dataCopier.Log = a.applier, a.client, apply.DockerStream, a.Log
 	a.dataCopier.Alone = func(do func() error) error {

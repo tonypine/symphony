@@ -85,7 +85,7 @@ defmodule SymphonyElixirWeb.EnvironmentFixturesTest do
     manifest =
       DeployWorld.manifest()
       |> String.replace("command: [bin/migrate, up]", ~s(command: [bin/migrate, up], files: "db/*.sql"))
-      |> String.replace("needs: [postgres, redis]}", "needs: [postgres, redis], secrets: {SETUP_SECRET: {min_length: 16}}, address_env: {PUBLIC_ORIGIN: {service: site, value: origin}}}")
+      |> String.replace("needs: [postgres, redis]}", "needs: [postgres, redis, file-storage], secrets: {SETUP_SECRET: {min_length: 16}}, address_env: {PUBLIC_ORIGIN: {service: site, value: origin}}}")
 
     File.mkdir_p!(Path.join(world.upstream, "db"))
     File.write!(Path.join(world.upstream, "db/0001_products.sql"), "")

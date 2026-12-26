@@ -209,7 +209,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
   # The version that is live, as it was set when it was deployed, on the other host and beside data of Symphony's own.
   defp deploy_plan(%{environment: environment, revision: revision, to: to, from: from, live: live, deploys: deploys}, id) do
     with :ok <- carries(from),
-         :ok <- carries(to) do
+         :ok <- carries(to),
+         :ok <- sends_files(from, live) do
       DeployPlan.build(%{environment: Map.put(environment, :adopted_data, nil), revision: revision, host: to, live: live, deploys: deploys}, %{id: id, commit: live.commit, moving?: true})
     end
   end
@@ -220,6 +221,12 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
       get_in(host, [:last_report, "moves_sites"]) != true -> cannot("The agent on #{host.name} is too old to move a site: it updates itself within minutes, so check again then.")
       true -> :ok
     end
+  end
+
+  # The new host is asked by its plan, which also knows how much disk the files take there.
+  defp sends_files(from, live) do
+    problem = if "file-storage" in live.plan["data_services"], do: DeployPlan.file_storage_problem(from, 0)
+    if problem, do: {:error, {:cannot_deploy, [problem]}}, else: :ok
   end
 
   defp cannot(sentence), do: {:error, {:cannot_deploy, [DeployPlan.problem(sentence)]}}

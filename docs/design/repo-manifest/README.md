@@ -46,11 +46,19 @@ v6 listed `products`. v7 lists what the software is made of, whether it ships or
   itself) and skips the end-to-end job otherwise (docs/development.md, Required checks).
 - `shared[]`: paths no part owns (docs, CI, tooling) and the parts a change to them `reaches`.
 
+**File storage.** A service that needs `file-storage` (v7 only) gets a place for its files that speaks S3, beside its
+database: `FILE_STORAGE_ENDPOINT` (`http://file-storage:7070`), `FILE_STORAGE_REGION` (`us-east-1`) and
+`FILE_STORAGE_BUCKET` (`files`, there before the app starts) are plain variables; the keys are in the files
+`FILE_STORAGE_ACCESS_KEY_ID_FILE` and `FILE_STORAGE_SECRET_ACCESS_KEY_FILE` name. The client uses path-style addresses.
+Only the environment's own services reach it, so a presigned address does not work in a browser: the app serves the
+files itself. An upload in parts has 255 parts at most, so a client chooses larger parts for a large file: parts of 5 MB
+stop at about 1.2 GB, and the server's error then says, wrongly, "between 1 and 10000".
+
 **Deploy.** An optional top-level `deploy` block (v7, and v6 as it stands, so a repository can deploy
 before its map is rewritten) is all Symphony needs to run the repository on a host
 (`RepoManifest.Deploy`): `services`, by name (the part's `id`, so that it has that part's kind), each with
 its `stack` (what a person reads it is made of; without it the part's framework or language), its `image` without a tag, its `port`, its plain `env` and what it `needs` (other services by name;
-`postgres` and `redis` come as the files `DATABASE_URL_FILE` and `REDIS_URL_FILE` name), the `secrets` a person sets for each
+`postgres` and `redis` come as the files `DATABASE_URL_FILE` and `REDIS_URL_FILE` name, `file-storage` as below), the `secrets` a person sets for each
 environment before a deploy, by variable name, each with the `min_length` its value must have (`SETUP_SECRET: {min_length: 16}`:
 the service reads the value from the file `SETUP_SECRET_FILE` names), and its `address_env`, the variables that hold a web
 app's address in the environment (`PUBLIC_ORIGIN: {service: site, value: origin}`, or `hostname`); `public`, the
