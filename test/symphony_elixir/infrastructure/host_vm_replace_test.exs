@@ -120,7 +120,12 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplaceTest do
     # The VM works again, and Replace… is offered again, once what stopped it is gone.
     refute Infrastructure.host_draining?(get(stopped))
     assert %{action: ""} = Infrastructure.replace_offer(get(stopped))
+    # The stop is kept while the site is on it, and goes with it: the VM's status no longer says a replace stopped.
+    {:ok, _host} = report!(stopped, %{}, [%{"name" => "web-prod", "containers" => 1}])
+    assert %{"stopped" => _why, "stopped_over" => "site"} = get(stopped).vm_replace
     {:ok, _host} = report!(stopped)
+    assert get(stopped).vm_replace == nil
+    assert Infrastructure.host_status(get(stopped)) == nil
     assert %{action: "Replace"} = Infrastructure.replace_offer(get(stopped))
     assert {:ok, _host} = HostVmReplace.advance(stopped.id, DateTime.utc_now())
     assert HostVmReplace.advance("no-host", DateTime.utc_now()) == {:error, {:unknown_host, "no-host"}}
@@ -134,6 +139,12 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplaceTest do
 
     assert {:ok, %{vm_replace: %{"stopped" => "its recreate was refused: symphony-host is stopped: start it first."}}} =
              HostVmReplace.advance(refused.id, DateTime.utc_now())
+
+    # A recreate that failed is of the VM as it is: the stop stays until the VM is recreated. So does an older build's
+    # stop past `save`, which says nothing of what it was over.
+    assert {:ok, %{vm_replace: %{"stopped" => _why, "stopped_over" => "recreate"}}} = HostVmReplace.advance(refused.id, DateTime.utc_now())
+    :ok = set_replace!(refused, %{"stage" => "delete", "by" => "Tony", "at" => later, "stage_at" => later, "stopped" => "its recreate was refused"})
+    assert {:ok, %{vm_replace: %{"stopped" => "its recreate was refused"}}} = HostVmReplace.advance(refused.id, DateTime.utc_now())
   end
 
   test "a replace saves each ticket's work newer than its last run, and stops on a save that failed with the ticket and why", %{root: root} do
@@ -182,6 +193,18 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplaceTest do
     :ok = set_replace!(host, %{"stage" => "save", "by" => "Tony", "at" => now, "stage_at" => now})
     {:ok, closed} = HostVmReplace.advance(host.id, DateTime.utc_now())
     assert closed.vm_replace["stopped"] == "issue-1's work could not be saved: Symphony couldn't do that: :closed"
+
+    # The stop is kept while the ticket's sandbox is on the VM, and goes with it.
+    assert closed.vm_replace["stopped_over"] == %{"ticket" => ["web", "issue-1"]}
+    {:ok, _host} = report!(host, %{}, [], ["web-issue-1", "web-issue-2"])
+    assert get(host).vm_replace["stopped"] =~ "issue-1's work could not be saved"
+    {:ok, _host} = report!(host, %{}, [], ["web-issue-2"])
+    assert get(host).vm_replace == nil
+    assert Infrastructure.host_status(get(host)) == nil
+
+    # An older build's stop at `save` names no ticket: nothing says what it waits on, and it is dropped.
+    :ok = set_replace!(host, %{"stage" => "save", "by" => "Tony", "at" => now, "stage_at" => now, "stopped" => "SY-1's work could not be saved"})
+    assert {:ok, %{vm_replace: nil}} = HostVmReplace.advance(host.id, DateTime.utc_now())
   end
 
   test "a save run the VM had no place for failed nothing: it is asked again, and the replace goes on; one still going is waited for" do
