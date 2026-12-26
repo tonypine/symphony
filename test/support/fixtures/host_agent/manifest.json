@@ -22,6 +22,15 @@
       ]
     }
   ],
+  "file_storage_project": {
+    "files": {},
+    "name": "storefront-preview",
+    "secrets": [],
+    "services": ["postgres", "file-storage"],
+    "volumes": [
+      {"name": "storefront-preview_file-storage_data", "service": "file-storage", "size_limit_mb": 5120}
+    ]
+  },
   "removals": [
     {"id": "env_contract", "projects": ["shop-preview", "shop-preview-abc"]}
   ]
