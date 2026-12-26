@@ -269,6 +269,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
         # A start declined for good, on a host that does not refuse runs now: lost, and the ticket goes on.
         {{:start_refused, "Host h1 did not start run: no cache"}, {:error, {:host_run_ended, "lost", "Host h1 did not start run: no cache"}}},
         {{:host_restarted, "Host h1 restarted"}, {:error, {:host_restarted, "Host h1 restarted"}}},
+        {{:out_of_memory, "Host h1 ran out of memory"}, {:error, {:out_of_memory, "Host h1 ran out of memory"}}},
         {{:symphony_unreachable, "no Symphony"}, {:error, {:symphony_unreachable, "no Symphony"}}},
         {{:held, {:usage_limited, %{}}}, {:error, {:usage_limited, %{}}}},
         {{:pass, %{verdict: "pass"}}, {:ok, %{verdict: "pass"}}}
@@ -323,6 +324,9 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
 
       assert HostRun.convert_run_finished_to_run_end(%{outcome: "lost", error: "Host h1 restarted", ended_because: "host_restarted"}) ==
                {:host_restarted, "Host h1 restarted"}
+
+      assert HostRun.convert_run_finished_to_run_end(%{outcome: "lost", error: "Host h1 ran out of memory", ended_because: "out_of_memory"}) ==
+               {:out_of_memory, "Host h1 ran out of memory"}
 
       assert HostRun.convert_run_finished_to_run_end(%{outcome: "stopped", error: "no Symphony", ended_because: "symphony_unreachable"}) ==
                {:symphony_unreachable, "no Symphony"}

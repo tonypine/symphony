@@ -118,18 +118,21 @@ defmodule SymphonyElixir.RemoteRuns.RunSpecTest do
     assert RunSpec.build(ticket, :implementation, declaring, Keyword.put(options(), :subject, pull_request)).services == []
   end
 
-  test "a run sent to the host whose restart cut off the ticket's last run carries that run to go on from", %{manifest: manifest} do
-    ticket = %{@ticket | issue_id: "issue-cut-off-#{System.unique_integer([:positive])}"}
-    record = fn type, payload -> {:ok, _event} = TicketEvents.record(ticket.repo_key, ticket.issue_id, type, payload, run_id: "run-cut") end
-    run = %{run_id: "run-cut", issue_identifier: "SY-9", state: "In Progress", status: "failure"}
-    :ok = RunStore.put_run(Map.merge(run, Map.take(ticket, [:repo_key, :issue_id])))
-    record.("run.dispatched", %{run_id: "run-cut", host_id: "host-1", kind: "implementation"})
-    record.("step.started", %{step_id: "code", title: "Write", mode: "delegated"})
-    record.("run.finished", %{run_id: "run-cut", outcome: "lost", ended_because: "host_restarted"})
+  for ended_because <- ["host_restarted", "out_of_memory"] do
+    @ended_because ended_because
+    test "a run sent to the host that cut off the ticket's last run (#{ended_because}) carries that run to go on from", %{manifest: manifest} do
+      ticket = %{@ticket | issue_id: "issue-cut-off-#{System.unique_integer([:positive])}"}
+      record = fn type, payload -> {:ok, _event} = TicketEvents.record(ticket.repo_key, ticket.issue_id, type, payload, run_id: "run-cut") end
+      run = %{run_id: "run-cut", issue_identifier: "SY-9", state: "In Progress", status: "failure"}
+      :ok = RunStore.put_run(Map.merge(run, Map.take(ticket, [:repo_key, :issue_id])))
+      record.("run.dispatched", %{run_id: "run-cut", host_id: "host-1", kind: "implementation"})
+      record.("step.started", %{step_id: "code", title: "Write", mode: "delegated"})
+      record.("run.finished", %{run_id: "run-cut", outcome: "lost", ended_because: @ended_because})
 
-    context = fn options -> RunSpec.encode(RunSpec.build(ticket, :implementation, manifest, options)).context end
-    assert %{"interrupted_run" => %{"run_id" => "run-cut"}} = context.(options())
-    assert %{"interrupted_run" => nil} = context.(Keyword.put(options(), :host_id, "host-2"))
+      context = fn options -> RunSpec.encode(RunSpec.build(ticket, :implementation, manifest, options)).context end
+      assert %{"interrupted_run" => %{"run_id" => "run-cut"}} = context.(options())
+      assert %{"interrupted_run" => nil} = context.(Keyword.put(options(), :host_id, "host-2"))
+    end
   end
 
   test "a pull request's run names the pull request as its subject and carries no ticket past", %{manifest: manifest} do
