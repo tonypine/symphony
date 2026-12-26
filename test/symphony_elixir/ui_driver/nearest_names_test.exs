@@ -36,6 +36,16 @@ defmodule SymphonyElixir.UiDriver.NearestNamesTest do
     assert NearestNames.describe(%{"role" => "link", "text" => "SAV"}, @tree, %{}) =~ "It is there as role text:"
   end
 
+  test "the one element of the role asked for whose name holds the one asked is told before the same words under another role" do
+    tree = %{"children" => [%{"role" => "button", "name" => "Search Ctrl K"}, %{"role" => "text", "text" => "Search"}]}
+    said = NearestNames.describe(%{"role" => "button", "name" => "Search"}, tree, %{})
+    assert said =~ ~s|The one button whose name holds "Search" is "Search Ctrl K": ask for it by that name.|
+    refute said =~ "It is there as role"
+
+    several = update_in(tree["children"], &[%{"role" => "button", "name" => "Search all"} | &1])
+    assert NearestNames.describe(%{"role" => "button", "name" => "Search"}, several, %{}) =~ "It is there as role text:"
+  end
+
   test "an element found by a part of its text is told by its text shortened, else by its name" do
     assert NearestNames.text_told(%{"name" => "Save", "text" => String.duplicate("x", 61)}, "XX") == String.duplicate("x", 60) <> "…"
     assert NearestNames.text_told(%{"name" => "Save", "text" => nil}, "sav") == "Save"
