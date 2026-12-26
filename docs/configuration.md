@@ -3972,8 +3972,9 @@ tests in four tiers (`tests_last_failures`, `tests_changed`, `tests_related`, `t
 `e2e_tests` (only for a repository whose manifest has a scenario with a run line) and
 `handoff` (delegated). Every machine step returns to `code` on failure. A Rework run reads the open
 findings first (`findings`) and enters at `code`, as a Review Feedback run does; a CI Fix run enters
-at its own agent step (`fix`), runs again what failed on GitHub after the wider tests
-(`failed_check`), and hands off with no plan check. A step bound to a box runs when an entry of that
+at its own agent step (`fix`), runs again what failed on GitHub (`failed_check`) after
+`tests_last_failures` and before `tests_changed`, skips `tests_related` and `tests_wider` (CI runs them
+on the pushed head, and each step's reason says so), and hands off with no plan check. A step bound to a box runs when an entry of that
 box applies to the changed files; a box the manifest leaves empty keeps its step, which ends as
 empty, never as passed or skipped. As the handoff starts the runner pushes the branch through Symphony;
 its agent turn then opens the pull request.
@@ -4162,15 +4163,30 @@ the agent runs that test alone during its turn with the `run_e2e_tests` tool (be
 failing output says so.
 
 The `failed_check` step is the CI Fix run's (TP-1555):
-it runs again, on the run's new commit, what failed on GitHub, so no run pushes a CI fix it has not
-seen pass. What failed comes from each red check's own result, as the CI log tool reads it (its
+it runs again, on the run's new commit, what failed on GitHub, so a fix is seen to pass before it is pushed.
+When the repository's manifest names test runners for the check (`ci[].test_runners`, matched by the check's
+name), it runs all their tests, with their `before` steps and services, as the test steps do:
+
+```yaml
+ci:
+  - name: gallery            # the check's name, as the pull request shows it
+    boxes: [tests]
+    test_runners: [gallery]  # the name of an entry of toolchain.tests
+    workflow: .github/workflows/ci.yml
+    job: gallery
+    source: .github/workflows/ci.yml
+```
+
+A runner that reaches no result (its tool or a service is missing, the time ran out, no test of it runs on the
+host) leaves the check to CI. The base branch's manifest decides, as for every check. For a check with no
+`test_runners`, what failed comes from each red check's own result, as the CI log tool reads it (its
 failed steps, annotations and log), for the checks the PR watcher found red on the head the run was
 sent for, never from the agent's reading of them. For a red test job it runs the test files the
 failure annotations name (else its log), those still in the workspace, in one `mix test`; for a red
 coverage report, `mix cover.changed --file <lib file>` for each module it names below 100%; for any
 other red job, each failed step it knows how to run outside GitHub (the format, lint, build and
-audit jobs' steps, and the Mac checks' build, tests, gallery and script tests); a failed step that drives an app's window it
-does not run, and asks. A
+audit jobs' steps, and the Mac checks' build, tests, gallery and script tests, all of them Symphony's own); a failed step that drives an app's window it
+does not run, and leaves to CI. A
 command that fails sends the run back to `fix` with the output; the run reaches Hand off only when
 the step passes. A check, or one step of one, that only CI can prove is not run: the step says "can
 only be proved by CI" with the check's name and why, and the push goes ahead. That list is declared
@@ -4185,9 +4201,9 @@ steps are all `run` lines, with no `uses` (nothing checks the repository out or 
 reports on its `needs`. It counts as proved by them, and the step's output names them. The ones of
 them that failed are failed checks of the run too and run again as above: one that fails again sends
 the run back to `fix`. Any other check the step has no way to run, or can't read, is left to CI: the
-step passes, says why in its output, and CI runs the check again on the push. A CI Fix run sent for a
+step passes, says why in its output and its reason, and CI runs the check again on the push. A CI Fix run sent for a
 merge conflict, with no failed check, skips the step. A CI Fix run that does not know which check failed
-(a host run, or a failure record lost) leaves it to CI the same way.
+(its failure record is lost) leaves it to CI the same way.
 
 Agents run none of the commands in these lists: the prompts name no check command, and a run with no
 step list leaves them to CI, apart from the test it is fixing and the push check.

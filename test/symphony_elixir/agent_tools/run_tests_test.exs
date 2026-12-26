@@ -1004,7 +1004,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     Enum.each(files, &write!(ctx.workspace, &1))
     tests = for n <- 1..2, do: %{"file" => "test/a_test.exs", "name" => "t#{n}"}
     assert {false, %{"error" => %{"reason" => "too_many_files", "message" => message}}} = call(%{"files" => files, "tests" => tests}, session(ctx))
-    assert message == "{{tool:run_tests}} takes at most 20 files and tests a call, and this one names 21. Run the tests of what you changed: the step list and CI run the full suite."
+    assert message == "{{tool:run_tests}} takes at most 20 files and tests a call, and this one names 21. Run the tests of what you changed: CI runs the full suite."
     assert {true, _ran} = call(%{"files" => ["test/a_test.exs" | files]}, session(ctx))
   end
 

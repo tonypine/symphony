@@ -17,8 +17,9 @@ defmodule SymphonyElixir.StepList do
   the handoff (`handoff`, delegated). Every machine step returns
   to `code` on failure, as the handoff does when GitHub refuses the branch Symphony pushes there. A Rework run reads the open findings first (`findings`) and enters at
   `code`, as a Review Feedback run does, which answers its pull request's review comments; a CI
-  Fix run enters at its own agent step (`fix`), runs again what failed on GitHub after the wider
-  tests (`failed_check`), and hands off with no plan check, as before.
+  Fix run enters at its own agent step (`fix`), runs again what failed on GitHub (`failed_check`)
+  before its changed tests, and hands off with no plan check. It skips the related and the wider
+  tests, saying so (`skip_reason/4`): CI runs them on the head it pushes.
 
   A step bound to a box runs when an entry of that box applies to the changed files on the run's
   host (`skip_reason/4`, through `SymphonyElixir.StaticChecks.entries/4` and
@@ -43,6 +44,7 @@ defmodule SymphonyElixir.StepList do
     tests: "test runner",
     wider: "wider test run"
   }
+  @left_to_ci "a CI Fix run tests only what failed on GitHub and the test files the branch changes; CI runs the rest on the pushed head"
   @tier_words %{last_failures: "last failures", changed: "changed tests", related: "related tests"}
 
   @doc "The run kinds that follow the central list: Implementation, Rework, CI Fix and Review Feedback."
@@ -115,16 +117,20 @@ defmodule SymphonyElixir.StepList do
 
   @doc """
   Why `step`, not empty (`empty_reason/2`), does not run for `files` (the changed files, relative
-  to the workspace) on the run's host: no entry of its box applies to them; nil when it runs or is
-  empty. `opts`: `:host` (required: the run's host, `:linux` or `:macos`), `:workspace` (whose test
+  to the workspace) on the run's host: the run kind's list skips it (its `skip_reason`), or no entry
+  of its box applies to them; nil when it runs or is empty. `opts`: `:host` (required: the run's host, `:linux` or `:macos`), `:workspace` (whose test
   files are read, `SymphonyElixir.TestRunner.planned_commands/4`) and `:last_failures` (the test
   files the last run failed). A step of Symphony's own or an agent step is never the
   manifest's to skip. It is cut to what the step's event takes (`StepAnswer.reason/1`).
   """
   @spec skip_reason(Step.t(), RepoManifest.t(), [String.t()], keyword()) :: String.t() | nil
   def skip_reason(%Step{} = step, %RepoManifest{} = manifest, files, opts) do
-    if manifest_step?(step) and not empty?(step, manifest) and command_lines(step, manifest, files, opts) == [],
-      do: StepAnswer.reason(not_applying(step) <> not_run_here(step, manifest, files, opts))
+    cond do
+      not manifest_step?(step) or empty?(step, manifest) -> nil
+      step.skip_reason != nil -> step.skip_reason
+      command_lines(step, manifest, files, opts) == [] -> StepAnswer.reason(not_applying(step) <> not_run_here(step, manifest, files, opts))
+      true -> nil
+    end
   end
 
   # The test files the step picked and this host does not build, which is why it has none left.
@@ -220,13 +226,18 @@ defmodule SymphonyElixir.StepList do
       [handoff("Hand off: push and open the pull request", agent_step)]
   end
 
+  # What failed on GitHub runs before the changed tests, after the tests the run itself failed in its last round.
   defp ci_fix_steps(manifest) do
-    [%Step{id: "fix", title: "Fix the failed check", mode: "delegated"} | check_steps("fix")] ++
-      [
-        %Step{id: "failed_check", title: "The failed check", mode: "machine", timeout_ms: 3_600_000, on_fail: "fix"}
-        | e2e_tests(manifest, "fix")
-      ] ++ [handoff("Hand off: push the fix", "fix")]
+    {before_changed_tests, changed_tests_on} = "fix" |> check_steps() |> Enum.split_while(&(&1.id != "tests_changed"))
+
+    [%Step{id: "fix", title: "Fix the failed check", mode: "delegated"} | before_changed_tests] ++
+      [%Step{id: "failed_check", title: "The failed check", mode: "machine", timeout_ms: 3_600_000, on_fail: "fix"}] ++
+      Enum.map(changed_tests_on, &leave_to_ci/1) ++
+      e2e_tests(manifest, "fix") ++ [handoff("Hand off: push the fix", "fix")]
   end
+
+  defp leave_to_ci(%Step{tier: tier} = step) when tier in [:related, :wider], do: %{step | skip_reason: @left_to_ci}
+  defp leave_to_ci(step), do: step
 
   defp code_step(agent_step), do: %Step{id: agent_step, title: "Write the code", mode: "delegated"}
 

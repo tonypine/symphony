@@ -1665,9 +1665,10 @@ defmodule SymphonyElixir.PromptBuilderTest do
       refute rework =~ "do not push a third attempt"
     end
 
-    test "a CI Fix run never pushes a fix before the failed check passes for it" do
-      assert repo_prompt("ci_fix") =~ "A run never pushes a CI fix before the failed check passes for it."
-      assert repo_prompt("ci_fix") =~ "Symphony runs again what failed on GitHub (`The failed check`)"
+    test "a CI Fix run is told what Symphony runs before its push, and what it leaves to CI" do
+      assert repo_prompt("ci_fix") =~ "A run runs the failed check again before it pushes a CI fix."
+      assert repo_prompt("ci_fix") =~ "runs again what failed on GitHub on your commit (`The failed check`), then runs the test files the branch changes"
+      assert repo_prompt("ci_fix") =~ "It skips the related and the wider tests, which CI runs on the pushed head."
       assert repo_prompt("ci_fix", step_runner: false) =~ "when you have no way to run it, stop and say so with the question tool instead of pushing"
     end
 

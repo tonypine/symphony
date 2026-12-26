@@ -229,6 +229,73 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert [%{id: "i1", state: :answered}] = SymphonyElixir.TicketItems.list(issue_id)
   end
 
+  describe "a CI Fix run" do
+    setup context do
+      ran = Path.join(context.root, "ran")
+      runner = &%{"name" => &1, "test_files" => ["#{&1}/*.sh"], "run" => &2, "tool" => "shell", "source" => "test"}
+      gallery = runner.("gallery", "sh gallery/run.sh {files}")
+      unit = Map.put(runner.("unit", "sh unit/run.sh {files}"), "related", "touch related-ran")
+      wider = [%{"run" => "touch wider-ran", "when" => ["**"], "source" => "test"}]
+      ci = [%{"name" => "gallery", "boxes" => ["tests"], "test_runners" => ["gallery"], "source" => "ci.yml"}]
+      manifest = %{"version" => 7, "status" => "empty", "toolchain" => %{"host" => "linux", "tests" => [gallery, unit], "wider" => wider}, "ci" => ci}
+      spec = Map.merge(context.spec, %{"kind" => "ci_fix", "manifest" => manifest, "steps" => encoded_steps(:ci_fix, manifest)})
+
+      script = fn
+        "fix", prompt, session, _turn_options ->
+          if prompt =~ "The `failed_check` step (The failed check) failed." do
+            File.write!(Path.join(session.workspace, "fixed.txt"), "")
+          else
+            for {folder, ends} <- [{"gallery", "test -e fixed.txt"}, {"unit", "true"}] do
+              File.mkdir_p!(Path.join(session.workspace, folder))
+              File.write!(Path.join([session.workspace, folder, "run.sh"]), "echo #{folder} >>#{ran}; #{ends}\n")
+            end
+          end
+
+          File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+          commit!(session.workspace, "fix")
+          record_step(session, "fix", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          record_step(session, "handoff", %{outcome: "passed"})
+      end
+
+      %{spec: spec, script: script, ran: ran}
+    end
+
+    defp step_ends(context) do
+      for %{"type" => "step.completed", "payload" => %{"mode" => "machine"} = payload} <- ReportBuffer.journal(context.names.buffer),
+          do: {payload["step_id"], payload["outcome"], payload["reason"]}
+    end
+
+    test "runs the test runner of the check that failed on GitHub until it passes, then its changed tests, and leaves the rest to CI", context do
+      failure = %{"commit_sha" => "abc1234", "pr_url" => nil, "failed_checks" => [%{"name" => "gallery", "job_id" => nil, "error" => "not read"}]}
+      assert run_walk(put_in(context.spec["ci_failure"], failure), context.script) == {:done, :handed_off}
+
+      ends = step_ends(context)
+      assert for({"failed_check", outcome, _reason} <- ends, do: outcome) == ["failed", "passed"]
+      assert for({id, "skipped", "a CI Fix run tests only what failed on GitHub" <> _rest} <- ends, do: id) == ~w(tests_related tests_wider)
+      # The gallery failed, passed on the fix, then ran with the changed tests, which hold every file the branch adds.
+      assert File.read!(context.ran) == "gallery\ngallery\ngallery\nunit\n"
+    end
+
+    test "sent for a merge conflict has no failed check to run: it runs its changed tests alone", context do
+      File.write!(context.ran, "")
+
+      script = fn step, prompt, session, options ->
+        if step == "fix", do: File.write!(Path.join(session.workspace, "fixed.txt"), "")
+        context.script.(step, prompt, session, options)
+      end
+
+      conflict = %{"head_sha" => "abc1234", "base_ref" => "main"}
+      assert run_walk(put_in(context.spec["pr_conflict"], conflict), script) == {:done, :handed_off}
+
+      ends = step_ends(context)
+      assert {"failed_check", "skipped", "the run was sent for a merge conflict, and no check failed on GitHub for it"} in ends
+      assert {"tests_changed", "passed"} in Enum.map(ends, &Tuple.delete_at(&1, 2))
+      assert File.read!(context.ran) == "gallery\nunit\n"
+    end
+  end
+
   test "a commit's build is made while the run goes on, from the commit alone", context do
     built = Path.join(context.root, "built")
     build = %{"name" => "site", "run" => "cat README.md > '#{built}.new' && mv '#{built}.new' '#{built}'", "artifact" => "dist", "source" => "Makefile"}

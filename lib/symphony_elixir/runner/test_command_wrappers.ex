@@ -172,7 +172,7 @@ defmodule SymphonyElixir.Runner.TestCommandWrappers do
     "Symphony did not run this: tests never run in your shell. " <>
       "Call the #{ToolNames.call_name(harness, "run_tests")} tool with the test files, or with single tests by the names #{ToolNames.call_name(harness, "list_tests")} gives. " <>
       "It runs them here, again whenever something changed, and records the result on the ticket. " <>
-      "To prove a flaky test fixed, give it `repeat`. The step list and CI run the full suite."
+      "To prove a flaky test fixed, give it `repeat`. CI runs the full suite."
   end
 
   # --- The scripts: POSIX sh, on macOS and Debian alike ---

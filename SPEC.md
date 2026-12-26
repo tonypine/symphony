@@ -3778,12 +3778,10 @@ points the agent at `run_e2e_tests` to check its fix to an XCUITest test in the 
 passes by default and nothing is pushed. The rework default puts `findings` (machine) before them: it
 keeps the open findings by class as its output and, when the same class failed QA in two QA runs,
 ends `paused` on a Question listing both findings before any code is written. The `ci_fix` default
-(TP-1555) is `fix` (delegated), the same `build`, `checks` and `tests`, then `failed_check` (machine)
-and `e2e_tests`, each returning to `fix` on failure, and `handoff` (delegated): `failed_check`
-runs again, on the run's new commit, what failed on GitHub, read from the red check's own result
-(the failed test files, the modules below 100% coverage, the failed steps it knows how to run), so a CI fix is pushed only once that passes. A check on the
+(TP-1555) is Symphony's own list (section 10.0.2): its `failed_check` step runs again, on the run's new
+commit, what failed on GitHub. A check on the
 declared list only CI can prove is not run, the step says so with its name, and the push goes ahead;
-any other check it cannot run pauses the step on a Question. Every other kind has none and its run
+any other check it cannot run is left to CI the same way. Every other kind has none and its run
 is one agent session.
 The list is validated at load: an `on_fail` must name a step in the list, a loop of failures must
 pass through a delegated step, and a machine step must have a command. `symphony workflow preview`
@@ -6277,7 +6275,12 @@ repository supplies only the commands, through its manifest's toolchain boxes. I
 `tests_changed`, `tests_related`, `tests_wider`, `e2e_tests` (only when a scenario has a run
 line), `handoff` (delegated); every machine step returns to `code` on failure.
 Rework reads the open findings first (`findings`) and enters at `code`, as Review Feedback does;
-CI Fix enters at `fix`, runs `failed_check` after the wider tests and hands off with no plan check.
+CI Fix enters at `fix`, runs `failed_check` before `tests_changed` and hands off with no plan check. Its
+`tests_related` and `tests_wider` MUST end skipped, with the reason: CI runs them on the pushed head.
+`failed_check` runs all the tests of the test runners the manifest names for the failed check
+(`ci[].test_runners`, read from the base branch's manifest); with none named, it runs what the check's own
+result names. A check it has no way to run, or whose test runner reaches no result, is left to CI: the step
+passes with the reason and the push goes ahead. A run sent for a merge conflict, with no failed check, skips it.
 A step bound to a box runs when an entry of that box applies to the changed files; a box the
 manifest leaves empty ends its step as empty, never as passed or skipped. The runner walks the list
 with the same walker as the Mac's kinds (`SymphonyElixir.PhaseSteps`), recording through the Run

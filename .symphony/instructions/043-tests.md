@@ -8,7 +8,8 @@
   describe that has it, or alone by the `name` a failure gave (`[desktop] › states › opens`): after a failure,
   give back the failures' `file` and `name` while you fix them. They run again whenever something changed since their last run.
   Before you end the step, run each test file you changed or that failed, whole. The step
-  list then runs the build, the checks and the full test and coverage pass.
+  list then runs the build, the checks and {% if run.kind == "ci_fix" %}the tests: what failed on GitHub and the test files the branch
+  changes. CI runs the rest on the pushed head{% else %}the full test and coverage pass{% endif %}.
 - To try an idea or prove that a test fails, write a throwaway test file or break the
   code, run it with `{{ "run_tests" | tool_name }}`, and undo it before you end the step.
 - Never run tests or coverage through the shell, whatever command the repo's
