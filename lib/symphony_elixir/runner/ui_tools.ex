@@ -133,6 +133,8 @@ defmodule SymphonyElixir.Runner.UiTools do
   @shown_whole_side 1_568
   # The longest side a window or a drawing is asked at (protocol.schema.json, resize_params).
   @max_side 16_384
+  # The matches an ambiguous locator's answer names.
+  @most_matches_said 5
   # The largest file Symphony keeps by default (`ledger.artifact_max_bytes`): a picture of a whole
   # 5120 by 2880 screen is 14 to 19 MB. What the ledger's own limit refuses is set aside with its
   # reason (`SymphonyElixir.PhaseSteps.RemoteSink`).
@@ -1876,10 +1878,18 @@ defmodule SymphonyElixir.Runner.UiTools do
       [element] when not more? ->
         {:ok, element["handle"], state}
 
-      _many ->
+      visible ->
         matched = if more?, do: "More than #{length(elements)}", else: "#{length(elements)}"
-        {:answer, {:error, "invalid_params", "#{matched} elements match #{Jason.encode!(locator)}: narrow the locator or use a handle"}, state}
+        detail = "#{matched} elements match #{Jason.encode!(locator)}: narrow the locator or use a handle. #{several_said(visible ++ (elements -- visible), more?, locator)}"
+        {:answer, {:error, "invalid_params", detail}, state}
     end
+  end
+
+  # The elements a locator found, the visible ones first, each with what tells it apart and its handle, so that the
+  # next call names the one meant.
+  defp several_said(elements, more?, locator) do
+    told = elements |> Enum.take(@most_matches_said) |> Enum.map_join(", ", &"#{NearestNames.describe_element(&1, locator)} (handle #{&1["handle"]})")
+    if more? or length(elements) > @most_matches_said, do: "The visible ones first: #{told} and others", else: "The visible ones first: #{told}"
   end
 
   # An action's answer with the view it left: a look at what `picture` names, as ui_look takes it,

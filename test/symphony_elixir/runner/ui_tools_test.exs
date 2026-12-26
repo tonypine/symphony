@@ -2720,7 +2720,10 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert {"click", %{"target" => %{"handle" => "1:save"}}} = fake |> FakeAdapter.calls() |> List.last()
 
     {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, state} = call!(state, "ui_click", %{"target" => %{"role" => "button"}})
-    assert detail =~ "elements match" and detail =~ "narrow the locator"
+    assert detail =~ "7 elements match" and detail =~ "narrow the locator or use a handle. The visible ones first: "
+    # Each match is named with its handle, so the next call can take the one meant: five of them, then "and others".
+    assert detail =~ ~s|{"name":"Save","role":"button","test_id":"save"} (handle 1:save), {"name":"Hang","role":"button","test_id":"hang"} (handle 1:hang)|
+    assert String.ends_with?(detail, ~s|(handle 1:options) and others|)
     {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_click", %{"target" => %{"name" => "No such thing"}})
     {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_click", %{"target" => %{}})
 
@@ -2744,7 +2747,13 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert {"click", %{"target" => %{"handle" => "1:crowd-button"}}} = clicked.()
 
     {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, state} = call!(state, "ui_click", %{"target" => %{"text" => "line 17"}})
-    assert detail =~ "narrow the locator"
+    assert detail =~ "More than 20 elements match" and String.ends_with?(detail, "and others")
+
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, state} = call!(state, "ui_click", %{"target" => %{"text" => "ine 180"}})
+
+    assert detail ==
+             ~s|2 elements match {"text":"ine 180"}: narrow the locator or use a handle. The visible ones first: | <>
+               ~s|{"role":"text","test_id":"line-180","text":"Line 180"} (handle 1:line-180), {"role":"text","test_id":"line-1800","text":"Line 1800"} (handle 1:line-1800)|
 
     {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_click", %{"target" => %{"text" => "Nowhere"}})
 
