@@ -135,9 +135,11 @@ type Runs struct {
 	going        map[string]string
 	goingRead    bool
 	goingChanges int
-	// shareMu guards share, the parts of the host's memory its sandboxes are held to (memoryshare.go).
-	shareMu sync.Mutex
-	share   memoryShare
+	// divisionMu guards division, how the host's sandboxes share its memory (memory.go), and shared is what WatchMemory
+	// reads of it: it never waits on a division, which asks Docker.
+	divisionMu sync.Mutex
+	division   memoryDivision
+	shared     atomic.Pointer[sandbox.RunsMemory]
 	// stopped are the runs this agent stopped, guarded by startingMu: their runner is read at once, whatever the
 	// start's grace.
 	stopped map[string]bool
@@ -361,8 +363,8 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 		}
 		env[name] = value
 	}
-	// The sandboxes other runs are going in make room, and this one is made with its part.
-	r.shareMemory(ctx, &spec)
+	// The sandboxes other runs are going in share the host's memory with one more, and this one is made with its limits.
+	r.divideMemory(ctx, &spec)
 	endCreate := sandbox.BeginStep(ctx, sandbox.StepCreateSandbox)
 	box, err := r.Sandboxes.Create(ctx, spec)
 	endCreate(err)
@@ -1030,7 +1032,9 @@ func (r *Runs) ReportedWithPlaces(ctx context.Context, now time.Time) ([]manifes
 			}
 			run.RunnerGone = err == nil && state != sandbox.StateRunning
 			if kills, ok := r.Sandboxes.(sandbox.MemoryKills); ok && run.RunnerGone {
-				run.OutOfMemoryMB = kills.MemoryKilledAt(ctx, box)
+				if stop, stopped := kills.StoppedForMemory(ctx, box); stopped {
+					run.OutOfMemoryMB, run.GuaranteedMemoryMB = stop.UsedMB, stop.GuaranteedMB
+				}
 			}
 		}
 		if run.RunnerGone {
@@ -1041,7 +1045,7 @@ func (r *Runs) ReportedWithPlaces(ctx context.Context, now time.Time) ([]manifes
 		reported = append(reported, run)
 	}
 	r.keepRead(going, gone, starting, changes)
-	r.shareMemoryAgain(ctx)
+	r.divideMemoryAgain(ctx)
 	return reported, len(going), unread
 }
 

@@ -1125,10 +1125,12 @@ func TestARunWhoseRunnerTheDriverSawEndIsGoneAtOnceAndSaysHowItEnded(t *testing.
 // killingDriver is a driver whose sandboxes' processes were killed for their memory (sandbox.MemoryKills).
 type killingDriver struct {
 	*sandboxes
-	killedAt int
+	stop sandbox.MemoryStop
 }
 
-func (d *killingDriver) MemoryKilledAt(context.Context, sandbox.Sandbox) int { return d.killedAt }
+func (d *killingDriver) StoppedForMemory(context.Context, sandbox.Sandbox) (sandbox.MemoryStop, bool) {
+	return d.stop, d.stop.UsedMB > 0
+}
 
 func TestARunWhoseRunnerIsGoneSaysItsSandboxRanOutOfMemory(t *testing.T) {
 	runs, driver, _, _ := newRuns(t, t.TempDir())
@@ -1136,7 +1138,7 @@ func TestARunWhoseRunnerIsGoneSaysItsSandboxRanOutOfMemory(t *testing.T) {
 	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err != nil {
 		t.Fatal(err)
 	}
-	runs.Sandboxes = &killingDriver{sandboxes: driver, killedAt: 4096}
+	runs.Sandboxes = &killingDriver{sandboxes: driver, stop: sandbox.MemoryStop{UsedMB: 4096, GuaranteedMB: 2048}}
 	// A build that was killed leaves a runner that still runs: the step says it, not the host.
 	driver.state = sandbox.StateRunning
 	later := time.Now().Add(RunnerStartGrace)
@@ -1144,7 +1146,7 @@ func TestARunWhoseRunnerIsGoneSaysItsSandboxRanOutOfMemory(t *testing.T) {
 		t.Fatalf("running: %+v", got)
 	}
 	driver.state = sandbox.StateIdle
-	if got := runs.Reported(ctx, later); !sameRuns(got, []manifest.Run{{RunID: "run-1", RunnerGone: true, OutOfMemoryMB: 4096}}) {
+	if got := runs.Reported(ctx, later); !sameRuns(got, []manifest.Run{{RunID: "run-1", RunnerGone: true, OutOfMemoryMB: 4096, GuaranteedMemoryMB: 2048}}) {
 		t.Fatalf("gone: %+v", got)
 	}
 }

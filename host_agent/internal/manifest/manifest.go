@@ -500,10 +500,12 @@ type Run struct {
 	// HostRestarted says the host restarted since this run's runner was started (a power cut, a restart of its
 	// machine), which is what ended the runner: the run was cut off, it did not fail.
 	HostRestarted bool `json:"host_restarted,omitempty"`
-	// OutOfMemoryMB is the memory the sandbox was held to when the system killed a process of it for using all of that
-	// while this run, whose runner is gone, was in it.
-	OutOfMemoryMB int         `json:"out_of_memory_mb,omitempty"`
-	SetupSteps    []SetupStep `json:"setup_steps,omitempty"`
+	// OutOfMemoryMB is what the sandbox used when the system killed it, or a process of it, for memory while this run,
+	// whose runner is gone, was in it, and GuaranteedMemoryMB what was guaranteed to it: zero on a host whose runs share
+	// no memory.
+	OutOfMemoryMB      int         `json:"out_of_memory_mb,omitempty"`
+	GuaranteedMemoryMB int         `json:"guaranteed_memory_mb,omitempty"`
+	SetupSteps         []SetupStep `json:"setup_steps,omitempty"`
 }
 
 // RunnerEnd is how a run's runner process ended: its exit status as the system says it ("exit

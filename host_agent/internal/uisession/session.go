@@ -141,7 +141,7 @@ type Server struct {
 	Runtimes Runtimes
 	// Heavy answers heavy.Path, the turns of the sandbox's heavy steps; nil where another handler of the socket does.
 	Heavy http.Handler
-	// Memory answers MemorySharePath; nil on a host whose sandboxes share no memory.
+	// Memory answers MemoryPath; nil on a host whose sandboxes share no memory.
 	Memory http.Handler
 	Log    *log.Logger
 
@@ -152,9 +152,9 @@ type Server struct {
 	passes map[string]*passSessions
 }
 
-// MemorySharePath is where a sandbox's runner asks, on its agent socket, how many runs share the host's memory, its own
-// included: GET, answered {"going_runs": 2}.
-const MemorySharePath = "/run/memory-share"
+// MemoryPath is where a sandbox's runner asks, on its agent socket, how many runs share the host's memory, its own
+// included, and what is guaranteed to it: GET, answered {"going_runs": 2, "guaranteed_mb": 2048}.
+const MemoryPath = "/run/memory"
 
 // ServeHTTP opens a session: a POST to Path with a Request; anything else is refused.
 func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -178,7 +178,7 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		s.Heavy.ServeHTTP(writer, request)
 		return
 	}
-	if request.URL.Path == MemorySharePath && s.Memory != nil {
+	if request.URL.Path == MemoryPath && s.Memory != nil {
 		s.Memory.ServeHTTP(writer, request)
 		return
 	}

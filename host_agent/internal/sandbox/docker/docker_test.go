@@ -57,7 +57,9 @@ case "$1 $2" in
   env='"SYMPHONY_PACKAGE_CACHE=http://127.0.0.1:3128/packages"'
   [ -f "$state/no-package-cache-$last" ] && env='"TMPDIR=/tmp"'
   [ -f "$state/image-of-$last" ] && image=$(cat "$state/image-of-$last")
-  printf '[{"Config":{"Image":"%s","Env":[%s]},"State":{"Status":"%s"%s},"Mounts":[%s],"NetworkSettings":{"Networks":{"%s-net":{"IPAddress":"172.30.0.2"}}}}]\n' "$image" "$env" "$status" "$health" "$mounts" "$last"
+  killed=false
+  [ -f "$state/oom-killed-$last" ] && killed=true
+  printf '[{"Id":"id-%s","HostConfig":{"CgroupParent":"%s"},"Config":{"Image":"%s","Env":[%s]},"State":{"Status":"%s","OOMKilled":%s%s},"Mounts":[%s],"NetworkSettings":{"Networks":{"%s-net":{"IPAddress":"172.30.0.2"}}}}]\n' "$last" "$(cat "$state/group-of-$last" 2> /dev/null)" "$image" "$env" "$status" "$killed" "$health" "$mounts" "$last"
   exit 0 ;;
 "image inspect")
   [ -f "$state/image-$(echo "$last" | tr / _)" ] || { echo "Error: No such image: $last" >&2; exit 1; }
@@ -83,6 +85,8 @@ create)
   for argument; do [ "$previous" = "sleep" ] && image="$argument"; previous="$argument"; done
   echo "$image" > "$state/image-of-$name"
   for argument; do case "$argument" in "type=bind,src="*",dst=/run/symphony") control="${argument#type=bind,src=}"; echo "${control%,dst=/run/symphony}" > "$state/control-src-$name" ;; esac; done
+  previous=""
+  for argument; do [ "$previous" = "--cgroup-parent" ] && echo "$argument" > "$state/group-of-$name"; previous="$argument"; done
   echo created > "$state/container-$name"; exit 0 ;;
 cp) [ -z "$FAKE_CP_SECONDS" ] || exec sleep "$FAKE_CP_SECONDS"; [ -n "$FAKE_ADAPTER" ] || { echo "Error: No such image" >&2; exit 1; }; cp -R "$FAKE_ADAPTER" "$last"; exit 0 ;;
 start)
@@ -94,7 +98,7 @@ start)
 rm)
   case "$*" in *symphony-svc-*) [ -n "$FAKE_SERVICE_RM_FAILS" ] && { echo "Error response from daemon: $FAKE_SERVICE_RM_FAILS" >&2; exit 1; } ;; esac
   for argument; do
-    rm -f "$state/container-$argument" "$state/health-$argument" "$state/svc-$argument" "$state/image-of-$argument" "$state/no-runners-mount-$argument" "$state/no-runtimes-mount-$argument" "$state/no-package-cache-$argument" "$state/control-src-$argument"
+    rm -f "$state/container-$argument" "$state/group-of-$argument" "$state/health-$argument" "$state/svc-$argument" "$state/image-of-$argument" "$state/no-runners-mount-$argument" "$state/no-runtimes-mount-$argument" "$state/no-package-cache-$argument" "$state/control-src-$argument"
     [ -f "$state/services" ] && { grep -vxF -- "$argument" "$state/services" > "$state/services.new"; mv "$state/services.new" "$state/services"; }
   done
   exit 0 ;;
@@ -146,6 +150,8 @@ pull)
   [ -n "$FAKE_PULL_SECONDS" ] && exec sleep "$FAKE_PULL_SECONDS"
   touch "$state/image-$(echo "$last" | tr / _)"; exit 0 ;;
 ps)
+  # Every ticket's containers that run, for what each uses, in $state/running.
+  case "$*" in *'{{.Label "symphony.ticket"}} {{.ID}}') cat "$state/running" 2> /dev/null; exit $? ;; esac
   [ -f "$state/services" ] || exit 0
   case "$*" in
   *"--format"*) while read -r name; do cat "$state/svc-$name" 2>/dev/null; done < "$state/services" ;;
@@ -247,6 +253,14 @@ echo "fake iptables: unexpected $*" >&2
 exit 2
 `
 
+// fakeSystemctl keeps every command line in $FAKE_DOCKER_STATE/systemctl, and fails while $FAKE_DOCKER_STATE/no-systemd
+// exists.
+const fakeSystemctl = `#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_DOCKER_STATE/systemctl"
+[ -f "$FAKE_DOCKER_STATE/no-systemd" ] && { echo "System has not been booted with systemd" >&2; exit 1; }
+exit 0
+`
+
 type fixture struct {
 	driver  *Driver
 	proxy   *egress.Proxy
@@ -261,6 +275,9 @@ func setup(t *testing.T) fixture {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(bin, "fake-iptables"), []byte(fakeIptables), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "fake-systemctl"), []byte(fakeSystemctl), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -283,6 +300,8 @@ func setup(t *testing.T) fixture {
 	driver.ProxyPort = 0
 	// Never the host's own firewall in a test.
 	driver.Firewall = filepath.Join(bin, "fake-iptables")
+	driver.Systemctl = filepath.Join(bin, "fake-systemctl")
+	driver.ControlGroups = t.TempDir()
 	return fixture{driver: driver, proxy: proxy, state: state, control: control}
 }
 
@@ -426,7 +445,7 @@ func TestASandboxWithAReservationKeepsItAndUsesNoSwap(t *testing.T) {
 	if _, err := f.driver.Create(ctx, spec); err != nil {
 		t.Fatal(err)
 	}
-	if create := f.linesStarting(t, "create ")[0]; !strings.Contains(create, " --cpus 2 --memory 4096m --memory-swap 4096m --memory-reservation 2048m ") {
+	if create := f.linesStarting(t, "create ")[0]; !strings.Contains(create, " --cpus 2 --memory 4096m --memory-swap 4096m --memory-reservation 2048m --cgroup-parent symphonyruns.slice --oom-score-adj 500 ") {
 		t.Fatalf("create %s", create)
 	}
 
@@ -456,27 +475,26 @@ func TestASandboxSaysTheSystemKilledAProcessOfItForItsMemory(t *testing.T) {
 		}
 	}
 
+	wants := func(want sandbox.MemoryStop) {
+		t.Helper()
+		if stop, stopped := f.driver.StoppedForMemory(ctx, box); stop != want || stopped != (want.UsedMB > 0) {
+			t.Fatalf("stopped %v %+v, want %+v", stopped, stop, want)
+		}
+	}
+
 	// A kill of an earlier run of the ticket is not this run's.
 	count("low 0\noom 1\noom_kill 1\noom_group_kill 0\n")
 	f.driver.startCountingMemoryKills(ctx, box.Key)
-	if at := f.driver.MemoryKilledAt(ctx, box); at != 0 {
-		t.Fatalf("killed at %d", at)
-	}
+	wants(sandbox.MemoryStop{})
 	count("low 0\noom 2\noom_kill 2\noom_group_kill 0\n")
-	if at := f.driver.MemoryKilledAt(ctx, box); at != 4096 {
-		t.Fatalf("killed at %d", at)
-	}
+	wants(sandbox.MemoryStop{UsedMB: 4096})
 
 	// A sandbox that can't say, at either end, says nothing.
 	count("nothing here\n")
-	if at := f.driver.MemoryKilledAt(ctx, box); at != 0 {
-		t.Fatalf("killed at %d", at)
-	}
+	wants(sandbox.MemoryStop{})
 	f.driver.startCountingMemoryKills(ctx, box.Key)
 	count("oom_kill 3\n")
-	if at := f.driver.MemoryKilledAt(ctx, box); at != 0 {
-		t.Fatalf("killed at %d", at)
-	}
+	wants(sandbox.MemoryStop{})
 }
 
 func TestCreateMountsSymphonysCABundleOnlyWhenThereIsOne(t *testing.T) {

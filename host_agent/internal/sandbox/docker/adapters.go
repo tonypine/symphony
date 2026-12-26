@@ -441,7 +441,7 @@ func (d *Driver) serveAgentSocket(ticket string, spec sandbox.Spec) error {
 		Services: ticketServices{driver: d, ticket: ticket},
 		Runtimes: runtimeFiller{driver: d, image: image},
 		Heavy:    heavy.Handler(&d.heavySteps, ticket),
-		Memory:   d.serveMemoryShare(ticket),
+		Memory:   d.serveMemory(ticket),
 		Log:      d.Log,
 	}
 	if err := server.Listen(filepath.Join(d.ControlRoot, ticket, agentSocket)); err != nil {
@@ -461,6 +461,8 @@ func (d *Driver) closeAgentSocket(ticket string) {
 		delete(d.serviceImages, ticket)
 		delete(d.limits, ticket)
 		delete(d.memoryKills, ticket)
+		delete(d.memoryStops, ticket)
+		delete(d.containerIDs, ticket)
 	}
 }
 
