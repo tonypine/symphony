@@ -55,29 +55,6 @@ defmodule SymphonyElixir.Runner.QaEvidenceTest do
     assert QaEvidence.name_evidence(%{"evidence" => [7]}, &QaEvidence.path_in(folder, &1)) == %{"evidence" => [7]}
   end
 
-  test "an entry that says after a file's path what it shows names that file, and one of a file that is not there stays whole", %{folder: folder} do
-    QaEvidence.clear(folder)
-    File.mkdir_p!(Path.join(folder, "gallery"))
-    for name <- ["look-1.png", "look-10.png", "gallery/list 1.png", "notes (old).md", "notes"], do: File.write!(Path.join(folder, name), "png")
-    whole = Path.join(folder, "look-1.png")
-
-    assert QaEvidence.path_in(folder, "#{whole} (c11 open list, Suggestions page with the two rows)") == "look-1.png"
-    assert QaEvidence.path_in(folder, "look-10.png: the panel") == "look-10.png"
-    assert QaEvidence.path_in(folder, "gallery/list 1.png — light") == "gallery/list 1.png"
-    # A name with a space or a bracket of its own is that file's, and the longest name there wins.
-    assert QaEvidence.path_in(folder, "notes (old).md") == "notes (old).md"
-    assert QaEvidence.path_in(folder, "notes (old).md (what it printed)") == "notes (old).md"
-
-    # No file is taken for another whose name only begins alike, nor one outside the folder.
-    assert QaEvidence.path_in(folder, "look-1.png.bak") == "look-1.png.bak"
-    assert QaEvidence.path_in(folder, "notes-2.md (gone)") == "notes-2.md (gone)"
-    assert QaEvidence.path_in(folder, "/etc/hosts (the names)") == "/etc/hosts (the names)"
-    assert QaEvidence.path_in(folder, "https://ci/7 (the run)") == "https://ci/7 (the run)"
-    assert QaEvidence.path_in(folder, Path.join(folder, "gone.png") <> " (the dialog)") == "gone.png (the dialog)"
-
-    assert QaEvidence.named_files(folder, ["look-1.png (the list)", whole, "look-2.png (gone)"]) == ["look-1.png"]
-  end
-
   test "the marker is filled in a prompt and in every text of a tool's spec", %{folder: folder} do
     assert QaEvidence.fill_prompt("under `{{evidence_folder}}/`", folder) == "under `#{folder}/`"
     spec = %{"properties" => [%{"description" => "{{evidence_folder}}/ paths"}], "minItems" => 1}

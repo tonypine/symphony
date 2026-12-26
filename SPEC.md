@@ -1188,8 +1188,7 @@ the values taken out by the host's agent.
 
 A QA pass keeps its files and records what it found. The picture, tree and report of each QA tool are
 put in the artifact store as they are made, and every file an answer or the verdict names as evidence
-before the folder goes (an entry that says after the file's path what it shows names that file),
-with each file it uploaded with `linear_attach_file` (the upload's URL kept as
+before the folder goes, with each file it uploaded with `linear_attach_file` (the upload's URL kept as
 the artifact's `linear_url` projection) and, for a Claude Code session, its transcript, located as for
 a `run.ended` with the clone as the working directory. A file that could not be kept (gone, a symlink,
 one over the size cap, one that did not come back from the host) is named on the ticket with why. A
@@ -3845,7 +3844,8 @@ is switched to as it runs MUST be recorded as a failure, on the ticket and for t
 step drove MUST run once more on a fresh launch, and both runs MUST be on the ticket. The second run's answer
 counts, but where the first answered `fail` the review judges both.
 Its prompt MUST name only the PID of an app running when it starts. The plan
-MUST brief every walkthrough step the pass walks, else it is refused and asked again. The `review`
+MUST brief every walkthrough step the pass walks, else it is refused and asked again. A step's answer whose
+`evidence` holds an entry that is neither the path of a file the pass has nor a URL MUST be refused once, naming the entry, then taken as it is. The `review`
 step, which every QA playbook's list MUST have, gives the verdict in the `qa_verdict` contract, or
 asks for at most three rechecks, each a fresh walk turn between the launch and the quit run again;
 past two rounds the pass is `inconclusive`. Turn timeouts and `tokens_per_issue` (across every turn of the pass) stay the

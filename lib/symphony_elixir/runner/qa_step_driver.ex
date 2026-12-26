@@ -146,6 +146,10 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   @spec keep_files(t(), [String.t()]) :: %{kept: [String.t()], refused: [UiSessions.refused_file()]}
   def keep_files(driver, entries), do: driver |> Agent.get(& &1.ui_sessions) |> UiSessions.keep_files(entries)
 
+  @doc "The evidence `entries` that name no file of the pass (`UiSessions.entries_without_file/2`)."
+  @spec entries_without_file(t(), [term()]) :: [term()]
+  def entries_without_file(driver, entries), do: driver |> Agent.get(& &1.ui_sessions) |> UiSessions.entries_without_file(entries)
+
   @doc "The app the pass started and has not stopped, by its start's number."
   @spec launched_pids(t()) :: [pos_integer()]
   def launched_pids(driver), do: driver |> Agent.get(& &1.running) |> List.wrap()

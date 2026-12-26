@@ -4350,7 +4350,7 @@ is asked for and the product does not declare is refused, and the step ends as a
   and no session starts for it;
 - `symphony:qa_quit`: `qa_quit_app` for every app the pass launched;
 - `symphony:qa_attach`: the files in the pass's evidence folder (beside the clone, never in it),
-  with those the steps named (by the path, whatever an entry says after it) kept on the ticket, and any named but missing or that could not be kept, with why.
+  with those the steps named kept on the ticket, and any named but missing or that could not be kept, with why.
   The folder is removed when the pass ends.
 
 Before each agent step that drives the app, Symphony readies the app for that session. An app that runs
@@ -4450,7 +4450,9 @@ an app brief. A grouped walk reaches the place once and judges each step in turn
 other than the four above, is asked once more; a step still without a result is then not judged
 (`blocked`), never passed, and the others keep theirs. A result that is not a pass says in `why`, in
 one sentence, the defect or what was missing: it is what the step's line reads, where `actual` is the
-whole account. One without it is asked once more, then taken as it is. The review reads one answer per walkthrough
+whole account. One without it is asked once more, then taken as it is. So is an answer, of any step but the plan and the review,
+with an `evidence` entry that names no file of the pass's evidence folder, none kept on the ticket and no URL (such as a path with a
+caption after it): the agent is told which entries, in the same session, and what an entry is. The review reads one answer per walkthrough
 step, the evidence step reads each step's `evidence`, and the step's `step.completed` holds
 `results` (at most 20 `{step, status, expected, actual, why}`), which the Director's timeline lists one
 line per walkthrough step.

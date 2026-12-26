@@ -505,13 +505,12 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     assert %{verdict: %{"steps" => [%{"evidence" => ["notes.md", ^label]}]}} = UiSessions.pass_result(pass)
     assert UiSessions.keep_files(pass, [gone, temporary, label, "other.md"]) == %{kept: [gone, temporary, label], refused: []}
 
-    # Nor is one told as lost for the words that follow its path.
-    described = Enum.map([gone, temporary, label], &"#{&1} (c1, what it printed)")
-    assert UiSessions.keep_files(pass, described) == %{kept: described, refused: []}
-    verdict = put_in(verdict, ["steps", Access.at(0), "evidence"], described)
-    assert %{"success" => true} = UiSessions.call_tool(pass, "qa_verdict", verdict)
-    refute_received {:kept, _told_as_lost}
-    assert %{verdict: %{"steps" => [%{"evidence" => ["notes.md", ^label, ^label]}]}} = UiSessions.pass_result(pass)
+    # Asked which entries name no file, it only looks: a file is its path alone, in the folder or on the ticket.
+    File.write!(Path.join(context.evidence, "look-1.png"), "png")
+    named = [gone, temporary, label, "look-1.png", " #{Path.join(context.evidence, "look-1.png")} "]
+    unnamed = ["look-1.png (the open list)", "#{gone} (its notes)", "look-2.png", "/etc/hosts", "", %{"path" => "look-1.png"}]
+    assert UiSessions.entries_without_file(pass, named ++ unnamed) == unnamed
+    refute_received {:kept, _nothing}
 
     # One whose file is there and cannot be read is not the one the ticket has.
     File.mkdir_p!(gone)

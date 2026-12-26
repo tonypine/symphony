@@ -3401,10 +3401,11 @@ defmodule SymphonyElixir.Runner.WalkTest do
             %{"picture" => picture} = tool!(call, "ui_look", %{"target" => "window"})
             send(test, {:picture, picture})
             File.write!(Path.join(folder, "transcript.md"), "$ bin/x\n")
-            # Each file named by its path and what it shows, as an agent does unasked.
-            evidence =
-              for {name, shows} <- [{picture, "c1 open page, with its two rows"}, {"transcript.md", "c1 what it printed"}, {"gone.png", "c1 dialog"}], do: "#{Path.join(folder, name)} (#{shows})"
-
+            # Named with what each shows, as an agent does unasked; told so, by its path alone.
+            refused? = prompt =~ "Your last answer was refused"
+            if refused?, do: send(test, {:refused, prompt})
+            shows = if refused?, do: "", else: " (c1 open page)"
+            evidence = for name <- [picture, "transcript.md"], do: Path.join(folder, name) <> shows
             answer.("walk_1", %{status: "pass", expected: "It shows", actual: "It shows", details: "shown", evidence: evidence})
 
           "review" ->
@@ -3453,14 +3454,20 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert prompt =~ "Files: `#{ticket_files}/`."
       assert options[:sandbox] == :host_provided
 
-      # The files the walk named with what they show are on the ticket once; only the one not there is told as missing.
+      # The captioned entries were told to the walk's session: its corrected answer keeps each file, with no false note.
+      assert_received {:picture, first}
       assert_received {:picture, picture}
-      assert prompt =~ "Named as evidence but not written:\n- gone.png (c1 dialog)\nEvidence under #{folder}/"
+      assert_received {:refused, refused}
+
+      assert refused =~
+               "Your last answer was refused: `#{Path.join(folder, first)} (c1 open page)`, `#{Path.join(folder, "transcript.md")} (c1 open page)` in `evidence` " <>
+                 "names no file: each `evidence` entry is one path of a file in #{folder}/, nothing after it; what a picture shows goes in `details`. Write it again"
+
+      refute prompt =~ "Named as evidence but not written"
       notes = notes(context)
       assert Enum.count(notes, &(&1 == {"QA picture: #{picture}", true})) == 1
       assert Enum.count(notes, &(&1 == {"QA report: transcript.md", true})) == 1
-      assert [{lost, false}] = Enum.filter(notes, fn {text, _file?} -> text =~ "named as evidence" end)
-      assert lost =~ "QA pass: gone.png (c1 dialog), named as evidence, could not be kept"
+      refute Enum.any?(notes, fn {text, _file?} -> text =~ "named as evidence" end)
 
       journal = ReportBuffer.journal(context.names.buffer)
       assert %{"type" => "run.finished", "payload" => %{"outcome" => "passed", "qa" => %{"stepped" => stepped}}} = List.last(journal)
