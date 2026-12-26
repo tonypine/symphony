@@ -200,7 +200,8 @@ after its start. What follows from it:
 - **A full store refuses writes and nothing else.** The app gets HTTP 507 `InsufficientStorage`; what is stored still
   reads, and the database beside it goes on writing.
 - **An upload in parts that was cut short stays on the disk** and counts against the limit until the client aborts it.
-  TO CONFIRM (host agent): whether the server ends old ones by itself.
+  The server (1.12.0) never ends one by itself: it has no expiry setting and no lifecycle rules. The app aborts its
+  own (`ListMultipartUploads`, `AbortMultipartUpload`).
 - **While a site moves its storage refuses writes** with 403 `AccessDenied`, the server's read-only mode.
 - **Its keys stay the same for the life of the environment**, also on a move: the bucket belongs to the access key's name.
 - **A limit only grows.** A smaller one is refused at save: shrinking a disk in use risks the files.
