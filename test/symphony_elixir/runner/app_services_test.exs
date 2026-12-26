@@ -163,6 +163,99 @@ defmodule SymphonyElixir.Runner.AppServicesTest do
     assert AppServices.address(%{name: "spicedb", image: "authzed/spicedb:latest", env: %{}}) == "spicedb"
   end
 
+  describe "file-storage" do
+    setup context do
+      {:ok, file_storage} = AppServices.named("file-storage")
+      key_folder = Path.join(Path.dirname(context.socket), "keys")
+      options = [key_folder: key_folder, req_options: [plug: {Req.Test, __MODULE__}]]
+      %{file_storage: file_storage, key_folder: key_folder, options: options}
+    end
+
+    @versitygw "versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158"
+    @started "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+
+    test "is the server Symphony pins, whatever version is asked for, and gives the variables of a deploy", %{file_storage: file_storage} do
+      assert %{name: "file-storage", image: @versitygw, port: 7070, env: env} = file_storage
+      assert %{"VGW_BACKEND" => "posix", "VGW_BACKEND_ARG" => "/tmp/vgw", "ROOT_ACCESS_KEY_ID" => _id, "ROOT_SECRET_ACCESS_KEY" => _secret} = env
+
+      manifest = %RepoManifest{version: 7, products: [], raw: %{"services" => [%{"name" => "file-storage", "version" => "1"}]}}
+      assert AppServices.declared(manifest) == [file_storage]
+      assert AppServices.named("file-storage:2", %{"version" => "3"}, manifest) == {:ok, file_storage}
+
+      assert AppServices.connection_env(file_storage) == %{
+               "FILE_STORAGE_ENDPOINT" => "http://file-storage:7070",
+               "FILE_STORAGE_REGION" => "us-east-1",
+               "FILE_STORAGE_BUCKET" => "files",
+               "FILE_STORAGE_ACCESS_KEY_ID_FILE" => "/tmp/symphony-file-storage/file_storage_access_key_id",
+               "FILE_STORAGE_SECRET_ACCESS_KEY_FILE" => "/tmp/symphony-file-storage/file_storage_secret_access_key"
+             }
+
+      # Another image that happens to have the name is its own.
+      assert {:ok, other} = AppServices.named("acme/file-storage:1")
+      assert {other.name, AppServices.connection_env(other)} == {"file-storage", %{}}
+    end
+
+    test "has its keys' files and its bucket once started, and starting it again changes nothing", context do
+      %{file_storage: %{env: env} = file_storage, key_folder: key_folder, options: options, socket: socket} = context
+      test = self()
+
+      Req.Test.stub(__MODULE__, fn connection ->
+        send(test, {:bucket, connection.method, Plug.Conn.request_url(connection), Plug.Conn.get_req_header(connection, "authorization")})
+        if Process.put(:bucket_made, true), do: connection |> Plug.Conn.put_status(409) |> Req.Test.text("<Code>BucketAlreadyOwnedByYou</Code>"), else: Req.Test.text(connection, "")
+      end)
+
+      serve(socket, [@started, @started])
+      assert AppServices.start(socket, [file_storage], "run-1", options) == :ok
+      assert_received {:bucket, "PUT", "http://file-storage:7070/files", [authorization]}
+      assert authorization =~ "Credential=#{env["ROOT_ACCESS_KEY_ID"]}/"
+      assert authorization =~ "/us-east-1/s3/aws4_request"
+      assert File.read!(Path.join(key_folder, "file_storage_access_key_id")) == env["ROOT_ACCESS_KEY_ID"]
+      assert File.read!(Path.join(key_folder, "file_storage_secret_access_key")) == env["ROOT_SECRET_ACCESS_KEY"]
+
+      assert AppServices.add(socket, [file_storage], "run-1", 5_000, options) == :ok
+      assert_received {:bucket, "PUT", _url, _authorization}
+    end
+
+    test "is named with the server's own words when its bucket cannot be created", %{file_storage: file_storage, options: options, socket: socket} do
+      Req.Test.stub(__MODULE__, fn connection -> connection |> Plug.Conn.put_status(403) |> Req.Test.text("<Code>SignatureDoesNotMatch</Code>\n") end)
+      serve(socket, [@started, @started])
+      detail = "app service file-storage started, but its bucket files could not be created (403): <Code>SignatureDoesNotMatch</Code>"
+      assert AppServices.start(socket, [file_storage], "run-1", options) == {:error, detail}
+      assert AppServices.add(socket, [file_storage], "run-1", 5_000, options) == {:error, {:not_ready, detail}}
+
+      Req.Test.stub(__MODULE__, &Req.Test.transport_error(&1, :econnrefused))
+      serve(socket, [@started])
+      assert {:error, {:not_ready, detail}} = AppServices.add(socket, [file_storage], "run-1", 5_000, options)
+      assert detail =~ "app service file-storage started, but its bucket files could not be created: "
+      assert detail =~ "refused"
+    end
+
+    test "is named when its keys' files cannot be written, and asked for no bucket", %{file_storage: file_storage, options: options, key_folder: key_folder, socket: socket} do
+      File.write!(key_folder, "a file where the folder goes")
+      serve(socket, [@started])
+
+      assert {:error, {:not_ready, detail}} = AppServices.add(socket, [file_storage], "run-1", 5_000, options)
+      # The system's own reason follows, which differs from one to another.
+      assert detail =~ "app service file-storage started, but the files of its keys could not be written in #{key_folder}: "
+    end
+
+    test "minio is the same server at MinIO's name, port and default keys, with no variables or bucket, and MinIO's own image is still itself", %{options: options, socket: socket} do
+      assert {:ok, %{name: "minio", image: @versitygw, port: 9000, env: env} = minio} = AppServices.named("minio", %{"version" => "latest"})
+      assert %{"VGW_PORT" => ":9000", "ROOT_ACCESS_KEY_ID" => "minioadmin", "ROOT_SECRET_ACCESS_KEY" => "minioadmin"} = env
+      assert AppServices.connection_env(minio) == %{}
+      serve(socket, [@started])
+      assert AppServices.start(socket, [minio], "run-1", options) == :ok
+      refute File.exists?(options[:key_folder])
+
+      tag = "RELEASE.2025-04-22T22-12-26Z"
+      manifest = %RepoManifest{version: 7, products: [], raw: %{"services" => [%{"name" => "minio/minio", "version" => tag, "port" => 9000}]}}
+      own = %{name: "minio", image: "minio/minio:#{tag}", env: %{}, port: 9000}
+      assert AppServices.declared(manifest) == [own]
+      assert AppServices.named("minio/minio:#{tag}", %{"port" => 9000}) == {:ok, own}
+      assert AppServices.connection_env(own) == %{}
+    end
+  end
+
   test "add asks the host agent to start services beside the running ones, and says how it refused", context do
     services = [%{name: "redis", image: "redis:7-alpine", env: %{}, port: 6379}]
     serve(context.socket, ["HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", "HTTP/1.1 422 Unprocessable Entity\r\nContent-Length: 7\r\n\r\ndenied\n"])

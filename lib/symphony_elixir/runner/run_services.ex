@@ -15,10 +15,10 @@ defmodule SymphonyElixir.Runner.RunServices do
 
     * `services` answers, for every service or the one named, whether the manifest declares it,
       whether it runs for this run, and how the run reaches it: its host, its port and the
-      variables its clients read (`REDIS_URL`, `DATABASE_URL`, `AppServices.connection_env/1`).
+      variables its clients read (`REDIS_URL`, `DATABASE_URL`, `FILE_STORAGE_ENDPOINT`, `AppServices.connection_env/1`).
       The agent asks again whenever it needs them.
     * `start_service` has the host agent start one beside the sandbox, on its network
-      (`AppServices.add/3`), next to the ones that run, until the run ends, and answers the same
+      (`AppServices.add/5`), next to the ones that run, until the run ends, and answers the same
       details. Asked for one that runs, it answers the same again.
 
   The services started for a run before its walk are made known with `provisioned/3`. Each service
@@ -30,7 +30,7 @@ defmodule SymphonyElixir.Runner.RunServices do
   its env file (`SymphonyElixir.Runner.Runtimes.set_variables/2`), and the commands the runner
   starts (machine steps, `run_tests`, `run_checks`) through the runner's own environment
   (`SymphonyElixir.AgentEnv.pass_through/1`). With them goes `NO_PROXY` with the services' names: one
-  that speaks HTTP (minio, elasticsearch) is on the sandbox's own network, and the host agent's proxy,
+  that speaks HTTP (file-storage, elasticsearch) is on the sandbox's own network, and the host agent's proxy,
   which every other host is reached by, serves only what is outside it.
   """
 
@@ -41,13 +41,13 @@ defmodule SymphonyElixir.Runner.RunServices do
 
   @start_tool "start_service"
   @read_tool "services"
-  @service_description "A name the manifest declares, a known name (redis, postgres, mysql, mariadb, valkey, mongodb, rabbitmq, nats, kafka, elasticsearch, minio, mailpit, ...) or a Docker Hub image (valkey/valkey:8)."
+  @service_description "A name the manifest declares, a known name (redis, postgres, mysql, mariadb, valkey, mongodb, rabbitmq, nats, kafka, elasticsearch, file-storage, mailpit, ...) or a Docker Hub image (valkey/valkey:8)."
   @tool_specs [
     %{
       "name" => @read_tool,
       "description" =>
-        "The services of this run (databases, caches, queues): for each, whether the repository's manifest declares it, whether it is running for this run, " <>
-          "and its host, port and the variables your commands read it from (REDIS_URL, DATABASE_URL, ...). Name one to read only it; ask again whenever you need the details.",
+        "The services of this run (databases, caches, queues, file storage): for each, whether the repository's manifest declares it, whether it is running for this run, " <>
+          "and its host, port and the variables your commands read it from (REDIS_URL, DATABASE_URL, FILE_STORAGE_ENDPOINT, ...). Name one to read only it; ask again whenever you need the details.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -65,7 +65,11 @@ defmodule SymphonyElixir.Runner.RunServices do
         "required" => ["service"],
         "properties" => %{
           "service" => %{"type" => "string", "description" => @service_description},
-          "version" => %{"type" => "string", "description" => "The image's tag: 16, 7-alpine. Default: the manifest's, else postgres 17-alpine, redis 7-alpine, else latest."},
+          "version" => %{
+            "type" => "string",
+            "description" =>
+              "The image's tag: 16, 7-alpine. Default: the manifest's, else postgres 17-alpine, redis 7-alpine, else latest. file-storage and minio always run the version Symphony pins."
+          },
           "env" => %{"type" => "object", "additionalProperties" => %{"type" => "string"}, "description" => "Variables for the service's container, such as POSTGRES_DB."},
           "port" => %{"type" => "integer", "description" => "The port an image listens on, when it is not a known name: the start waits until it answers."}
         }
@@ -87,7 +91,7 @@ defmodule SymphonyElixir.Runner.RunServices do
   @doc """
   Answers the tool `name` (`services` or `start_service`) with `arguments` for run `run_id`, in the
   sandbox whose host agent answers `socket`. Options: `manifest` (the repository's, whose services
-  are the catalogue), `workspace` (the clone, whose manifest's services are the catalogue while Symphony takes it), `app_services` (a module with `add/3`, `AppServices` by default), `home` (the
+  are the catalogue), `workspace` (the clone, whose manifest's services are the catalogue while Symphony takes it), `app_services` (a module with `add/3` and `add/4`, `AppServices` by default), `home` (the
   sandbox user's home, where the agent's env file and the run's list live), `report_buffer` (takes
   the `service.started` report), `set_env` (sets the variables for the commands the runner starts;
   in the runner's own environment by default) and `on_asked` (called before the host is asked, so
@@ -260,6 +264,7 @@ defmodule SymphonyElixir.Runner.RunServices do
 
   defp error({:refused, 400, detail}), do: %{"code" => "invalid_service", "detail" => detail}
   defp error({:refused, _status, detail}), do: %{"code" => "service_not_started", "detail" => detail}
+  defp error({:not_ready, detail}), do: %{"code" => "service_not_started", "detail" => detail}
   defp error({:unreachable, detail}), do: %{"code" => "host_agent_unreachable", "detail" => "The host agent could not be asked: #{detail}"}
 
   @doc """

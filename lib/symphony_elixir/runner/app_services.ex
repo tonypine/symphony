@@ -1,9 +1,9 @@
 defmodule SymphonyElixir.Runner.AppServices do
   @moduledoc """
   The `app.services` of a run's products, started by the host agent as containers beside the
-  sandbox, on its network, each reachable at its name (`postgres:5432`): `start/3` asks for them
+  sandbox, on its network, each reachable at its name (`postgres:5432`): `start/4` asks for them
   before the walk (`POST /run/app-services` on the agent socket, `SymphonyElixir.Runner.AgentSocket`)
-  and `stop/2` removes them after it (`DELETE`). `add/3` starts more beside them while the run
+  and `stop/2` removes them after it (`DELETE`). `add/5` starts more beside them while the run
   works, the ones its agent asks for (`SymphonyElixir.Runner.RunServices`): the running ones keep
   running, and one that runs already is left as it is. The ones a test runner needs
   (`list_needed_for_tests/3`) and the ones an app needs (`needed/2`) are added so too, before it runs. An added service is one the manifest
@@ -13,6 +13,15 @@ defmodule SymphonyElixir.Runner.AppServices do
   A service the run can reach is told to its commands in the variables its clients read by
   convention (`connection_env/1`): `REDIS_URL` for `redis` and `valkey`, `DATABASE_URL` for
   `postgres`, `mysql` and `mariadb`, `MONGODB_URL`, `AMQP_URL` (`rabbitmq`) and `NATS_URL`.
+
+  `file-storage` is S3-compatible file storage (VersityGW), the service a deployed app gets under the
+  same name, and its clients read the variables a deploy gives: `FILE_STORAGE_ENDPOINT`,
+  `FILE_STORAGE_REGION`, `FILE_STORAGE_BUCKET`, and `FILE_STORAGE_ACCESS_KEY_ID_FILE` and
+  `FILE_STORAGE_SECRET_ACCESS_KEY_FILE`, which name files that hold the keys. Once its server is ready,
+  `start/4` and `add/5` write those files and create the bucket, from the sandbox the runner is in, so
+  both are there before an app or a test uses them. `minio` is the same server at MinIO's port with
+  MinIO's default keys: no variables, and no bucket. Both run the one version Symphony pins, whatever
+  the manifest's says; `minio/minio` with a version is MinIO's own image, as any other image is.
 
   A service is the manifest's `services` entry of that name: its `version` is the image's tag
   (`latest` when it pins none). The names the manifest schema knows are images of their own
@@ -60,12 +69,14 @@ defmodule SymphonyElixir.Runner.AppServices do
     "rabbitmq" => "rabbitmq",
     "kafka" => "apache/kafka",
     "nats" => "nats",
-    "minio" => "minio/minio",
     "mailpit" => "axllent/mailpit",
     "mailhog" => "mailhog/mailhog",
     "mailcatcher" => "sj26/mailcatcher",
     "localstack" => "localstack/localstack"
   }
+  @versitygw_image "versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158"
+  # The images whose version Symphony chooses, tag and digest: the manifest's version is not read.
+  @pinned_images %{"file-storage" => @versitygw_image, "minio" => @versitygw_image}
   @ports %{
     "postgres" => 5432,
     "mysql" => 3306,
@@ -80,13 +91,46 @@ defmodule SymphonyElixir.Runner.AppServices do
     "rabbitmq" => 5672,
     "kafka" => 9092,
     "nats" => 4222,
+    "file-storage" => 7070,
     "minio" => 9000,
     "mailpit" => 1025,
     "mailhog" => 1025,
     "mailcatcher" => 1025,
     "localstack" => 4566
   }
+  # Not secrets: fixed, public test values that open only a run's own throwaway file storage, which
+  # nothing outside the run's network reaches. The app reads them from files all the same, as it reads
+  # its real ones where it is deployed.
+  @file_storage_access_key_id "symphony-run-access-key-id"
+  @file_storage_secret_access_key "symphony-run-secret-access-key"
+  @file_storage_region "us-east-1"
+  @file_storage_bucket "files"
+  # Fixed, so `connection_env/1` answers the same paths in Symphony and in the run's sandbox.
+  @file_storage_key_folder "/tmp/symphony-file-storage"
+  @access_key_id_file "file_storage_access_key_id"
+  @secret_access_key_file "file_storage_secret_access_key"
+  @bucket_timeout_ms 10_000
+  # The settings a deploy gives the server, but for the data folder: the image holds this one, and a
+  # run's service has no volume.
+  @versitygw_env %{
+    "VGW_BACKEND" => "posix",
+    "VGW_BACKEND_ARG" => "/tmp/vgw",
+    "VGW_FSYNC" => "true",
+    "VGW_HEALTH" => "/_/health",
+    "VGW_MP_MAX_PARTS" => "255"
+  }
   @open_env %{
+    "file-storage" =>
+      Map.merge(@versitygw_env, %{
+        "ROOT_ACCESS_KEY_ID" => @file_storage_access_key_id,
+        "ROOT_SECRET_ACCESS_KEY" => @file_storage_secret_access_key
+      }),
+    "minio" =>
+      Map.merge(@versitygw_env, %{
+        "VGW_PORT" => ":9000",
+        "ROOT_ACCESS_KEY_ID" => "minioadmin",
+        "ROOT_SECRET_ACCESS_KEY" => "minioadmin"
+      }),
     "postgres" => %{"POSTGRES_HOST_AUTH_METHOD" => "trust"},
     "mysql" => %{"MYSQL_ALLOW_EMPTY_PASSWORD" => "yes"},
     "mariadb" => %{"MARIADB_ALLOW_EMPTY_ROOT_PASSWORD" => "1"},
@@ -151,7 +195,7 @@ defmodule SymphonyElixir.Runner.AppServices do
   def network_name(name), do: name |> String.split("/") |> List.last()
 
   defp service(name, entry) do
-    image = Map.get(@images, name, name) <> ":" <> (entry["version"] || "latest")
+    image = Map.get(@pinned_images, name) || Map.get(@images, name, name) <> ":" <> (entry["version"] || "latest")
     service = %{name: network_name(name), image: image, env: Map.get(@open_env, name, %{})}
 
     case Map.get(@ports, name) || entry["port"] do
@@ -203,8 +247,8 @@ defmodule SymphonyElixir.Runner.AppServices do
   declares it; else one of the names the manifest schema knows (`redis`, `postgres`, ...), or an
   image of any other (`valkey/valkey:8`, `axllent/mailpit`). `options` are the tool's other
   arguments: `version`, its tag when the name carries none (with neither, the manifest's, else
-  `postgres:17-alpine`, `redis:7-alpine`, else `latest`), `env`, set over what opens a database to
-  the run, and `port`, the one an image the schema does not know listens on. `{:error, detail}`
+  `postgres:17-alpine`, `redis:7-alpine`, else `latest`; `file-storage` and `minio` have the one
+  Symphony pins), `env`, set over what opens a database to the run, and `port`, the one an image the schema does not know listens on. `{:error, detail}`
   for a name that is no image, a variable that is no name, and `sqlite`, a file.
   """
   @spec named(String.t(), map(), RepoManifest.t() | nil) :: {:ok, service()} | {:error, String.t()}
@@ -255,9 +299,20 @@ defmodule SymphonyElixir.Runner.AppServices do
 
   @doc """
   The variables a client of `service` reads by convention, with the service's address as the run
-  reaches it; none for a service with no such convention. A database is open, as it started.
+  reaches it; none for a service with no such convention. A database is open, as it started; the
+  keys of `file-storage` are in the files its variables name (see the moduledoc).
   """
   @spec connection_env(service()) :: %{String.t() => String.t()}
+  def connection_env(%{name: "file-storage", image: "versity/versitygw:" <> _version} = service) do
+    %{
+      "FILE_STORAGE_ENDPOINT" => "http://#{address(service)}",
+      "FILE_STORAGE_REGION" => @file_storage_region,
+      "FILE_STORAGE_BUCKET" => @file_storage_bucket,
+      "FILE_STORAGE_ACCESS_KEY_ID_FILE" => Path.join(@file_storage_key_folder, @access_key_id_file),
+      "FILE_STORAGE_SECRET_ACCESS_KEY_FILE" => Path.join(@file_storage_key_folder, @secret_access_key_file)
+    }
+  end
+
   def connection_env(%{name: name} = service) do
     address = address(service)
 
@@ -274,14 +329,19 @@ defmodule SymphonyElixir.Runner.AppServices do
 
   @doc """
   Asks the host agent at `socket` to start `services` for the pass `pass_id`. `:ok` when there are
-  none to start; `{:error, detail}`, the environment fault's words, when the agent cannot.
+  none to start; `{:error, detail}`, the environment fault's words, when the agent cannot, or when
+  `file-storage` runs but has no keys' files or bucket. Options, a test's: `key_folder` (where those
+  files are written) and `req_options` (`Req`'s, for the call that creates the bucket).
   """
-  @spec start(Path.t() | nil, [service()], String.t()) :: :ok | {:error, String.t()}
-  def start(_socket, [], _pass_id), do: :ok
+  @spec start(Path.t() | nil, [service()], String.t(), keyword()) :: :ok | {:error, String.t()}
+  def start(socket, services, pass_id, options \\ []), do: if(services == [], do: :ok, else: start_all(socket, services, pass_id, options))
 
-  def start(socket, services, pass_id) do
-    case request(socket, %{services: services, pass_id: pass_id}) do
-      :ok -> :ok
+  defp start_all(socket, services, pass_id, options) do
+    with :ok <- request(socket, %{services: services, pass_id: pass_id}),
+         :ok <- prepare_file_storage(services, options) do
+      :ok
+    else
+      {:error, {:not_ready, detail}} -> {:error, detail}
       {:error, {:refused, status, body}} -> {:error, "the host could not start the app services #{names(services)} (#{status}): #{body}"}
       {:error, {:unreachable, detail}} -> {:error, "the app services #{names(services)} could not be asked for: #{detail}"}
     end
@@ -294,19 +354,68 @@ defmodule SymphonyElixir.Runner.AppServices do
   @typedoc """
   Why the host started no service: it answered `status` with its words (501 on a host with no
   container runtime, 422 for an image it may not or could not pull, 400 for a request that names
-  no service, else a service that did not run or get ready), or it could not be asked.
+  no service, else a service that did not run or get ready), or it could not be asked. `:not_ready` is
+  a `file-storage` the host started that the runner could not give its keys' files or its bucket.
   """
-  @type refusal :: {:refused, pos_integer(), String.t()} | {:unreachable, String.t()}
+  @type refusal :: {:refused, pos_integer(), String.t()} | {:unreachable, String.t()} | {:not_ready, String.t()}
 
   @doc """
   Asks the host agent at `socket` to start `services` beside the ones the run `pass_id` has
   running, which keep running: one that runs already with the same image is left as it is. `:ok`
   once every one is ready. The answer is waited for `timeout_ms` at most, and never longer than the
-  agent's own bounds.
+  agent's own bounds. `options` as `start/4`'s.
   """
-  @spec add(Path.t() | nil, [service()], String.t(), pos_integer()) :: :ok | {:error, refusal()}
-  def add(socket, services, pass_id, timeout_ms \\ @start_timeout_ms),
-    do: request(socket, %{services: services, pass_id: pass_id, add: true}, min(timeout_ms, @start_timeout_ms))
+  @spec add(Path.t() | nil, [service()], String.t(), pos_integer(), keyword()) :: :ok | {:error, refusal()}
+  def add(socket, services, pass_id, timeout_ms \\ @start_timeout_ms, options \\ []) do
+    with :ok <- request(socket, %{services: services, pass_id: pass_id, add: true}, min(timeout_ms, @start_timeout_ms)),
+         do: prepare_file_storage(services, options)
+  end
+
+  # What the clients of `file-storage` expect to find: the files its variables name and its bucket. Done
+  # again for one that runs already, it changes nothing.
+  defp prepare_file_storage(services, options) do
+    with %{image: "versity/versitygw:" <> _version} = service <- Enum.find(services, :ok, &(&1.name == "file-storage")),
+         :ok <- write_file_storage_keys(Keyword.get(options, :key_folder, @file_storage_key_folder)),
+         :ok <- create_file_storage_bucket(service, Keyword.get(options, :req_options, [])) do
+      :ok
+    else
+      {:error, why} -> {:error, {:not_ready, "app service file-storage started, but #{why}"}}
+      _no_file_storage -> :ok
+    end
+  end
+
+  defp write_file_storage_keys(folder) do
+    with :ok <- File.mkdir_p(folder),
+         :ok <- File.write(Path.join(folder, @access_key_id_file), @file_storage_access_key_id),
+         :ok <- File.write(Path.join(folder, @secret_access_key_file), @file_storage_secret_access_key) do
+      :ok
+    else
+      {:error, reason} -> {:error, "the files of its keys could not be written in #{folder}: #{:file.format_error(reason)}"}
+    end
+  end
+
+  # The runner is in the sandbox, on the service's network, so it asks the server itself. Req reads no
+  # proxy variable, so the call goes straight to it. The empty body sends a Content-Length.
+  defp create_file_storage_bucket(service, req_options) do
+    keys = [access_key_id: @file_storage_access_key_id, secret_access_key: @file_storage_secret_access_key]
+
+    request = [
+      method: :put,
+      url: "http://#{address(service)}/#{@file_storage_bucket}",
+      body: "",
+      aws_sigv4: [service: :s3, region: @file_storage_region] ++ keys,
+      retry: false,
+      decode_body: false,
+      receive_timeout: @bucket_timeout_ms,
+      connect_options: [timeout: @bucket_timeout_ms]
+    ]
+
+    case Req.request(Keyword.merge(request, req_options)) do
+      {:ok, %{status: 200}} -> :ok
+      {:ok, %{status: status, body: body}} -> if body =~ "BucketAlreadyOwnedByYou", do: :ok, else: {:error, "its bucket #{@file_storage_bucket} could not be created (#{status}): #{String.trim(body)}"}
+      {:error, reason} -> {:error, "its bucket #{@file_storage_bucket} could not be created: #{FailureCause.describe(reason)}"}
+    end
+  end
 
   defp request(socket, body, timeout_ms \\ @start_timeout_ms) do
     case AgentSocket.request(socket, "POST", @path, body, timeout_ms: timeout_ms) do

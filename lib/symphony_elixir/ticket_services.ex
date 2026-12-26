@@ -1,6 +1,6 @@
 defmodule SymphonyElixir.TicketServices do
   @moduledoc """
-  The services a ticket's runs start with (a database, a cache, a queue), as the Conductor attached
+  The services a ticket's runs start with (a database, a cache, a queue, file storage), as the Conductor attached
   them, and what the Conductor reads of a ticket's services.
 
   A service starts for a run only when it is asked for. The Conductor asks at planning: its answer
@@ -12,7 +12,7 @@ defmodule SymphonyElixir.TicketServices do
   (`SymphonyElixir.Runner.RunServices`). What the Conductor missed, the run's agent starts itself
   with `start_service`.
 
-  A name is one the repository's manifest declares, a known name (`redis`, `postgres`) or a Docker
+  A name is one the repository's manifest declares, a known name (`redis`, `postgres`, `file-storage`) or a Docker
   Hub image, as `start_service` reads it (`SymphonyElixir.Runner.AppServices.named/3`).
 
   `read/3` is the Conductor's `services` tool (`SymphonyElixir.AgentTools.Services`): for every
