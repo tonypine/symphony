@@ -23,6 +23,7 @@ import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { entryAddress, known, listEntries, requireKnown, storyDrawn } from "./catalog.mjs";
 import { describeObstacle, inPageElementHit, inPageIsDrawnAt, inPageRevealLabel, inPageRevealLabelled } from "./click_obstacle.mjs";
+import { grantClipboardPermissions } from "./clipboard_permissions.mjs";
 import { AdapterError } from "./errors.mjs";
 import { pressKey } from "./keys.mjs";
 import { ELEMENT_ENGINE_NAME, elementEngine, elementLocator, locatorOf } from "./locators.mjs";
@@ -76,9 +77,6 @@ const DRAWN_ENTRY_HEIGHT = 900;
 // A picture's pixels to a CSS px each way, a Retina screen's: small text and hairlines stay sharp to who
 // judges them. Every size and frame stays in CSS px.
 const PIXEL_DENSITY = 2;
-// What the browser lets every page do unasked, since headless it refuses what it would ask a person: a page's
-// copy and paste buttons work. Its clipboard is the browser's own, never the host's.
-const GRANTED_PERMISSIONS = ["clipboard-read", "clipboard-write"];
 // The longest side, in pixels, of a picture a model is shown as it is: a longer one is shown scaled down.
 const SHOWN_WHOLE_SIDE = 1568;
 
@@ -307,7 +305,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     playwright.selectors.setTestIdAttribute(attribute);
     await registerElementEngine(playwright);
     viewport ??= await browserWindowSize();
-    context = await browser.newContext({ baseURL: target.base_url, viewport, deviceScaleFactor: PIXEL_DENSITY, permissions: GRANTED_PERMISSIONS, ...media, ...storageOption() });
+    context = await browser.newContext({ baseURL: target.base_url, viewport, deviceScaleFactor: PIXEL_DENSITY, ...media, ...storageOption() });
     context.setDefaultTimeout(ACTION_TIMEOUT_MS);
     crashed = false;
     requests = [];
@@ -316,6 +314,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     dialogOpened = signal();
     context.on("page", watch);
     page = await context.newPage();
+    await grantClipboardPermissions(browser, context, page);
     // The route a launch setting picked (start_route), else the app's root.
     await go(target.start_route ?? "/");
     return { state: "running" };
@@ -668,7 +667,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   async function drawEntries(entries, width, signal) {
     const { catalog, base_url: baseUrl } = target;
     const listed = catalog?.kind === "storybook" ? await listEntries(catalog, baseUrl, fetchPage) : null;
-    const drawing = { drawer: browser, catalog, listed, page: { baseURL: baseUrl, viewport: { width, height: DRAWN_ENTRY_HEIGHT }, deviceScaleFactor: PIXEL_DENSITY, permissions: GRANTED_PERMISSIONS, ...media } };
+    const drawing = { drawer: browser, catalog, listed, page: { baseURL: baseUrl, viewport: { width, height: DRAWN_ENTRY_HEIGHT }, deviceScaleFactor: PIXEL_DENSITY, ...media } };
     const drawn = new Array(entries.length);
     const waiting = [...entries.entries()];
     const drawInTurn = async () => {
@@ -692,6 +691,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       window = await drawer.newContext({ ...pageOptions, colorScheme: entry.appearance });
       window.setDefaultTimeout(ACTION_TIMEOUT_MS);
       const tab = await window.newPage();
+      await grantClipboardPermissions(drawer, window, tab);
       await go(address, tab);
       await storyDrawn(tab, catalog, entry);
       // An animation caught midway would be another picture at each drawing: one that ends is drawn ended, and one

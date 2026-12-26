@@ -26,12 +26,14 @@ localStorage.stories = Number(localStorage.stories ?? 0) + 1;
 document.querySelector("p").textContent = "stories seen: " + localStorage.stories;
 document.querySelector(".bar").getBoundingClientRect();
 document.querySelector(".bar").classList.add("open");
-document.body.classList.add("sb-show-main");
+navigator.permissions.query({ name: "clipboard-write" }).then(({ state }) => fetch("/clipboard/" + state)).then(() => document.body.classList.add("sb-show-main"));
 </script>`;
 
 test("a gallery drawn several entries at once gives the pictures of one drawn an entry at a time, byte for byte", async (t) => {
   const entries = Object.fromEntries(STATES.map((state) => [`card--${state}`, { id: `card--${state}`, type: "story" }]));
+  const clipboardStates = [];
   const server = createServer((request, response) => {
+    if (request.url.startsWith("/clipboard/")) clipboardStates.push(request.url.split("/").at(-1));
     if (request.url === "/index.json") response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ entries }));
     else response.writeHead(200, { "content-type": "text/html" }).end(STORY);
   });
@@ -53,4 +55,5 @@ test("a gallery drawn several entries at once gives the pictures of one drawn an
   const inTurn = await drawnBy(1);
   assert.deepEqual(await drawnBy(4), inTurn);
   assert.equal(new Set(inTurn).size, asked.length, "each entry and appearance is a picture of its own");
+  assert.deepEqual([...new Set(clipboardStates)], ["granted"], "an entry's page may use the clipboard, as the app's may");
 });

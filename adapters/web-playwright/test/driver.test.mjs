@@ -12,6 +12,9 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 // The context of a page that has the size of the browser's own window.
 const unsized = { newPage: async () => ({ evaluate: async () => ({ width: 1256, height: 633 }) }), close: async () => {} };
 
+// The browser's protocol, which answers every command.
+const openProtocolSession = async () => ({ send: async () => ({ targetInfo: { browserContextId: "context" } }), detach: async () => {} });
+
 // A Playwright stand-in that records the calls the driver makes, in order.
 function fakePlaywright({ launchError, closing = {}, launched, evaluate = () => new Promise(() => {}) } = {}) {
   const calls = [];
@@ -44,9 +47,11 @@ function fakePlaywright({ launchError, closing = {}, launched, evaluate = () => 
       return page;
     },
     pages: () => [page],
+    newCDPSession: openProtocolSession,
     close: async () => {},
   };
   const browser = {
+    newBrowserCDPSession: openProtocolSession,
     newContext: async (options) => {
       if (options.viewport === null) return unsized;
       calls.push(["newContext", options.baseURL, options.viewport, options.colorScheme, options.deviceScaleFactor]);
@@ -425,8 +430,8 @@ function tabbedPlaywright() {
     return tab;
   }
 
-  const context = { setDefaultTimeout: () => {}, on: (event, listener) => (contextListeners[event] = listener), newPage: async () => openTab("about:blank"), pages: () => [...tabs], close: async () => {} };
-  const browser = { newContext: async ({ viewport }) => (viewport === null ? unsized : context), close: async () => {} };
+  const context = { setDefaultTimeout: () => {}, newCDPSession: openProtocolSession, on: (event, listener) => (contextListeners[event] = listener), newPage: async () => openTab("about:blank"), pages: () => [...tabs], close: async () => {} };
+  const browser = { newBrowserCDPSession: openProtocolSession, newContext: async ({ viewport }) => (viewport === null ? unsized : context), close: async () => {} };
   return { calls, tabs, dropZone, openTab, selectors: { setTestIdAttribute: () => {}, register: async () => {} }, chromium: { launch: async () => browser } };
 }
 
@@ -573,8 +578,8 @@ function queriedPlaywright(answers) {
     ...scoped(""),
     locator: (selector) => ({ ...locator(selector), ...scoped(`${selector} > `), locator: (inner) => locator(`${selector} > ${inner}`) }),
   };
-  const context = { setDefaultTimeout: () => {}, on: (_event, listener) => listener(page), newPage: async () => page, close: async () => {} };
-  const browser = { newContext: async ({ viewport }) => (viewport === null ? unsized : context), close: async () => {} };
+  const context = { setDefaultTimeout: () => {}, newCDPSession: openProtocolSession, on: (_event, listener) => listener(page), newPage: async () => page, close: async () => {} };
+  const browser = { newBrowserCDPSession: openProtocolSession, newContext: async ({ viewport }) => (viewport === null ? unsized : context), close: async () => {} };
   return { queries, evaluated, selectors: { setTestIdAttribute: () => {}, register: async () => {} }, chromium: { launch: async () => browser } };
 }
 
@@ -639,8 +644,9 @@ function storybookPlaywright(calls, onGoto) {
       return { jsonValue: async () => (this.shows.includes("broken") ? { error: "it threw" } : { drawn: true }) };
     },
   });
-  const context = { setDefaultTimeout: () => {}, on: () => {}, newPage: async () => newPage(), close: async () => calls.push(["closed"]) };
+  const context = { setDefaultTimeout: () => {}, newCDPSession: openProtocolSession, on: () => {}, newPage: async () => newPage(), close: async () => calls.push(["closed"]) };
   const browser = {
+    newBrowserCDPSession: openProtocolSession,
     newContext: async (options) => {
       if (options.viewport === null) return unsized;
       calls.push(["newContext", options.viewport, options.deviceScaleFactor, options.colorScheme]);

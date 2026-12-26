@@ -164,6 +164,34 @@ on("paste", async (button) => { button.textContent = await navigator.clipboard.r
   }
 });
 
+// What a page is told it may do, asked before it asks for any of it, and what asking to notify answers.
+const PERMISSIONS = `<!doctype html><title>Permissions</title><button data-cy="ask">Ask</button><script>
+const said = async () => {
+  const names = ["notifications", "geolocation", "camera", "microphone", "persistent-storage", "midi", "local-fonts", "window-management", "clipboard-read", "clipboard-write"];
+  const states = await Promise.all(names.map(async (name) => [name, (await navigator.permissions.query({ name })).state]));
+  return JSON.stringify({ ...Object.fromEntries(states), Notification: Notification.permission, asked: await Notification.requestPermission() });
+};
+document.querySelector("button").addEventListener("click", async ({ target }) => { console.log(await said()); target.textContent = "Asked"; });
+</script>`;
+
+test("a page may use the clipboard, on a relaunch too, and is told of every other permission what a fresh browser says", async (t) => {
+  const launchOptions = process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {};
+  const freshBrowser = await chromium.launch(launchOptions);
+  t.after(() => freshBrowser.close());
+  const freshPage = await freshBrowser.newPage();
+  await freshPage.goto(await serve(t, PERMISSIONS));
+  const [line] = await Promise.all([freshPage.waitForEvent("console"), freshPage.click("button")]);
+  const fresh = JSON.parse(line.text());
+  assert.deepEqual([fresh.notifications, fresh.geolocation, fresh["clipboard-write"], fresh.asked], ["prompt", "prompt", "prompt", "default"]);
+
+  const driver = await started(t, PERMISSIONS);
+  for (const launch of ["start", "relaunch"]) {
+    if (launch === "relaunch") await driver.relaunch();
+    assert.deepEqual(await driver.click({ target: { handle: await handleOf(driver, "ask") } }), { changed: true });
+    assert.deepEqual(JSON.parse((await seen(driver)).at(-1)), { ...fresh, "clipboard-read": "granted", "clipboard-write": "granted" }, launch);
+  }
+});
+
 const isChecked = async (driver, testId) => (await driver.find({ test_id: testId })).elements[0].states.includes("checked");
 
 test("a click on a switch its own label takes the mouse for toggles it at once, and says that the screen changed", async (t) => {
