@@ -155,6 +155,7 @@ public struct ServiceUsage: Equatable {
 /// The kinds a service of an environment can be, each with its glyph; one Symphony names later is a service.
 public enum EnvironmentServiceKind: String, Equatable {
     case web, worker, service, database, cache
+    case fileStorage = "file_storage"
 
     public init(_ name: String?) { self = name.flatMap(Self.init(rawValue:)) ?? .service }
 
@@ -165,11 +166,17 @@ public enum EnvironmentServiceKind: String, Equatable {
         case .service: "bolt"
         case .database: "cylinder.split.1x2"
         case .cache: "shippingbox"
+        case .fileStorage: "externaldrive"
         }
     }
 
     /// What it keeps is gone once the environment is removed.
-    public var keepsData: Bool { self == .database || self == .cache }
+    public var keepsData: Bool {
+        switch self {
+        case .database, .cache, .fileStorage: true
+        case .web, .worker, .service: false
+        }
+    }
 }
 
 /// A service of an environment with its health and what it uses; a usage is nil while its host has told none.
@@ -184,10 +191,12 @@ public struct EnvironmentService: Equatable, Identifiable {
     public var memory: ServiceUsage?
     public var memoryLimitMB: Int?
     public var storageMB: Int?
+    /// How much it may store; nil for a service whose storage has no limit.
+    public var storageLimitMB: Int?
 
     public init(
         name: String, kind: EnvironmentServiceKind, health: String? = nil, cpu: ServiceUsage? = nil, memory: ServiceUsage? = nil,
-        memoryLimitMB: Int? = nil, storageMB: Int? = nil
+        memoryLimitMB: Int? = nil, storageMB: Int? = nil, storageLimitMB: Int? = nil
     ) {
         self.name = name
         self.kind = kind
@@ -196,6 +205,7 @@ public struct EnvironmentService: Equatable, Identifiable {
         self.memory = memory
         self.memoryLimitMB = memoryLimitMB
         self.storageMB = storageMB
+        self.storageLimitMB = storageLimitMB
     }
 }
 
@@ -310,6 +320,7 @@ public struct EnvironmentDetail: Equatable {
             let cpu: CPU?
             let memory: Memory?
             let storageMb: Double?
+            let storageLimitMb: Int?
 
             var service: EnvironmentService {
                 EnvironmentService(
@@ -327,7 +338,7 @@ public struct EnvironmentDetail: Equatable {
                             points: Point.usage(memory.points)
                         )
                     },
-                    memoryLimitMB: memory?.limitMb, storageMB: storageMb.map { Int($0.rounded(.up)) }
+                    memoryLimitMB: memory?.limitMb, storageMB: storageMb.map { Int($0.rounded(.up)) }, storageLimitMB: storageLimitMb
                 )
             }
         }

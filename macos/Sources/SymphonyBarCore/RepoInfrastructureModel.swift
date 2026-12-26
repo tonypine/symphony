@@ -532,7 +532,10 @@ public final class RepoInfrastructureModel: ObservableObject {
     /// Edit….
     public func openEditForm(_ environmentID: String) async {
         guard let environment = section?.environment(environmentID) else { return }
-        await open(EnvironmentForm(repositoryID: environment.repositoryID, environmentID: environment.id, environmentName: environment.name))
+        await open(EnvironmentForm(
+            repositoryID: environment.repositoryID, environmentID: environment.id, environmentName: environment.name,
+            appliedStorageLimitsMB: environment.appliedStorageLimitsMB
+        ))
     }
 
     private func open(_ form: EnvironmentForm) async {

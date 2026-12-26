@@ -74,6 +74,45 @@ final class EnvironmentFormTests: XCTestCase {
         XCTAssertEqual(form.draft?.memoryLimitsMB["redis"], 1024)
     }
 
+    private func fileStorageForm(appliedStorageLimitsMB: [String: Int] = [:]) throws -> EnvironmentForm {
+        EnvironmentForm(
+            repositoryID: "shop", environmentID: "env_01M8X6R", environmentName: "production", appliedStorageLimitsMB: appliedStorageLimitsMB,
+            setup: try XCTUnwrap(EnvironmentSetup.decode(RepoInfrastructureTests.data("setup/file-storage")))
+        )
+    }
+
+    func testAStorageLimitIsPickedAndSentBesideTheMemoryLimit() throws {
+        var form = try fileStorageForm()
+        XCTAssertEqual(form.storageLimitsMB, ["file-storage": 5120], "nothing else has one")
+        form.choose(storageLimitMB: 10_240, of: "file-storage")
+        let services = try XCTUnwrap(form.draft?.body["services"] as? [String: [String: Int]])
+        XCTAssertEqual(services["file-storage"], ["memory_mb": 256, "storage_limit_mb": 10_240])
+        XCTAssertEqual(services["postgres"], ["memory_mb": 1024])
+    }
+
+    func testAStorageLimitCanOnlyGrowOnceApplied() throws {
+        XCTAssertEqual(try fileStorageForm().storageLimitStepsMB(of: "file-storage"), [1024, 2048, 5120, 10_240, 20_480, 51_200, 102_400])
+        var form = try fileStorageForm(appliedStorageLimitsMB: ["file-storage": 5120])
+        XCTAssertEqual(form.storageLimitStepsMB(of: "file-storage"), [5120, 10_240, 20_480, 51_200, 102_400])
+        form.choose(storageLimitMB: 20_480, of: "file-storage")
+        XCTAssertEqual(form.storageLimitStepsMB(of: "file-storage").first, 5120, "a limit picked and not applied can still go down")
+        form.choose(storageLimitMB: 8192, of: "file-storage")
+        XCTAssertEqual(form.storageLimitStepsMB(of: "file-storage"), [5120, 8192, 10_240, 20_480, 51_200, 102_400], "the one it has is among them")
+        XCTAssertEqual(form.storageLimitStepsMB(of: "postgres"), [])
+    }
+
+    func testFileStorageRunsAsSymphonyChecksIt() throws {
+        var form = try fileStorageForm()
+        let fileStorage = try XCTUnwrap(form.services.last)
+        XCTAssertTrue(form.isOn(fileStorage), "as it was saved")
+        var answer = try check("file-storage")
+        form.answered(answer, about: try XCTUnwrap(form.draft))
+        XCTAssertTrue(form.isOn(fileStorage))
+        answer.running?.remove("file-storage")
+        form.answered(answer, about: try XCTUnwrap(form.draft))
+        XCTAssertFalse(form.isOn(fileStorage))
+    }
+
     func testDataThatRunsThoughNoWebAppNeedsItIsAlwaysDeployed() throws {
         var form = try form("data-of-one-web-app")
         form.toggle(webApp: "admin")

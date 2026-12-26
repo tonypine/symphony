@@ -1,0 +1,277 @@
+{
+  "environments": [
+    {
+      "id": "env_01M8X6R",
+      "repository_id": "shop",
+      "name": "production",
+      "host_id": "hst_01M8X6M",
+      "current_revision_id": "enr_01M8X6S",
+      "applied_revision_id": "enr_01M8X6S",
+      "status": "live",
+      "steps": null,
+      "cause": null,
+      "created_at": "2026-12-09T20:40:00Z",
+      "updated_at": "2026-12-17T22:51:00Z",
+      "current_revision": {
+        "id": "enr_01M8X6S",
+        "environment_id": "env_01M8X6R",
+        "number": 1,
+        "saved_by": "person",
+        "services": {
+          "site": {
+            "memory_mb": 512
+          },
+          "api": {
+            "memory_mb": 512
+          },
+          "postgres": {
+            "memory_mb": 1024
+          },
+          "file-storage": {
+            "memory_mb": 256
+          }
+        },
+        "addresses": {
+          "site": {
+            "name": "shop.example.com",
+            "domain_provider_account_id": "dpa_01M8X6E"
+          }
+        },
+        "rollout": {
+          "health_path": "/healthz"
+        },
+        "created_at": "2026-12-09T20:40:00Z"
+      },
+      "health": {
+        "site": "healthy",
+        "api": "healthy",
+        "postgres": "healthy",
+        "file-storage": "healthy"
+      },
+      "live": {
+        "id": "dep_01M8X7B",
+        "environment_id": "env_01M8X6R",
+        "revision_id": "enr_01M8X6S",
+        "host_id": "hst_01M8X6M",
+        "from_host_id": null,
+        "kind": "deploy",
+        "commit": "8cfc6662330f7556aa202fe875be6b5daeb108e0",
+        "started_by": "person",
+        "state": "live",
+        "cause": null,
+        "output": null,
+        "migration_output": null,
+        "created_at": "2026-12-17T22:50:00Z",
+        "finished_at": "2026-12-17T22:51:00Z",
+        "steps": [
+          {
+            "title": "Make the host reachable",
+            "state": "done",
+            "seconds": 1
+          },
+          {
+            "title": "Download the version",
+            "state": "done",
+            "seconds": 12
+          },
+          {
+            "title": "Start postgres and file-storage",
+            "state": "done",
+            "seconds": 6
+          },
+          {
+            "title": "Update the database",
+            "state": "done",
+            "seconds": 1
+          },
+          {
+            "title": "Start site and api",
+            "state": "done",
+            "seconds": 9
+          },
+          {
+            "title": "Connect the address",
+            "state": "done",
+            "seconds": 4
+          },
+          {
+            "title": "Answers from outside",
+            "state": "done",
+            "seconds": 1
+          }
+        ],
+        "title": "Opening hours show the next day once the shop is closed",
+        "address": "shop.example.com",
+        "images": [],
+        "migration": "node dist/migrate.js",
+        "changes": [],
+        "services": [
+          "api",
+          "site",
+          "postgres",
+          "file-storage"
+        ],
+        "undo_migrations": false
+      },
+      "deploy": {
+        "id": "dep_01M8X7B",
+        "environment_id": "env_01M8X6R",
+        "revision_id": "enr_01M8X6S",
+        "host_id": "hst_01M8X6M",
+        "from_host_id": null,
+        "kind": "deploy",
+        "commit": "8cfc6662330f7556aa202fe875be6b5daeb108e0",
+        "started_by": "person",
+        "state": "live",
+        "cause": null,
+        "output": null,
+        "migration_output": null,
+        "created_at": "2026-12-17T22:50:00Z",
+        "finished_at": "2026-12-17T22:51:00Z",
+        "steps": [
+          {
+            "title": "Make the host reachable",
+            "state": "done",
+            "seconds": 1
+          },
+          {
+            "title": "Download the version",
+            "state": "done",
+            "seconds": 12
+          },
+          {
+            "title": "Start postgres and file-storage",
+            "state": "done",
+            "seconds": 6
+          },
+          {
+            "title": "Update the database",
+            "state": "done",
+            "seconds": 1
+          },
+          {
+            "title": "Start site and api",
+            "state": "done",
+            "seconds": 9
+          },
+          {
+            "title": "Connect the address",
+            "state": "done",
+            "seconds": 4
+          },
+          {
+            "title": "Answers from outside",
+            "state": "done",
+            "seconds": 1
+          }
+        ],
+        "title": "Opening hours show the next day once the shop is closed",
+        "address": "shop.example.com",
+        "images": [],
+        "migration": "node dist/migrate.js",
+        "changes": [],
+        "services": [
+          "api",
+          "site",
+          "postgres",
+          "file-storage"
+        ],
+        "undo_migrations": false
+      },
+      "adoption": null,
+      "host_silent": false,
+      "host_silence": null,
+      "address_unanswered": false,
+      "undo_late": false,
+      "behind": 3,
+      "latest_commit": "c749c2d8a602f8191763485b01dba998b3e818d6",
+      "deployable_commit": "c749c2d8a602f8191763485b01dba998b3e818d6",
+      "changes_waiting": false,
+      "removal": null,
+      "addresses": [
+        "shop.example.com"
+      ],
+      "memory_mb": 2662,
+      "services": [
+        {
+          "name": "site",
+          "kind": "web",
+          "health": "healthy",
+          "cpu": {
+            "now": 2,
+            "highest": 14,
+            "highest_at": "2026-12-17T09:00:00Z",
+            "points": [{"at": "2026-12-16T23:24:00Z", "value": 2}, {"at": "2026-12-17T01:00:00Z", "value": 2}, {"at": "2026-12-17T02:36:00Z", "value": 3}, {"at": "2026-12-17T04:12:00Z", "value": 2}, {"at": "2026-12-17T05:48:00Z", "value": 4}, {"at": "2026-12-17T07:24:00Z", "value": 9}, {"at": "2026-12-17T09:00:00Z", "value": 14}, {"at": "2026-12-17T10:36:00Z", "value": 8}, {"at": "2026-12-17T12:12:00Z", "value": 5}, {"at": "2026-12-17T13:48:00Z", "value": 3}, {"at": "2026-12-17T15:24:00Z", "value": 2}, {"at": "2026-12-17T17:00:00Z", "value": 3}, {"at": "2026-12-17T18:36:00Z", "value": 6}, {"at": "2026-12-17T20:12:00Z", "value": 4}, {"at": "2026-12-17T21:48:00Z", "value": 2}, {"at": "2026-12-17T23:24:00Z", "value": 2}]
+          },
+          "memory": {
+            "now_mb": 53,
+            "highest_mb": 88,
+            "highest_at": "2026-12-17T09:00:00Z",
+            "limit_mb": 512,
+            "points": [{"at": "2026-12-16T23:24:00Z", "value": 48}, {"at": "2026-12-17T01:00:00Z", "value": 49}, {"at": "2026-12-17T02:36:00Z", "value": 49}, {"at": "2026-12-17T04:12:00Z", "value": 50}, {"at": "2026-12-17T05:48:00Z", "value": 58}, {"at": "2026-12-17T07:24:00Z", "value": 74}, {"at": "2026-12-17T09:00:00Z", "value": 88}, {"at": "2026-12-17T10:36:00Z", "value": 71}, {"at": "2026-12-17T12:12:00Z", "value": 60}, {"at": "2026-12-17T13:48:00Z", "value": 56}, {"at": "2026-12-17T15:24:00Z", "value": 52}, {"at": "2026-12-17T17:00:00Z", "value": 51}, {"at": "2026-12-17T18:36:00Z", "value": 63}, {"at": "2026-12-17T20:12:00Z", "value": 57}, {"at": "2026-12-17T21:48:00Z", "value": 54}, {"at": "2026-12-17T23:24:00Z", "value": 53}]
+          },
+          "storage_mb": null
+        },
+        {
+          "name": "api",
+          "kind": "service",
+          "health": "healthy",
+          "cpu": {
+            "now": 1,
+            "highest": 9,
+            "highest_at": "2026-12-17T09:00:00Z",
+            "points": [{"at": "2026-12-16T23:24:00Z", "value": 1}, {"at": "2026-12-17T01:00:00Z", "value": 1}, {"at": "2026-12-17T02:36:00Z", "value": 2}, {"at": "2026-12-17T04:12:00Z", "value": 1}, {"at": "2026-12-17T05:48:00Z", "value": 2}, {"at": "2026-12-17T07:24:00Z", "value": 6}, {"at": "2026-12-17T09:00:00Z", "value": 9}, {"at": "2026-12-17T10:36:00Z", "value": 5}, {"at": "2026-12-17T12:12:00Z", "value": 3}, {"at": "2026-12-17T13:48:00Z", "value": 2}, {"at": "2026-12-17T15:24:00Z", "value": 1}, {"at": "2026-12-17T17:00:00Z", "value": 2}, {"at": "2026-12-17T18:36:00Z", "value": 4}, {"at": "2026-12-17T20:12:00Z", "value": 2}, {"at": "2026-12-17T21:48:00Z", "value": 1}, {"at": "2026-12-17T23:24:00Z", "value": 1}]
+          },
+          "memory": {
+            "now_mb": 28,
+            "highest_mb": 44,
+            "highest_at": "2026-12-17T09:00:00Z",
+            "limit_mb": 512,
+            "points": [{"at": "2026-12-16T23:24:00Z", "value": 26}, {"at": "2026-12-17T01:00:00Z", "value": 26}, {"at": "2026-12-17T02:36:00Z", "value": 27}, {"at": "2026-12-17T04:12:00Z", "value": 26}, {"at": "2026-12-17T05:48:00Z", "value": 29}, {"at": "2026-12-17T07:24:00Z", "value": 36}, {"at": "2026-12-17T09:00:00Z", "value": 44}, {"at": "2026-12-17T10:36:00Z", "value": 35}, {"at": "2026-12-17T12:12:00Z", "value": 31}, {"at": "2026-12-17T13:48:00Z", "value": 29}, {"at": "2026-12-17T15:24:00Z", "value": 28}, {"at": "2026-12-17T17:00:00Z", "value": 28}, {"at": "2026-12-17T18:36:00Z", "value": 32}, {"at": "2026-12-17T20:12:00Z", "value": 29}, {"at": "2026-12-17T21:48:00Z", "value": 28}, {"at": "2026-12-17T23:24:00Z", "value": 28}]
+          },
+          "storage_mb": null
+        },
+        {
+          "name": "postgres",
+          "kind": "database",
+          "health": "healthy",
+          "cpu": {
+            "now": 1,
+            "highest": 6,
+            "highest_at": "2026-12-17T09:00:00Z",
+            "points": [{"at": "2026-12-16T23:24:00Z", "value": 1}, {"at": "2026-12-17T01:00:00Z", "value": 1}, {"at": "2026-12-17T02:36:00Z", "value": 1}, {"at": "2026-12-17T04:12:00Z", "value": 2}, {"at": "2026-12-17T05:48:00Z", "value": 2}, {"at": "2026-12-17T07:24:00Z", "value": 4}, {"at": "2026-12-17T09:00:00Z", "value": 6}, {"at": "2026-12-17T10:36:00Z", "value": 3}, {"at": "2026-12-17T12:12:00Z", "value": 2}, {"at": "2026-12-17T13:48:00Z", "value": 1}, {"at": "2026-12-17T15:24:00Z", "value": 1}, {"at": "2026-12-17T17:00:00Z", "value": 2}, {"at": "2026-12-17T18:36:00Z", "value": 3}, {"at": "2026-12-17T20:12:00Z", "value": 2}, {"at": "2026-12-17T21:48:00Z", "value": 1}, {"at": "2026-12-17T23:24:00Z", "value": 1}]
+          },
+          "memory": {
+            "now_mb": 55,
+            "highest_mb": 62,
+            "highest_at": "2026-12-17T09:00:00Z",
+            "limit_mb": 1024,
+            "points": [{"at": "2026-12-16T23:24:00Z", "value": 50}, {"at": "2026-12-17T01:00:00Z", "value": 50}, {"at": "2026-12-17T02:36:00Z", "value": 50}, {"at": "2026-12-17T04:12:00Z", "value": 51}, {"at": "2026-12-17T05:48:00Z", "value": 52}, {"at": "2026-12-17T07:24:00Z", "value": 56}, {"at": "2026-12-17T09:00:00Z", "value": 62}, {"at": "2026-12-17T10:36:00Z", "value": 58}, {"at": "2026-12-17T12:12:00Z", "value": 56}, {"at": "2026-12-17T13:48:00Z", "value": 55}, {"at": "2026-12-17T15:24:00Z", "value": 55}, {"at": "2026-12-17T17:00:00Z", "value": 55}, {"at": "2026-12-17T18:36:00Z", "value": 57}, {"at": "2026-12-17T20:12:00Z", "value": 56}, {"at": "2026-12-17T21:48:00Z", "value": 55}, {"at": "2026-12-17T23:24:00Z", "value": 55}]
+          },
+          "storage_mb": 48
+        },
+        {
+          "name": "file-storage",
+          "kind": "file_storage",
+          "health": "healthy",
+          "cpu": {
+            "now": 0,
+            "highest": 4,
+            "highest_at": "2026-12-17T09:00:00Z",
+            "points": [{"at": "2026-12-16T23:24:00Z", "value": 0}, {"at": "2026-12-17T01:00:00Z", "value": 0}, {"at": "2026-12-17T02:36:00Z", "value": 0}, {"at": "2026-12-17T04:12:00Z", "value": 0}, {"at": "2026-12-17T05:48:00Z", "value": 1}, {"at": "2026-12-17T07:24:00Z", "value": 3}, {"at": "2026-12-17T09:00:00Z", "value": 4}, {"at": "2026-12-17T10:36:00Z", "value": 2}, {"at": "2026-12-17T12:12:00Z", "value": 1}, {"at": "2026-12-17T13:48:00Z", "value": 1}, {"at": "2026-12-17T15:24:00Z", "value": 0}, {"at": "2026-12-17T17:00:00Z", "value": 1}, {"at": "2026-12-17T18:36:00Z", "value": 2}, {"at": "2026-12-17T20:12:00Z", "value": 1}, {"at": "2026-12-17T21:48:00Z", "value": 0}, {"at": "2026-12-17T23:24:00Z", "value": 0}]
+          },
+          "memory": {
+            "now_mb": 15,
+            "highest_mb": 56,
+            "highest_at": "2026-12-17T09:00:00Z",
+            "limit_mb": 256,
+            "points": [{"at": "2026-12-16T23:24:00Z", "value": 14}, {"at": "2026-12-17T01:00:00Z", "value": 13}, {"at": "2026-12-17T02:36:00Z", "value": 13}, {"at": "2026-12-17T04:12:00Z", "value": 13}, {"at": "2026-12-17T05:48:00Z", "value": 21}, {"at": "2026-12-17T07:24:00Z", "value": 38}, {"at": "2026-12-17T09:00:00Z", "value": 56}, {"at": "2026-12-17T10:36:00Z", "value": 34}, {"at": "2026-12-17T12:12:00Z", "value": 27}, {"at": "2026-12-17T13:48:00Z", "value": 22}, {"at": "2026-12-17T15:24:00Z", "value": 18}, {"at": "2026-12-17T17:00:00Z", "value": 19}, {"at": "2026-12-17T18:36:00Z", "value": 31}, {"at": "2026-12-17T20:12:00Z", "value": 24}, {"at": "2026-12-17T21:48:00Z", "value": 17}, {"at": "2026-12-17T23:24:00Z", "value": 15}]
+          },
+          "storage_mb": 1229,
+          "storage_limit_mb": 5120
+        }
+      ],
+      "missing_variables": []
+    }
+  ]
+}
