@@ -6,8 +6,11 @@ defmodule SymphonyElixir.Infrastructure.UsageMinute do
 
   Whose use it was is told in three: `work` (a run, a GitHub job, a site), `serving` (what the system starts for the work, and
   Symphony's own) and `other` (everything else, its largest processes named in `other_most`). `work_ids` are the runs and
-  GitHub runners at work. The CPU is in cores, the memory in MB less the file cache.
+  GitHub runners at work, and `work_items` what each of them used (`SymphonyElixir.Infrastructure.UsageWorkItem`). The CPU is in
+  cores, the memory in MB less the file cache.
   """
+
+  alias SymphonyElixir.Infrastructure.UsageWorkItem
 
   # A minute has 60 readings of the whole and 12 of its processes, and a few that came late.
   @max_whole 75
@@ -60,7 +63,7 @@ defmodule SymphonyElixir.Infrastructure.UsageMinute do
           "seconds_ago" => ago,
           "cores" => cores,
           "memory_mb" => memory_mb,
-          "work_ids" => said["work_ids"] |> list() |> Enum.filter(&text?/1) |> Enum.take(@max_work_ids),
+          "work_ids" => said["work_ids"] |> list() |> Enum.filter(&work_id?/1) |> Enum.take(@max_work_ids),
           "whole" =>
             for(
               %{"second" => second} = reading when is_integer(second) <- Enum.take(whole, @max_whole),
@@ -107,6 +110,7 @@ defmodule SymphonyElixir.Infrastructure.UsageMinute do
     @owners
     |> Map.new(&{&1, used(reading[&1])})
     |> Map.merge(%{"second" => reading["second"], "other_most" => others})
+    |> put_present("work_items", UsageWorkItem.read(reading["work_items"]))
   end
 
   defp used(said), do: Map.merge(%{"cpu_cores" => 0, "memory_mb" => 0}, numbers(said, @use))
@@ -124,7 +128,9 @@ defmodule SymphonyElixir.Infrastructure.UsageMinute do
   defp list(values) when is_list(values), do: values
   defp list(_other), do: []
 
-  defp text?(text), do: is_binary(text) and text != "" and byte_size(text) <= 200
+  @doc "Whether `id` can be a run's or a GitHub runner's."
+  @spec work_id?(term()) :: boolean()
+  def work_id?(id), do: is_binary(id) and id != "" and byte_size(id) <= 200
 
   @doc """
   How far the agent's clock is behind Symphony's, in seconds of whole minutes, by the report of `minutes` that came at
@@ -185,6 +191,7 @@ defmodule SymphonyElixir.Infrastructure.UsageMinute do
        |> then(&%{"cpu_cores" => span(&1, "cpu_cores"), "memory_mb" => span(&1, "memory_mb")})}
     end)
     |> Map.put("other_most", most(others))
+    |> Map.merge(UsageWorkItem.line(processes))
   end
 
   # The five that used most CPU, and the five that held most memory.
@@ -251,6 +258,7 @@ defmodule SymphonyElixir.Infrastructure.UsageMinute do
        }}
     end)
     |> Map.put("other_most", merge_others(lines))
+    |> Map.merge(UsageWorkItem.merge(lines))
   end
 
   @doc "The processes of `other` that used most in `lines`, by their average CPU, then those that held most memory."

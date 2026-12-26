@@ -10,12 +10,14 @@ defmodule SymphonyElixir.Infrastructure.VmUsage do
   (`SymphonyElixir.Infrastructure.UsageWarning`), each an `infrastructure.usage_warning` event in the same transaction. The
   diagnostics of a job VM that went are kept too, with an `infrastructure.vm_diagnostics_kept` event.
 
-  `page/4` is what a person reads of one VM: its line over the last hours, its warnings and what its size should be.
+  `page/4` is what a person reads of one VM: its line over the last hours, what each run and GitHub job in it used
+  (`SymphonyElixir.Infrastructure.UsageWorkItem`), its warnings and what its size should be.
   """
 
   require Logger
 
-  alias SymphonyElixir.Infrastructure.{Entity, Host, Store, UsageFiles, UsageHour, UsageMinute, UsageWarning}
+  alias SymphonyElixir.Infrastructure.{Entity, Host, Store}
+  alias SymphonyElixir.Infrastructure.{UsageFiles, UsageHour, UsageMinute, UsageWarning, UsageWorkItem}
   alias SymphonyElixir.TicketEvents
 
   # With minutes no newer than this, a report is still telling an outage's: a VM is not read no more yet.
@@ -36,8 +38,9 @@ defmodule SymphonyElixir.Infrastructure.VmUsage do
     kept_offset = Map.get(host, :usage_clock_offset) || 0
     offset = UsageMinute.clock_offset(minutes, now, kept_offset)
     dated = Enum.map(minutes, &{&1, UsageMinute.began(&1, offset)})
+    runs = UsageWorkItem.runs_of(minutes)
 
-    case Store.write(fn -> keep(host, dated, offset != kept_offset && offset, now) end) do
+    case Store.write(fn -> keep(host, dated, runs, offset != kept_offset && offset, now) end) do
       {:ok, kept, _events} ->
         for {minute, began} <- kept,
             do: host.id |> UsageFiles.append(minute, began) |> log(host.id, minute["vm"], "readings")
@@ -50,13 +53,13 @@ defmodule SymphonyElixir.Infrastructure.VmUsage do
   end
 
   # new_offset is the offset of the host's clock when it is another than the one kept, else false.
-  defp keep(host, dated, new_offset, now) do
+  defp keep(host, dated, runs, new_offset, now) do
     if new_offset, do: {:ok, _host} = Store.update(Host, host.id, %{usage_clock_offset: new_offset}, now)
     warns? = Map.get(host, :kind) != "machine"
 
     {kept, changed} =
       Enum.flat_map_reduce(dated, [], fn {minute, began}, changed ->
-        line = UsageMinute.line(minute, began)
+        line = minute |> UsageMinute.line(began) |> UsageWorkItem.put_runs(runs)
 
         cond do
           not UsageHour.keep(host.id, minute, line, now) ->
@@ -183,7 +186,8 @@ defmodule SymphonyElixir.Infrastructure.VmUsage do
 
   @doc """
   What `vm` of host `host_id` (nil: the host itself) used in the `hours` before `now`: its `points`, each a line of the minutes
-  `point_minutes` says, the `highest` CPU and memory of them with when, its `warnings` of the last 30 days, newest first, and
+  `point_minutes` says, the `highest` CPU and memory of them with when, what its runs and its GitHub jobs used, each kind and by
+  how many went at once (`work_summary`, `UsageWorkItem.summarize/1`), its `warnings` of the last 30 days, newest first, and
   what its size should be (`advice`). `vms` are the VMs of the host there is a line of, the last read first.
   """
   @spec page(String.t(), String.t() | nil, pos_integer(), DateTime.t()) ::
@@ -199,7 +203,7 @@ defmodule SymphonyElixir.Infrastructure.VmUsage do
 
   defp page_of(host, vm, hours, now) do
     rows = Store.where(UsageHour, :host_id, host.id)
-    lines = UsageHour.between(host.id, vm, DateTime.add(now, -hours, :hour), now)
+    lines = host.id |> UsageHour.between(vm, DateTime.add(now, -hours, :hour), now) |> UsageWorkItem.share_runs()
     {_hours, point_minutes} = Enum.find(@point_minutes, fn {up_to, _minutes} -> hours <= up_to end)
     last = rows |> Enum.filter(&(&1.vm == vm)) |> Enum.max_by(& &1.hour, fn -> nil end)
 
@@ -219,6 +223,7 @@ defmodule SymphonyElixir.Infrastructure.VmUsage do
         cpu_cores: UsageMinute.highest(lines, "cpu_cores"),
         memory_mb: UsageMinute.highest(lines, "memory_mb")
       },
+      work_summary: UsageWorkItem.summarize(lines),
       other_most: if(lines == [], do: [], else: UsageMinute.merge_others(lines)),
       warnings: Enum.map(warnings, &warning_view/1),
       advice: if(last && (last.vm || Map.get(host, :kind) != "machine"), do: advice(rows, last)),

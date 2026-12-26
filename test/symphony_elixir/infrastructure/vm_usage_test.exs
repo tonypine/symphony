@@ -1,12 +1,13 @@
 defmodule SymphonyElixir.Infrastructure.VmUsageTest do
   # What each VM and machine used, from its host's report to what a person reads:
-  # SymphonyElixir.Infrastructure.VmUsage with UsageMinute, UsageHour, UsageWarning and UsageFiles.
+  # SymphonyElixir.Infrastructure.VmUsage with UsageMinute, UsageWorkItem, UsageHour, UsageWarning and UsageFiles.
   use SymphonyElixir.TestSupport
 
   import ExUnit.CaptureLog
 
   alias SymphonyElixir.{Infrastructure, Paths}
-  alias SymphonyElixir.Infrastructure.{Entity, Host, Store, UsageFiles, UsageHour, UsageMinute, UsageWarning, VmUsage}
+  alias SymphonyElixir.Infrastructure.{Entity, Host, Store, VmUsage}
+  alias SymphonyElixir.Infrastructure.{UsageFiles, UsageHour, UsageMinute, UsageWarning, UsageWorkItem}
   alias SymphonyElixir.TicketEvents.Summary
 
   @nine ~U[2026-12-24 09:00:00Z]
@@ -205,6 +206,173 @@ defmodule SymphonyElixir.Infrastructure.VmUsageTest do
              }
 
       assert UsageMinute.highest([UsageMinute.line(idle, @nine)], "cpu_cores") == nil
+    end
+  end
+
+  describe "each run and GitHub job at work" do
+    @run "01MAQA1E60728N4PVK0SDNG4JH-1798286654136119-114506"
+
+    defp item(id, cpu_cores, memory_mb) do
+      kind = if String.starts_with?(id, "rnr_"), do: "github_job", else: "run"
+      %{"id" => id, "kind" => kind, "cpu_cores" => cpu_cores, "memory_mb" => memory_mb}
+    end
+
+    # The processes of a minute, a reading of items each five seconds.
+    defp readings(readings) do
+      processes =
+        for {items, index} <- Enum.with_index(readings) do
+          use = for key <- ~w(cpu_cores memory_mb), into: %{}, do: {key, items |> Enum.map(& &1[key]) |> Enum.sum()}
+          idle = %{"cpu_cores" => 0, "memory_mb" => 0}
+          %{"second" => index * 5, "work" => use, "serving" => idle, "other" => idle, "other_most" => [], "work_items" => items}
+        end
+
+      %{"processes" => processes}
+    end
+
+    test "has its own average and highest in the readings it was in, which add up to the work" do
+      both_at_work = [[item(@run, 2, 900), item("rnr_1", 4, 3000)], [item(@run, 1, 700), item("rnr_1", 2, 2000)]]
+      ends = readings(both_at_work ++ [[item(@run, 3, 1100)], []])
+      [read] = UsageMinute.read_report([minute(0, ends)])
+      line = UsageMinute.line(read, @nine)
+
+      assert line["work_items"] == [
+               %{
+                 "id" => @run,
+                 "kind" => "run",
+                 "readings" => 3,
+                 "cpu_cores" => %{"average" => 2.0, "highest" => 3},
+                 "memory_mb" => %{"average" => 900.0, "highest" => 1100}
+               },
+               %{
+                 "id" => "rnr_1",
+                 "kind" => "github_job",
+                 "readings" => 2,
+                 "cpu_cores" => %{"average" => 3.0, "highest" => 4},
+                 "memory_mb" => %{"average" => 2500.0, "highest" => 3000}
+               }
+             ]
+
+      assert line["most_at_once"] == %{"runs" => 1, "github_jobs" => 1}
+      # Of the minute's four readings.
+      assert line["work"]["memory_mb"]["average"] == Enum.sum(for one <- line["work_items"], do: one["memory_mb"]["average"] * one["readings"]) / 4
+
+      # The next minute has the run in one reading more: it counts by its readings.
+      [next] = UsageMinute.read_report([minute(1, readings([[item(@run, 6, 500)]]))])
+      both = UsageMinute.merge([line, UsageMinute.line(next, after_nine(1))])
+
+      assert %{"readings" => 4, "cpu_cores" => %{"average" => 3.0, "highest" => 6}, "memory_mb" => %{"average" => 800.0, "highest" => 1100}} =
+               hd(both["work_items"])
+
+      assert [_run, %{"id" => "rnr_1", "readings" => 2}] = both["work_items"]
+      assert both["most_at_once"] == %{"runs" => 1, "github_jobs" => 1}
+    end
+
+    test "is left out when it does not read, and is not none when the agent tells none apart" do
+      good = item("run-1", 1, 100)
+      odd = [good, %{good | "kind" => "site"}, %{good | "id" => 7}, %{good | "cpu_cores" => -1}, %{good | "memory_mb" => "much"}, Map.delete(good, "memory_mb"), "x"]
+      assert UsageWorkItem.read(odd) == [good]
+      assert UsageWorkItem.read([]) == []
+      assert UsageWorkItem.read(nil) == nil
+
+      [old, idle] = UsageMinute.read_report([minute(0, %{work_ids: ["run-1"]}), minute(1, readings([[]]))])
+      refute is_map_key(UsageMinute.line(old, @nine), "work_items")
+      assert %{"work_items" => [], "most_at_once" => %{"runs" => 0, "github_jobs" => 0}} = UsageMinute.line(idle, after_nine(1))
+    end
+
+    test "is in each point and its minute's file, a run with its ticket and kind, also in the minutes said once it finished", %{vm: vm} do
+      ticket = %{repo_key: "web", issue_id: "issue-1", identifier: "SY-1"}
+      :ok = RunStore.put_run_spec(@run, %{run_id: @run, host_id: vm.id, kind: "ci_fix", ticket: ticket})
+      :ok = RunStore.put_run_spec("run-bare", %{run_id: "run-bare", ticket: %{repo_key: "web"}})
+      said = readings([[item(@run, 2, 900), item("rnr_1", 4, 3000), item("run-bare", 0, 1)]])
+      told!(vm, [0], said)
+      :ok = RunStore.delete_run_spec(@run)
+      told!(vm, [1], said)
+
+      page = page!(vm, nil, 1, after_nine(2))
+
+      for point <- page.points do
+        assert [%{"id" => @run, "repo_key" => "web", "issue_identifier" => "SY-1", "run_kind" => "ci_fix"}, github_job, _bare] = point["work_items"]
+        refute is_map_key(github_job, "run_kind")
+      end
+
+      assert %{"repo_key" => "web"} = bare = page.points |> hd() |> Map.fetch!("work_items") |> List.last()
+      refute is_map_key(bare, "run_kind")
+      assert {lines, 0} = System.cmd("gunzip", ["-c", Path.join(page.readings_folder, "2026-12-24.jsonl.gz")])
+      assert %{"processes" => [%{"work_items" => [_run, _job, _bare]}]} = lines |> String.split("\n") |> hd() |> Jason.decode!()
+
+      # A point of several minutes has each item once.
+      assert [%{"minutes" => 2, "work_items" => [%{"readings" => 2, "run_kind" => "ci_fix"}, _job, _bare]}] = page!(vm, nil, 24, after_nine(2)).points
+    end
+
+    test "is summed up by its kind, and what the VM used by how many went at once", %{vm: vm} do
+      # Twenty jobs, one a minute, holding 100 to 2000 MB at most; two runs beside the last two of them; then nothing.
+      for at <- 0..19 do
+        runs = if at < 18, do: [], else: [item("run-1", 1, 500 + at), item("run-2", 2, 900)]
+        job = "rnr_#{at}"
+        said = Map.merge(readings([[item(job, 4, 50) | runs], [item(job, 2, 100 * (at + 1))]]), %{memory: 3000 + at, cpu: 3})
+        told!(vm, [at], said)
+      end
+
+      told!(vm, [20], Map.merge(readings([[]]), %{memory: 1500, cpu: 0.2}))
+      # An agent from before them says who was at work and no more.
+      told!(vm, [21], %{work_ids: ["run-9"], memory: 8000})
+
+      assert %{
+               minutes: 21,
+               runs: %{
+                 count: 2,
+                 peak_memory_mb: %{median: 519, percentile_95: 900, highest: 900},
+                 average_cpu_cores: %{median: 1.0, percentile_95: 2.0, highest: 2.0}
+               },
+               github_jobs: %{
+                 count: 20,
+                 peak_memory_mb: %{median: 1000, percentile_95: 1900, highest: 2000},
+                 average_cpu_cores: %{median: 3.0, percentile_95: 3.0, highest: 3.0}
+               },
+               at_once: [idle, job_alone, with_runs]
+             } = page!(vm, nil, 1, after_nine(22)).work_summary
+
+      assert idle == %{
+               runs: 0,
+               github_jobs: 0,
+               minutes: 1,
+               cpu_cores: %{"average" => 0.2, "highest" => 0.2},
+               memory_mb: %{"average" => 1250.0, "highest" => 1500}
+             }
+
+      assert %{runs: 0, github_jobs: 1, minutes: 18, memory_mb: %{"highest" => 3017}} = job_alone
+      assert %{runs: 2, github_jobs: 1, minutes: 2, memory_mb: %{"highest" => 3019}} = with_runs
+    end
+
+    test "is no summary of the hours the store the build before kept, whose lines stay as they were", %{vm: vm} do
+      # A row as that build wrote it: lines with no items.
+      line = %{
+        "at" => "2026-12-24T09:00:00Z",
+        "minutes" => 1,
+        "work_ids" => ["run-1", "rnr_1"],
+        "cpu_cores" => %{"average" => 1.0, "highest" => 2},
+        "memory_mb" => %{"average" => 900.0, "highest" => 1000},
+        "work" => %{"cpu_cores" => %{"average" => 1.0, "highest" => 1}, "memory_mb" => %{"average" => 500.0, "highest" => 600}},
+        "serving" => %{"cpu_cores" => nil, "memory_mb" => nil},
+        "other" => %{"cpu_cores" => nil, "memory_mb" => nil},
+        "other_most" => []
+      }
+
+      row = %{id: "ush/#{vm.id}//2026-12-24T09", host_id: vm.id, vm: nil, kind: nil, hour: "2026-12-24T09", cores: 4, memory_mb: 8192}
+      row = Map.merge(row, %{figures: %{"worked" => 1, "swapped" => 0, "full" => 0, "highest" => %{}}, lines: :erlang.term_to_binary([line], [:compressed])})
+      {:ok, :ok, []} = Store.write(fn -> {:ok, Store.insert(UsageHour, Entity.new(UsageHour, row, @nine)), []} end)
+
+      none = %{count: 0, peak_memory_mb: nil, average_cpu_cores: nil}
+      page = page!(vm, nil, 1, after_nine(1))
+      assert page.points == [line]
+      assert page.work_summary == %{minutes: 0, runs: none, github_jobs: none, at_once: []}
+
+      # The hour goes on in the same row.
+      told!(vm, [1], readings([[item("run-1", 1, 700)]]))
+      page = page!(vm, nil, 1, after_nine(2))
+      assert [^line, %{"work_items" => [_run]}] = page.points
+      assert %{minutes: 1, runs: %{count: 1}} = page.work_summary
+      assert [%{"minutes" => 2, "work_ids" => ["run-1", "rnr_1"], "work_items" => [%{"readings" => 1}]}] = page!(vm, nil, 24, after_nine(2)).points
     end
   end
 
