@@ -3,6 +3,7 @@ defmodule SymphonyElixir.Infrastructure.ComposeTest do
 
   alias SymphonyElixir.Infrastructure.{Compose, Entity, EnvironmentServices, HostProjects}
   alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.Runner.AppServices
 
   test "postgres and redis render into one project of the environment, reading their passwords from files" do
     project = Compose.project("Mayor_Profile", "Staging", %{"postgres" => %{}, redis: %{}, site: %{}})
@@ -54,7 +55,7 @@ defmodule SymphonyElixir.Infrastructure.ComposeTest do
     storage = compose["services"]["file-storage"]
     assert storage["image"] =~ ~r/^versity\/versitygw:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$/
     # A run starts the same server a deploy runs.
-    assert storage["image"] == SymphonyElixir.Runner.AppServices.file_storage_image()
+    assert storage["image"] == AppServices.file_storage_image()
     assert %{"mem_limit" => "256m", "restart" => "unless-stopped", "volumes" => ["file-storage_data:/data"]} = storage
     assert storage["secrets"] == ["file_storage_access_key_id", "file_storage_secret_access_key"]
     # No port on the host, and no key in the environment the compose file gives.
