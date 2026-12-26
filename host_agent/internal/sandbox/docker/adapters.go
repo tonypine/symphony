@@ -463,6 +463,7 @@ func (d *Driver) closeAgentSocket(ticket string) {
 		delete(d.memoryKills, ticket)
 		delete(d.memoryStops, ticket)
 		delete(d.containerIDs, ticket)
+		delete(d.ownMemory, ticket)
 	}
 }
 

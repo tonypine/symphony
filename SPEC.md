@@ -6168,7 +6168,8 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
 - The runs of a Linux host with limits share the memory it has for them. Each is guaranteed its reserve, and may use
   whatever the others leave, what they do not use of their guarantees included. A run MUST NOT be stopped for memory while the host has some for its runs; once
   it has none, the run furthest above what is guaranteed to it is stopped, whole, and never one that is within it, a
-  deployed site, a GitHub job or the agent. The run's end MUST say that the host ran out, what the run used and what was
+  deployed site, a GitHub job or the agent. A ticket's sandbox made before its host held the runs together MUST be kept,
+  and until it is next made it has an even part of that memory of its own. The run's end MUST say that the host ran out, what the run used and what was
   guaranteed to it.
 - When the system kills a process of a step's command for memory, the step's reason MUST say so, with what the run used
   and what is guaranteed to it, decided from the sandbox's own count of such kills and never from an exit status alone.

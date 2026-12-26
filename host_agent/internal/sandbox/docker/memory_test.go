@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -188,6 +189,7 @@ func (f fixture) controlGroup(t *testing.T, container string, usedMB int) string
 		"memory.current":   strconv.Itoa((usedMB+1024)<<20) + "\n",
 		"memory.stat":      "anon 1\nfile 5\ninactive_file 536870912\nactive_file 268435456\nslab_reclaimable 268435456\n",
 		"memory.max":       "max\n",
+		"memory.events":    "high 0\n",
 		"memory.oom.group": "0\n",
 	} {
 		if err := os.WriteFile(filepath.Join(folder, name), []byte(content), 0o644); err != nil {
@@ -218,13 +220,17 @@ const sandboxContainer = "symphony-sbx-formbricks-SY-1"
 func TestTheRunsAreHeldTogetherToTheRoomAndSlowedShortOfItOnlyWhenSeveralGo(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
+	f.controlGroup(t, "", 0)
 	for going := 1; going <= 3; going++ {
-		if err := f.driver.HoldTogether(ctx, sandbox.ShareRoom(7895, 2048, going)); err != nil {
+		if err := f.driver.HoldTogether(ctx, sandbox.ShareRoom(7895, 2048, going)); err != nil && !errors.Is(err, errors.ErrUnsupported) {
 			t.Fatal(err)
 		}
 	}
-	want := "set-property --runtime symphonyruns.slice MemoryMax=7895M MemoryHigh=infinity MemoryLow=2048M MemorySwapMax=0\n" +
+	want := "start symphonyruns.slice\n" +
+		"set-property --runtime symphonyruns.slice MemoryMax=7895M MemoryHigh=infinity MemoryLow=2048M MemorySwapMax=0\n" +
+		"start symphonyruns.slice\n" +
 		"set-property --runtime symphonyruns.slice MemoryMax=7895M MemoryHigh=7639M MemoryLow=4096M MemorySwapMax=0\n" +
+		"start symphonyruns.slice\n" +
 		"set-property --runtime symphonyruns.slice MemoryMax=7895M MemoryHigh=7639M MemoryLow=6144M MemorySwapMax=0\n"
 	if told := readFile(t, f.state, "systemctl"); told != want {
 		t.Fatalf("told %s", told)
@@ -235,22 +241,56 @@ func TestTheRunsAreHeldTogetherToTheRoomAndSlowedShortOfItOnlyWhenSeveralGo(t *t
 	}
 }
 
-func TestASandboxOutsideTheGroupIsMadeAgainInItAtItsNextRun(t *testing.T) {
+// A sandbox made before the group holds the ticket's session: it is made again, in the group, only with a new image.
+func TestASandboxOutsideTheGroupIsKeptWithMemoryOfItsOwnUntilItIsNextMade(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
-	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+	box, err := f.driver.Create(ctx, parsedSpec(t))
+	if err != nil {
 		t.Fatal(err)
 	}
 	if create := f.linesStarting(t, "create ")[0]; strings.Contains(create, "--cgroup-parent") || strings.Contains(create, "--oom-score-adj") {
 		t.Fatalf("a run that shares nothing was put in the group: %s", create)
 	}
-	for range 2 {
-		if _, err := f.driver.Create(ctx, reservingSpec(t)); err != nil {
+	spec := reservingSpec(t)
+	hasOwn := func(arriving *sandbox.Spec) bool {
+		t.Helper()
+		own, err := f.driver.HasOwnMemory(ctx, box, arriving)
+		if err != nil {
 			t.Fatal(err)
 		}
+		return own
+	}
+	if !hasOwn(&spec) || !hasOwn(nil) {
+		t.Fatal("a sandbox outside the group shares its memory")
+	}
+	if _, err := f.driver.Create(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	if creates, removed := f.linesStarting(t, "create "), f.linesStarting(t, "rm "); len(creates) != 1 || len(removed) != 0 {
+		t.Fatalf("created %q, removed %q", creates, removed)
+	}
+	services, _ := f.driver.heldServices(box.Key)
+	if args := strings.Join(services.runArgs(uisession.Service{Name: "redis", Image: "redis:7"}, spec.Limits), " "); strings.Contains(args, "--cgroup-parent") {
+		t.Fatalf("its service is in the group: %s", args)
+	}
+
+	spec.Image += "-next"
+	if hasOwn(&spec) || !hasOwn(nil) {
+		t.Fatal("a sandbox about to be made again is taken to stay")
+	}
+	if _, err := f.driver.Create(ctx, spec); err != nil {
+		t.Fatal(err)
 	}
 	if creates := f.linesStarting(t, "create "); len(creates) != 2 || !strings.Contains(creates[1], " --cgroup-parent symphonyruns.slice --oom-score-adj 500 ") {
 		t.Fatalf("created %q", creates)
+	}
+	if hasOwn(nil) {
+		t.Fatal("a sandbox in the group is taken to have memory of its own")
+	}
+	services, _ = f.driver.heldServices(box.Key)
+	if args := strings.Join(services.runArgs(uisession.Service{Name: "redis", Image: "redis:7"}, spec.Limits), " "); !strings.Contains(args, "--cgroup-parent symphonyruns.slice") {
+		t.Fatalf("its service is not in the group: %s", args)
 	}
 }
 

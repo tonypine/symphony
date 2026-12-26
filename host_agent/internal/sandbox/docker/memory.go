@@ -71,16 +71,81 @@ func (d *Driver) GiveMemory(ctx context.Context, box sandbox.Sandbox, memory san
 	return services.resize(ctx)
 }
 
+// HasOwnMemory is sandbox.SharedMemory: Docker puts a container in runsSlice only as it makes it, and one made again would
+// lose the sandbox user's home, the agent's session included.
+func (d *Driver) HasOwnMemory(ctx context.Context, box sandbox.Sandbox, arriving *sandbox.Spec) (bool, error) {
+	container, err := d.inspect(ctx, box.Key)
+	if err != nil || container == nil || container.HostConfig.CgroupParent == runsSlice {
+		return false, err
+	}
+	if arriving == nil || !container.outdated(arriving.Image) {
+		return true, nil
+	}
+	state, err := d.Health(ctx, box)
+	return state == sandbox.StateRunning, err
+}
+
 // HoldTogether is sandbox.SharedMemory: the limits of runsSlice, which systemd keeps until the host restarts. The system
-// slows the runs down from the brake on, and keeps what is guaranteed to them from the rest of the host.
+// slows the runs down from the brake on, and keeps what is guaranteed to them from the rest of the host. The slice is
+// started first, so its control group, whose events are watched, stays while no run goes on.
 func (d *Driver) HoldTogether(ctx context.Context, memory sandbox.RunsMemory) error {
 	brake := "infinity"
 	if brakeMB := memory.BrakeMB(); brakeMB > 0 {
 		brake = strconv.Itoa(brakeMB) + "M"
 	}
+	if _, err := runProgram(ctx, d.Systemctl, nil, nil, "start", runsSlice); err != nil {
+		return err
+	}
 	_, err := runProgram(ctx, d.Systemctl, nil, nil, "set-property", "--runtime", runsSlice,
 		"MemoryMax="+strconv.Itoa(memory.RoomMB)+"M", "MemoryHigh="+brake, "MemoryLow="+strconv.Itoa(memory.GuaranteedMB*memory.GoingRuns)+"M", "MemorySwapMax=0")
-	return err
+	if err != nil || memory.BrakeMB() == 0 {
+		return err
+	}
+	if err := d.watchMemoryEvents(); err != nil {
+		return fmt.Errorf("the system can't say when it slows them down, so none is chosen before it ends one: %w", err)
+	}
+	return nil
+}
+
+// SlowedDown is sandbox.SharedMemory.
+func (d *Driver) SlowedDown() <-chan struct{} { return d.slowedDown() }
+
+func (d *Driver) slowedDown() chan struct{} {
+	d.slowedOnce.Do(func() { d.slowed = make(chan struct{}, 1) })
+	return d.slowed
+}
+
+// watchMemoryEvents has the system tell each change of runsSlice's memory.events, whose count goes up as it slows the runs
+// down. Asked again of the same file it changes nothing; of one made anew, it watches that one.
+func (d *Driver) watchMemoryEvents() error {
+	d.memoryEventsMu.Lock()
+	defer d.memoryEventsMu.Unlock()
+	if d.memoryEvents == nil {
+		events, err := openFileEvents()
+		if err != nil {
+			return err
+		}
+		d.memoryEvents = events
+		go d.tellSlowedDown(events)
+	}
+	return watchFile(d.memoryEvents, filepath.Join(d.ControlGroups, runsSlice, "memory.events"))
+}
+
+// tellSlowedDown tells SlowedDown each notice of events, until they can't be read: the next HoldTogether opens them again.
+func (d *Driver) tellSlowedDown(events *os.File) {
+	notice := make([]byte, 4096)
+	for {
+		if _, err := events.Read(notice); err != nil {
+			d.memoryEventsMu.Lock()
+			d.memoryEvents = nil
+			d.memoryEventsMu.Unlock()
+			return
+		}
+		select {
+		case d.slowedDown() <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // groupArgs put a container in runsSlice when the host's runs share its memory.
@@ -189,7 +254,7 @@ func (d *Driver) StopForMemory(ctx context.Context, box sandbox.Sandbox, usedMB 
 
 // setStopsWhole has the system end every process of the control group in folder at once when it ends one for memory, or
 // only that one. Docker sets it back to one at each update of a container's limits. A sandbox made before the group is not
-// in it until it is made again (outdated): nothing to set.
+// in it until it is next made (HasOwnMemory): nothing to set.
 func setStopsWhole(folder string, whole bool) error {
 	value := "0"
 	if whole {
@@ -207,11 +272,15 @@ func setStopsWhole(folder string, whole bool) error {
 }
 
 // serveMemory answers uisession.MemoryPath for the ticket's sandbox: how many runs share the host's memory with it, itself
-// included, and what of it is guaranteed to it, both zero on a host that shares none.
+// included, and what of it is guaranteed to it, both zero on a host that shares none and for a sandbox with memory of its
+// own.
 func (d *Driver) serveMemory(ticket string) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		d.agentMu.Lock()
 		limits := d.limits[ticket]
+		if d.ownMemory[ticket] {
+			limits = sandbox.Limits{}
+		}
 		d.agentMu.Unlock()
 		writer.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(writer).Encode(map[string]int{"going_runs": limits.GoingRuns, "guaranteed_mb": limits.MemoryReservationMB})
@@ -231,5 +300,5 @@ func (d *Driver) heldServices(ticket string) (appServices, bool) {
 	d.agentMu.Lock()
 	defer d.agentMu.Unlock()
 	limits, held := d.limits[ticket]
-	return appServices{ticket: ticket, limits: limits, images: d.serviceImages[ticket], controlGroup: d.controlGroup(d.containerIDs[ticket])}, held
+	return appServices{ticket: ticket, limits: limits, images: d.serviceImages[ticket], controlGroup: d.controlGroup(d.containerIDs[ticket]), ownMemory: d.ownMemory[ticket]}, held
 }

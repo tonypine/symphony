@@ -7,10 +7,17 @@ import "context"
 type SharedMemory interface {
 	// GiveMemory has the sandbox, its app services included, work by memory from now on.
 	GiveMemory(ctx context.Context, sandbox Sandbox, memory RunMemory) error
-	// HoldTogether holds all the sandboxes together to memory, so what they use is never taken from the rest of the host.
+	// HoldTogether holds the sandboxes together to memory, so what they use is never taken from the rest of the host.
 	HoldTogether(ctx context.Context, memory RunsMemory) error
-	// UsedTogetherMB is what the sandboxes use together, in MB, less what the system drops when memory is asked for.
-	// It asks nothing of Docker, so it may be called several times a second. False when it can't be read.
+	// HasOwnMemory says whether the sandbox was made before the host's sandboxes were held together, and is not held with
+	// them: it keeps a part of its own. arriving is the spec of the run about to start in it, which may have it made
+	// again; nil for one a run is going in.
+	HasOwnMemory(ctx context.Context, sandbox Sandbox, arriving *Spec) (bool, error)
+	// SlowedDown receives each time the system had to slow the sandboxes down, at RunsMemory.BrakeMB: the system tells
+	// it, nothing is read until then. Several times since the last receive are told once.
+	SlowedDown() <-chan struct{}
+	// UsedTogetherMB is what the sandboxes held together use, in MB, less what the system drops when memory is asked for.
+	// False when it can't be read.
 	UsedTogetherMB() (int, bool)
 	// UsedByRunMB is what each sandbox uses, its app services included, in MB, by its key.
 	UsedByRunMB(ctx context.Context) (map[string]int, error)
@@ -78,6 +85,11 @@ func (m RunsMemory) BrakeMB() int {
 		return 0
 	}
 	return m.RoomMB - brakeRoomMB(m.RoomMB, m.GoingRuns)
+}
+
+// OwnMemory is what a run works by whose sandbox has partMB of its own and shares it with none.
+func OwnMemory(partMB int) RunMemory {
+	return RunMemory{GuaranteedMB: partMB, MostMB: partMB, GoingRuns: 1}
 }
 
 // IsOut says whether runs that use usedMB together left none of the room.

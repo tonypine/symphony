@@ -115,10 +115,17 @@ type Driver struct {
 	// limits are each ticket's, as its last run's spec says them (agentMu holds them, as its images).
 	limits map[string]sandbox.Limits
 	// memoryKills are each ticket's count when its last runner was started (StoppedForMemory), memoryStops the sandboxes
-	// StopForMemory ended since, and containerIDs each ticket's container.
+	// StopForMemory ended since, containerIDs each ticket's container, and ownMemory whether that is outside runsSlice.
 	memoryKills  map[string]int
 	memoryStops  map[string]sandbox.MemoryStop
 	containerIDs map[string]string
+	ownMemory    map[string]bool
+
+	// slowed is what SlowedDown answers, and memoryEvents the system's own notice of it (watchMemoryEvents).
+	slowedOnce     sync.Once
+	slowed         chan struct{}
+	memoryEventsMu sync.Mutex
+	memoryEvents   *os.File
 
 	heavySteps heavy.Queue
 
@@ -207,7 +214,7 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 	// A sandbox made from another image (an older run image), or before what every sandbox now has
 	// (a cache's mount, the package cache's address), is made again: the ticket's workspace is in its volume, which stays. Not while its
 	// runner still answers (the agent restarted under a live run): that run keeps the sandbox.
-	if reused && container.outdated(spec) {
+	if reused && container.outdated(spec.Image) {
 		state, err := d.Health(ctx, box)
 		if err != nil {
 			return box, err
@@ -254,6 +261,7 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 	}
 	d.agentMu.Lock()
 	set(&d.containerIDs, ticket, container.ID)
+	set(&d.ownMemory, ticket, container.HostConfig.CgroupParent != runsSlice)
 	d.agentMu.Unlock()
 	// A container found, not made, may still be on the part of its slot an earlier run's app
 	// services left it, or have services of its own left over: they go, and it has its slot back.
@@ -751,15 +759,11 @@ func (c containerState) mounts(destination string) bool {
 	return false
 }
 
-// outdated says whether the container was made from another image than spec's, lacks a mount or
-// the variable every sandbox now has, or is not in the group of a host whose runs share its memory, which Docker sets
-// only when it makes one. One without the variable may mount a folder that
+// outdated says whether the container was made from another image than image, or lacks a mount or
+// the variable every sandbox now has. One without the variable may mount a folder that
 // RemoveLockfileCaches removed, and Docker starts no container whose bind source is gone.
-func (c containerState) outdated(spec sandbox.Spec) bool {
-	if spec.Limits.MemoryReservationMB > 0 && c.HostConfig.CgroupParent != runsSlice {
-		return true
-	}
-	return c.Config.Image != spec.Image || !c.mounts(runnersDir) || !c.mounts(miseSharedDir) || !c.hasVariable(packagecache.Variable)
+func (c containerState) outdated(image string) bool {
+	return c.Config.Image != image || !c.mounts(runnersDir) || !c.mounts(miseSharedDir) || !c.hasVariable(packagecache.Variable)
 }
 
 func (c containerState) hasVariable(name string) bool {

@@ -59,6 +59,8 @@ type appServices struct {
 	limits       sandbox.Limits
 	images       *serviceImages
 	controlGroup string
+	// ownMemory: the sandbox is outside runsSlice, and so are its services, which use its part.
+	ownMemory bool
 }
 
 // serviceImages are the app-service images a ticket's run may start: those its spec names
@@ -361,7 +363,10 @@ func (s appServices) runArgs(service uisession.Service, limits sandbox.Limits) [
 		"--network", networkName(s.ticket), "--network-alias", service.Name,
 		"--security-opt", "no-new-privileges",
 	}
-	args = append(append(args, limitArgs(limits)...), groupArgs(limits)...)
+	args = append(args, limitArgs(limits)...)
+	if !s.ownMemory {
+		args = append(args, groupArgs(limits)...)
+	}
 	args = append(args, "--pids-limit", strconv.Itoa(servicePIDs))
 	names := make([]string, 0, len(service.Env))
 	for name := range service.Env {

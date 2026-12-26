@@ -782,10 +782,15 @@ is anyone's (`sandbox.RunsMemory`, `host_agent/internal/agent/memory.go`, `host_
 - the runs and their services are in one control group, `symphonyruns.slice`, which the system holds to the room, so they
   never take from the sites, the system or a GitHub job. While several run it slows them down 256 MB short of that. Should
   the whole VM run out all the same, the system ends a process of a run before any other (`--oom-score-adj`);
-- the agent reads what the group uses four times a second, less the files the system can drop. Once the runs left none, it
-  takes the run furthest above its guarantee back to that guarantee, and the system ends the run's container whole: its
+- the agent reads nothing while the runs are inside the room. The system wakes it as it slows them down (a change of the
+  group's `memory.events`); it then reads what the group uses, less the files the system can drop, and once more 250 ms
+  later. If the runs left none both times, it takes the run furthest above its guarantee back to that guarantee, and the system ends the run's container whole: its
   runner, its commands and then its services. A run that gave the memory back meanwhile goes on. When the reserves fill
   the room, each run is guaranteed an even part of what is under those 256 MB, so there is always one above;
+- a ticket's sandbox made before its host held the runs together stays as it is, since making it again would lose its home
+  folder: the agent's session, what the runner has not sent yet, tools and caches. It can't join the group, so until it is
+  next made (a new run image) it has an even part of the room of its own, which it can neither lend nor go over, and the
+  others share the rest with their guarantees kept. Alone on its host it has the whole room;
 - a run alone that uses the whole room loses only the process that asked for more: no other run would leave it more, and
   its step says so.
 

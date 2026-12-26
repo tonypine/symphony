@@ -24,6 +24,9 @@ type sharingDriver struct {
 	ended     map[string]bool
 	giveFails error
 	holdFails error
+	own       map[string]bool
+	ownFails  error
+	slowed    chan struct{}
 
 	mu        sync.Mutex
 	used      map[string]int
@@ -31,7 +34,14 @@ type sharingDriver struct {
 	stops     []string
 	stopFails error
 	goesOn    bool
+	looks     int
 }
+
+func (d *sharingDriver) HasOwnMemory(_ context.Context, box sandbox.Sandbox, _ *sandbox.Spec) (bool, error) {
+	return d.own[box.Key], d.ownFails
+}
+
+func (d *sharingDriver) SlowedDown() <-chan struct{} { return d.slowed }
 
 func (d *sharingDriver) GiveMemory(_ context.Context, box sandbox.Sandbox, memory sandbox.RunMemory) error {
 	d.given = append(d.given, fmt.Sprintf("%s %d of %d beside %d", box.Key, memory.GuaranteedMB, memory.MostMB, memory.GoingRuns-1))
@@ -46,6 +56,7 @@ func (d *sharingDriver) HoldTogether(_ context.Context, memory sandbox.RunsMemor
 func (d *sharingDriver) UsedTogetherMB() (int, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.looks++
 	together := 0
 	for _, usedMB := range d.used {
 		together += usedMB
@@ -85,7 +96,7 @@ func reservingSpec(run, ticket string) string {
 func sharingRuns(t *testing.T, dir string) (*Runs, *sharingDriver) {
 	t.Helper()
 	runs, driver, _, _ := newRuns(t, dir)
-	sharing := &sharingDriver{sandboxes: driver, ended: map[string]bool{}}
+	sharing := &sharingDriver{sandboxes: driver, ended: map[string]bool{}, slowed: make(chan struct{})}
 	runs.Sandboxes = sharing
 	return runs, sharing
 }
@@ -173,7 +184,7 @@ func TestAHostWithNoLimitsSharesNothingAndWhatFailsIsLogged(t *testing.T) {
 func sharingRunsWithLog(t *testing.T, dir string) (*Runs, *sharingDriver, func() string) {
 	t.Helper()
 	runs, driver, _, log := newRuns(t, dir)
-	sharing := &sharingDriver{sandboxes: driver, ended: map[string]bool{}}
+	sharing := &sharingDriver{sandboxes: driver, ended: map[string]bool{}, slowed: make(chan struct{})}
 	runs.Sandboxes = sharing
 	return runs, sharing, log.String
 }
@@ -195,8 +206,8 @@ func TestAnAgentThatStartsAgainDividesTheMemoryAtItsFirstReading(t *testing.T) {
 // until the test ends.
 func watchedRuns(t *testing.T, tickets ...string) (*Runs, *sharingDriver, func() string) {
 	t.Helper()
-	every := memoryLookEvery
-	memoryLookEvery = time.Millisecond
+	pause := memoryLookPause
+	memoryLookPause = time.Millisecond
 	runs, driver, log := sharingRunsWithLog(t, t.TempDir())
 	for index, ticket := range tickets {
 		startReserving(t, runs, fmt.Sprintf("run-%d", index+1), ticket)
@@ -204,15 +215,16 @@ func watchedRuns(t *testing.T, tickets ...string) (*Runs, *sharingDriver, func()
 	ctx, cancel := context.WithCancel(context.Background())
 	over := make(chan struct{})
 	go func() { runs.WatchMemory(ctx); close(over) }()
-	t.Cleanup(func() { cancel(); <-over; memoryLookEvery = every })
+	t.Cleanup(func() { cancel(); <-over; memoryLookPause = pause })
 	return runs, driver, log
 }
 
-// use has the runs use used, and answers the sandboxes stopped a while later.
+// use has the runs use used, which slows them down, and answers the sandboxes stopped a while later.
 func (d *sharingDriver) use(used map[string]int) []string {
 	d.mu.Lock()
 	d.used, d.stops = used, nil
 	d.mu.Unlock()
+	d.slowed <- struct{}{}
 	time.Sleep(50 * time.Millisecond)
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -236,6 +248,43 @@ func TestTheRunFurthestAboveItsGuaranteeIsStoppedOnceTheRunsLeftNoMemory(t *test
 		if stops := driver.use(c.used); !reflect.DeepEqual(stops, c.want) {
 			t.Errorf("%s: stopped %q, want %q", c.name, stops, c.want)
 		}
+	}
+}
+
+func TestTheAgentReadsNothingUntilTheRunsAreSlowedDown(t *testing.T) {
+	_, driver, _ := watchedRuns(t, "SY-1", "SY-2")
+	driver.mu.Lock()
+	driver.used = map[string]int{"formbricks-SY-1": 5900, "formbricks-SY-2": 1900}
+	driver.mu.Unlock()
+	time.Sleep(50 * time.Millisecond)
+	driver.mu.Lock()
+	defer driver.mu.Unlock()
+	if driver.looks != 0 || len(driver.stops) != 0 {
+		t.Fatalf("%d looks, stopped %q", driver.looks, driver.stops)
+	}
+}
+
+// SY-1's sandbox was made before the group: an even part of the room is its own, and the others share the rest.
+func TestASandboxOutsideTheGroupHasAPartOfItsOwnAndTheOthersShareTheRest(t *testing.T) {
+	runs, driver, log := sharingRunsWithLog(t, t.TempDir())
+	driver.own = map[string]bool{"formbricks-SY-1": true}
+	startReserving(t, runs, "run-1", "SY-1")
+	if runs.shared.Load() != nil || len(driver.together) != 0 {
+		t.Fatalf("held together %q", driver.together)
+	}
+	startReserving(t, runs, "run-2", "SY-2")
+	startReserving(t, runs, "run-3", "SY-3")
+	driver.madeWith(t, "8000 of 8000 beside 0", "2000 of 4000 beside 0", "2000 of 5334 beside 1")
+	driver.gave(t, "formbricks-SY-1 4000 of 4000 beside 0", "formbricks-SY-1 2666 of 2666 beside 0", "formbricks-SY-2 2000 of 5334 beside 1")
+	if want := []string{"1 runs in 4000, slowed at 0", "2 runs in 5334, slowed at 5078"}; !reflect.DeepEqual(driver.together, want) {
+		t.Fatalf("held together %q, want %q", driver.together, want)
+	}
+
+	// One that can't be read is divided for again at the next reading.
+	driver.ownFails = errors.New("no Docker")
+	runs.divideMemory(context.Background(), nil)
+	if want := "whether sandbox formbricks-SY-1 shares the host's memory could not be read: no Docker"; runs.division.among != nil || !strings.Contains(log(), want) {
+		t.Fatalf("divided for %q, log %q", runs.division.among, log())
 	}
 }
 

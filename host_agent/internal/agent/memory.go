@@ -8,15 +8,15 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
 
-// memoryLookEvery is how often WatchMemory reads what the runs use, and outLooks how many looks in a row have to find
-// none left.
-var memoryLookEvery = 250 * time.Millisecond
-
-const outLooks = 2
+// memoryLookPause is what WatchMemory waits after a look at what the runs use before it looks again: a run is stopped only
+// when both looks find none left, and files read and written without end cost at most these few looks.
+var memoryLookPause = 250 * time.Millisecond
 
 // memoryDivision is how the host's sandboxes share the memory it has for them (roomMB, and reservedMB of it for each run,
 // as the latest run's spec said them): each run is guaranteed its reserve and may use all the others leave
-// (sandbox.RunsMemory). among are the sandboxes it was last divided for, nil when one of them has to be given its own again.
+// (sandbox.RunsMemory). A sandbox made before they were held together has an even part of the room of its own until it is
+// next made (sandbox.SharedMemory.HasOwnMemory), and the others share the rest. among are the sandboxes it was last divided
+// for, nil when one of them has to be given its own again.
 type memoryDivision struct {
 	roomMB     int
 	reservedMB int
@@ -52,17 +52,29 @@ func (r *Runs) divideMemory(ctx context.Context, arriving *sandbox.Spec) {
 		r.shared.Store(nil)
 		return
 	}
-	shared := sandbox.ShareRoom(r.division.roomMB, r.division.reservedMB, len(among))
-	if err := driver.HoldTogether(ctx, shared); err != nil {
-		r.Log.Printf("the runs are not held together to %d MB of the host's memory: %v", shared.RoomMB, err)
-	}
-	r.shared.Store(&shared)
 	r.division.among = among
-	memory := shared.Each()
+	partMB := r.division.roomMB / len(among)
+	apart := r.listSandboxesApart(ctx, driver, arriving)
+	var shared *sandbox.RunsMemory
+	if together := len(among) - len(apart); together > 0 {
+		divided := sandbox.ShareRoom(r.division.roomMB-partMB*len(apart), r.division.reservedMB, together)
+		shared = &divided
+		if err := driver.HoldTogether(ctx, divided); err != nil {
+			r.Log.Printf("the runs are not held together to %d MB of the host's memory: %v", divided.RoomMB, err)
+		}
+	}
+	r.shared.Store(shared)
+	memoryOf := func(key string) sandbox.RunMemory {
+		if apart[key] {
+			return sandbox.OwnMemory(partMB)
+		}
+		return shared.Each()
+	}
 	for _, key := range among {
 		if key == arrivingKey {
 			continue
 		}
+		memory := memoryOf(key)
 		if err := driver.GiveMemory(ctx, sandbox.Sandbox{Key: key}, memory); err != nil {
 			// One whose start is still being carried out has no container yet: it is given its own at the next reading.
 			r.division.among = nil
@@ -70,8 +82,30 @@ func (r *Runs) divideMemory(ctx context.Context, arriving *sandbox.Spec) {
 		}
 	}
 	if arriving != nil {
+		memory := memoryOf(arrivingKey)
 		arriving.Limits.MemoryMB, arriving.Limits.MemoryReservationMB, arriving.Limits.GoingRuns = memory.MostMB, memory.GuaranteedMB, memory.GoingRuns
 	}
+}
+
+// listSandboxesApart are the sandboxes the memory is divided for that keep a part of their own. One that can't be read is
+// taken as sharing, and the memory is divided again at the next reading of the runs.
+func (r *Runs) listSandboxesApart(ctx context.Context, driver sandbox.SharedMemory, arriving *sandbox.Spec) map[string]bool {
+	apart := map[string]bool{}
+	for _, key := range r.division.among {
+		var spec *sandbox.Spec
+		if arriving != nil && key == arriving.SandboxKey() {
+			spec = arriving
+		}
+		own, err := driver.HasOwnMemory(ctx, sandbox.Sandbox{Key: key}, spec)
+		if err != nil {
+			r.division.among = nil
+			r.Log.Printf("whether sandbox %s shares the host's memory could not be read: %v", key, err)
+		}
+		if own {
+			apart[key] = true
+		}
+	}
+	return apart
 }
 
 // divideMemoryAgain divides the memory again once the sandboxes with a run going are not the ones it was divided for: a
@@ -101,35 +135,42 @@ func (r *Runs) restoreMemoryRoom(spec sandbox.Spec) {
 
 // WatchMemory stops, until ctx does, the run furthest above what is guaranteed to it whenever the runs together left none
 // of the memory the host has for them. The system would end the largest process of any of them, one of a run inside its
-// guarantee included.
+// guarantee included. The system wakes it as it slows the runs down, and it reads nothing until then. Runs that only
+// filled the room with files are slowed down too, and nobody is stopped: the system drops those.
 func (r *Runs) WatchMemory(ctx context.Context) {
 	driver, shares := r.Sandboxes.(sandbox.SharedMemory)
 	if !shares {
 		return
 	}
-	out := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(memoryLookEvery):
+		case <-driver.SlowedDown():
 		}
-		shared := r.shared.Load()
-		if shared == nil {
-			out = 0
+		_, out := r.readMemory(driver)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(memoryLookPause):
+		}
+		if !out {
 			continue
 		}
-		usedMB, read := driver.UsedTogetherMB()
-		if !read || !shared.IsOut(usedMB) {
-			out = 0
-			continue
+		if shared, stillOut := r.readMemory(driver); stillOut {
+			r.stopFurthestAbove(ctx, driver, shared)
 		}
-		if out++; out < outLooks {
-			continue
-		}
-		out = 0
-		r.stopFurthestAbove(ctx, driver, *shared)
 	}
+}
+
+// readMemory is the memory the runs held together share, and whether they left none of it now.
+func (r *Runs) readMemory(driver sandbox.SharedMemory) (sandbox.RunsMemory, bool) {
+	shared := r.shared.Load()
+	if shared == nil {
+		return sandbox.RunsMemory{}, false
+	}
+	usedMB, read := driver.UsedTogetherMB()
+	return *shared, read && shared.IsOut(usedMB)
 }
 
 func (r *Runs) stopFurthestAbove(ctx context.Context, driver sandbox.SharedMemory, shared sandbox.RunsMemory) {
