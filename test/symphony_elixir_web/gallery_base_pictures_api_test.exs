@@ -238,7 +238,13 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
       end
 
       assert {%{"from" => _store_or_drawn}, _sides} = compared!(root, "qa-again")
-      for kept <- Path.wildcard(Path.join(root, "kept/mayor/*")), do: File.write!(kept, "damaged")
+      # Damaged in place, each with the time of its last use: that order is what decides which sets stay.
+      for kept <- Path.wildcard(Path.join(root, "kept/mayor/*")) do
+        %File.Stat{mtime: last_used} = File.stat!(kept, time: :posix)
+        File.write!(kept, "damaged")
+        File.touch!(kept, last_used)
+      end
+
       assert {%{"from" => "drawn", "why" => "the ones kept were damaged, and are removed"}, [:change, :base]} = compared!(root, "qa-damaged")
       assert {%{"from" => "store"}, [:change]} = compared!(root, "qa-after")
     end

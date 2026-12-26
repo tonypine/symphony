@@ -77,7 +77,8 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePictures do
 
   @doc """
   Keeps the `pieces` pieces run `run_id` sent, joined, as the pictures of `key` for its repository, when the SHA-256 of the
-  whole is `sha256`. The pieces are removed, kept or not. Asked again for what it kept, it answers the same.
+  whole is `sha256`. The pieces are removed, kept or not. Asked to keep pictures under a key it holds some of, it keeps
+  the ones it holds and answers the same.
   """
   @spec keep(String.t(), String.t(), pos_integer(), String.t()) ::
           :ok | {:error, refusal() | :piece_missing | :sha256_differs | {:unwritten, File.posix()}}
@@ -85,9 +86,14 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePictures do
     with {:ok, folder} <- repository_folder(run_id, key),
          :ok <- piece_count(pieces) do
       files = Enum.map(1..pieces, &piece_file(run_id, key, &1))
-      kept = Path.join(folder, "#{key}.#{sha256}.tar")
-      # `sha256` is the caller's, and names a file only once it is one.
-      answer = if sha256 =~ @key and File.exists?(kept), do: :ok, else: join(files, sha256, kept)
+      # The key says what the pictures were drawn from, so the ones already kept under it stay, used now: the same
+      # pictures packed a second later are other bytes, and a second set of them would only take another's place.
+      answer =
+        case folder |> list_files() |> Enum.find(&String.starts_with?(&1, key <> ".")) do
+          nil -> join(files, sha256, Path.join(folder, "#{key}.#{sha256}.tar"))
+          name -> stamp_used(Path.join(folder, name))
+        end
+
       Enum.each(files, &File.rm/1)
       answer
     end
@@ -99,11 +105,22 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePictures do
     answer =
       with :ok <- append_all(files, joined),
            :ok <- same_digest(joined, sha256),
-           do: move(joined, kept)
+           :ok <- move(joined, kept),
+           do: stamp_used(kept)
 
     _moved_or_removed = File.rm(joined)
     if answer == :ok, do: remove_past_most(kept)
     answer
+  end
+
+  # A use is stamped later than every other of its folder: a file's time is in whole seconds, and the order of use is
+  # what decides which sets go.
+  defp stamp_used(path) do
+    folder = Path.dirname(path)
+    others = folder |> list_files() |> Enum.map(&Path.join(folder, &1)) |> List.delete(path)
+    latest = others |> Enum.map(&last_used/1) |> Enum.max(fn -> 0 end)
+    _stamped_or_removed_meanwhile = File.touch(path, max(System.os_time(:second), latest + 1))
+    :ok
   end
 
   # The ones kept or read the longest ago go, never the one just kept.
@@ -201,7 +218,7 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePictures do
 
     case same_digest(path, sha256) do
       :ok ->
-        _last_used_now = File.touch(path)
+        :ok = stamp_used(path)
         {:ok, path}
 
       {:error, :sha256_differs} ->
