@@ -18,10 +18,10 @@ defmodule SymphonyElixir.CiFix do
   `Merging`, so the approval an earlier verdict earned still covers the PR.
 
   A verdict binds to the head it judged and this lane never invalidates one: only `Rework` does. A
-  repair that pushed a new commit re-binds the verdict it carries to that head (`carry_verdict/5`),
-  so the approval stays valid on the head the ticket now has, and a phase that already holds a valid
-  verdict carries the ticket on without a second review (`SymphonyElixir.CodeReview`,
-  `SymphonyElixir.QaVerification`). A repair the fixing agent judges substantive is the agent's own
+  repair that pushed a new commit re-binds Code Review's approval to that head (`carry_verdict/5`), so
+  the ticket is carried on without a second review (`SymphonyElixir.CodeReview`). QA's pass covers the
+  new head only when the repair did not reach what QA walked, which the QA state decides, so a repair
+  from `Merging` under a pass returns there (`return_state/5`, `SymphonyElixir.QaVerification`). A repair the fixing agent judges substantive is the agent's own
   move to `Rework`; one it cannot make without access or a secret is a Needs Decision hold. Both are
   recorded here as a `fix verdict`.
   """
@@ -156,25 +156,36 @@ defmodule SymphonyElixir.CiFix do
   def verdict_kind, do: @verdict_kind
 
   @doc """
-  Re-binds the origin phase's carrying verdict to `head`, so a mechanical repair that pushed a new
-  commit leaves the approval valid on the head the ticket now has — the verdict's head binding is
-  preserved, not invalidated (`SymphonyElixir.CodeReview.carry_verdict/3`,
-  `SymphonyElixir.QaVerification.carry_verdict/3`). Only `Code Review` and `QA` hold verdicts: a
-  return to `Merging` carries its approval through auto-merge instead, and a return to `Rework`
-  invalidates nothing because `Rework` has no verdict.
+  Where a ticket whose repair is done returns: its `origin`, but for one from `Merging` whose QA pass
+  judged another head than `head`, which returns to QA. There Symphony decides, on its clone, whether
+  the fix reached the product QA walked: if not, the pass is carried on to `Merging` with no QA session,
+  and if so QA walks it again (`SymphonyElixir.QaVerification`).
+  """
+  @spec return_state(String.t() | nil, String.t() | nil, origin(), String.t() | nil, map()) :: String.t()
+  def return_state(repo_key, issue_id, origin, head, settings) do
+    repo_key = resolved_repo_key(repo_key)
 
-  Best-effort, like every ledger write, and a no-op for a phase with no carrying verdict.
+    if matches?(origin, @merging_state) and QaVerification.passed_other_head?(repo_key, issue_id, head),
+      do: settings.tracker.qa_state,
+      else: origin
+  end
+
+  @doc """
+  Re-binds Code Review's approval to `head` on a return to `Code Review`, so a mechanical repair that
+  pushed a new commit leaves the approval valid on the head the ticket now has
+  (`SymphonyElixir.CodeReview.carry_verdict/3`). QA's pass is not re-bound here: whether it covers the
+  new head depends on what the fix changed, which the QA state decides (`return_state/5`). `Merging`
+  and `Rework` hold no verdict of their own.
+
+  Best-effort, like every ledger write, and a no-op for every other phase.
   """
   @spec carry_verdict(String.t() | nil, String.t() | nil, origin() | nil, String.t() | nil, map() | nil) :: :ok
   def carry_verdict(repo_key, issue_id, origin, head, settings) do
-    repo_key = resolved_repo_key(repo_key)
     tracker = Map.get(settings, :tracker) || %{}
 
-    cond do
-      matches?(origin, Map.get(tracker, :code_review_state)) -> CodeReview.carry_verdict(repo_key, issue_id, head)
-      matches?(origin, Map.get(tracker, :qa_state)) -> QaVerification.carry_verdict(repo_key, issue_id, head)
-      true -> :ok
-    end
+    if matches?(origin, Map.get(tracker, :code_review_state)),
+      do: CodeReview.carry_verdict(resolved_repo_key(repo_key), issue_id, head),
+      else: :ok
   end
 
   @doc """

@@ -367,13 +367,14 @@ defmodule SymphonyElixir.PrDecision.Apply do
 
   defp perform(%Action{kind: :return_to_origin, args: %{origin: origin}}, ctx) do
     origin_state = state_name(origin, ctx.settings)
+    target = CiFix.return_state(ctx.repo_key, ctx.issue.id, origin_state, head(ctx), ctx.settings)
 
-    with :ok <- move(:ci_fix_mechanical, %{target: origin_state}, ctx) do
+    with :ok <- move(:ci_fix_mechanical, %{target: target}, ctx) do
       CiFix.carry_verdict(ctx.repo_key, ctx.issue.id, origin_state, head(ctx), ctx.settings)
       _ = CiFix.record_origin(ctx.repo_key, ctx.issue.id, nil, store_opts(ctx))
-      CiFix.record_verdict(ctx.repo_key, ctx.issue.id, "mechanical", %{to: origin_state, carried: true, head: head(ctx), reason: "green_and_conflict_free"})
-      TicketSignals.record(ctx.repo_key, ctx.issue.id, "ci fix return", %{to: origin_state, kind: :ci_fix, head: head(ctx), move: true})
-      {:ok, %{moved_to: origin}}
+      CiFix.record_verdict(ctx.repo_key, ctx.issue.id, "mechanical", %{to: target, carried: target == origin_state, head: head(ctx), reason: "green_and_conflict_free"})
+      TicketSignals.record(ctx.repo_key, ctx.issue.id, "ci fix return", %{to: target, kind: :ci_fix, head: head(ctx), move: true})
+      {:ok, %{moved_to: if(target == origin_state, do: origin, else: :qa)}}
     end
   end
 
@@ -625,25 +626,9 @@ defmodule SymphonyElixir.PrDecision.Apply do
 
   defp rerun_refused(run_id, reason), do: {:error, {:rerun_failed, run_id, reason}}
 
-  # What the CI Fix run reads: the failed checks with their log for a red head, the conflict for a
-  # conflicting one. The read already carries the log when it read it this tick.
+  # What the CI Fix run reads: the red head's failure, or the conflict of a conflicting one.
   defp fix_context(:red, ctx) do
-    with {:ok, %{excerpt: excerpt, error: error}} <- failed_log(ctx) do
-      failure = %{
-        commit_sha: head(ctx),
-        head_ref_name: read_field(ctx, :head_ref),
-        is_cross_repository: false,
-        head_repository: nil,
-        failed_checks: failures(ctx),
-        log_excerpt: excerpt,
-        first_error: error,
-        earlier_failures: ctx.attempts.fix_failures,
-        known_tests: known_tests(ctx),
-        approved: ctx.facts.phase == :merging or ctx.facts.origin == :merging
-      }
-
-      {:ok, %{ctx.fix | ci_failure: failure}}
-    end
+    with {:ok, failure} <- ci_failure(ctx), do: {:ok, %{ctx.fix | ci_failure: failure}}
   end
 
   defp fix_context(:conflict, ctx) do
@@ -765,6 +750,30 @@ defmodule SymphonyElixir.PrDecision.Apply do
         "component=ci:#{check} fix_ticket=#{identifier || "none"} red_attempts=#{ctx.facts.red_attempts} " <>
         "same_failure_streak=#{ctx.facts.same_failure_streak} pr_url=#{pr_url(ctx)} head_sha=#{head(ctx)}"
     )
+  end
+
+  @doc """
+  The red head's failure as a run's prompt renders it: the failed checks with their log, what is known
+  of the tests that failed and the failures the earlier CI Fix runs were sent for. The read already
+  carries the log when it read it this tick.
+  """
+  @spec ci_failure(ctx()) :: {:ok, map()} | {:error, term()}
+  def ci_failure(ctx) do
+    with {:ok, %{excerpt: excerpt, error: error}} <- failed_log(ctx) do
+      {:ok,
+       %{
+         commit_sha: head(ctx),
+         head_ref_name: read_field(ctx, :head_ref),
+         is_cross_repository: false,
+         head_repository: nil,
+         failed_checks: failures(ctx),
+         log_excerpt: excerpt,
+         first_error: error,
+         earlier_failures: ctx.attempts.fix_failures,
+         known_tests: known_tests(ctx),
+         approved: ctx.facts.phase == :merging or ctx.facts.origin == :merging
+       }}
+    end
   end
 
   @doc """

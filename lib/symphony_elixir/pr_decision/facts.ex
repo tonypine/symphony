@@ -30,10 +30,9 @@ defmodule SymphonyElixir.PrDecision.Facts do
   no config and no clock.
 
   `review` says whether Code Review approved the head (`:approved`) or still has to judge it
-  (`:pending`, the default). A review reads the code whatever CI says, so CI's state is decided on in
-  Code Review only once the head is approved. In Rework it says whether Code Review's changes verdict
-  stands on the head (`:changes_requested`): that code is about to change, so CI's state decides nothing
-  there either.
+  (`:pending`, the default): an approved head in Code Review is on its way to QA. In Rework it says
+  whether a verdict that sends the code back stands on the head (`:changes_requested`: Code Review's
+  changes, or a QA fail): that code is about to change, so CI's state decides nothing there.
 
   `merge_guard` says whether the ticket's plan lets its pull request go on to the merge (`:clear`,
   the default). `:open_checks`: a check of the current plan the next step owes is open (in Merging,

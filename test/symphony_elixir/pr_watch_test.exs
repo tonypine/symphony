@@ -63,16 +63,18 @@ defmodule SymphonyElixir.PrWatchTest do
   end
 
   describe "dispatch_reason/2" do
-    test "red_on?/3 reads the watcher's newest read of that head" do
+    test "failed_on?/3 reads a failure of the head's own in the watcher's newest read of it" do
       PrWatchSupport.put_watch!(@repo_key, "1", head_sha: "sha-1", facts: %{ci: :red})
 
-      assert PrWatch.red_on?("1", "sha-1")
-      refute PrWatch.red_on?("1", "sha-0")
-      refute PrWatch.red_on?("1", nil)
-      refute PrWatch.red_on?("unwatched", "sha-1")
+      assert PrWatch.failed_on?("1", "sha-1")
+      refute PrWatch.failed_on?("1", "sha-0")
+      refute PrWatch.failed_on?("1", nil)
+      refute PrWatch.failed_on?("unwatched", "sha-1")
 
-      PrWatchSupport.put_watch!(@repo_key, "1", head_sha: "sha-1", facts: %{ci: :pending})
-      refute PrWatch.red_on?("1", "sha-1")
+      for facts <- [%{ci: :pending}, %{ci: :red, red_kind: :cancelled}, %{ci: :red, red_kind: :also_red_on_base}] do
+        PrWatchSupport.put_watch!(@repo_key, "1", head_sha: "sha-1", facts: facts)
+        refute PrWatch.failed_on?("1", "sha-1")
+      end
     end
 
     test "a Code Review or QA run starts only on the watcher's decision to dispatch" do

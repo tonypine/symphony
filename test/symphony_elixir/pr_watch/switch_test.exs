@@ -109,6 +109,10 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
     end
 
     def read_ci_log(_repo, target, _opts) do
+      if World.get(:log) == :unreadable, do: {:error, :boom}, else: answer_log(target)
+    end
+
+    defp answer_log(target) do
       {:ok, %{jobs: jobs} = read} = CiLogAnswer.of(target, World.get(:log))
       {:ok, %{read | jobs: Enum.map(jobs, &Map.put(&1, :failed_tests, World.get(:failed_tests)))}}
     end
@@ -397,6 +401,92 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
     assert {1, _cache} = Dependencies.sweep([issue], Config.settings!().tracker.terminal_states, repo_key: @repo_key, tracker: Tracker, build: %{sha: nil})
   end
 
+  describe "QA beside CI: the merge needs both" do
+    test "CI failing while QA runs starts nothing; QA's fail and the CI failure go to one rework run, told both" do
+      issue_id = ticket!("1", "QA", ci: :pending)
+      run!(issue_id, "running")
+      pid = start!()
+      tick!(pid)
+      assert %{rule: "R9"} = decision(issue_id)
+
+      pr!("1", red())
+      tick!(pid, 2)
+      assert %{rule: "R9"} = decision(issue_id)
+      assert World.calls(:rerun) == []
+      assert moves(issue_id) == []
+      # A pass still running has no findings: no run is told anything yet.
+      assert PrWatch.ci_failure_for_run(issue_id) == nil
+
+      # QA fails and hands the ticket to Rework, whose run may start before the watcher's next read.
+      :ok = put_verdict(@repo_key, issue_id, "qa", "head-1-1", "fail")
+      move!(issue_id, "Rework")
+      assert %{commit_sha: "head-1-1", log_excerpt: "setup\nERROR: specs failed" <> _rest} = PrWatch.ci_failure_for_run(issue_id)
+
+      run!(issue_id, "success")
+      tick!(pid, 2)
+      assert %{facts: %{review: :changes_requested}, decision: %{rule: "R26", kind: :dispatch}} = watch(issue_id)
+      assert World.calls(:rerun) == []
+      assert moves(issue_id) == []
+      assert %{commit_sha: "head-1-1"} = PrWatch.ci_failure_for_run(issue_id)
+
+      # The rework's push is a new head: the usual rules, and nothing old to tell.
+      pr!("1", head_sha: "head-1-2")
+      tick!(pid)
+      assert %{rule: "R22"} = decision(issue_id)
+      assert PrWatch.ci_failure_for_run(issue_id) == nil
+    end
+
+    test "another check failing on the head QA is on is told too, and a log GitHub won't give leaves the checks named" do
+      issue_id = ticket!("1", "QA", red())
+      run!(issue_id, "running")
+      pid = start!()
+      tick!(pid)
+      assert %{failed_checks: [%{name: "specs"}]} = watch(issue_id).qa_head_failure
+
+      lint = %{name: "lint", run_id: "78", job_id: 780, workflow_name: "lint", conclusion: "FAILURE"}
+      World.update(:log, fn _log -> :unreadable end)
+      pr!("1", failed_checks: red()[:failed_checks] ++ [lint])
+      assert capture_log(fn -> tick!(pid) end) =~ "PR watch could not read the failed log of the head QA is on issue_id=#{issue_id}"
+      assert %{failed_checks: [%{name: "specs"}, %{name: "lint"}], log_excerpt: ""} = watch(issue_id).qa_head_failure
+    end
+
+    test "CI failing beside a QA pass is one CI Fix from Merging; its new head goes through QA, which decides whether the pass still covers it" do
+      issue_id = ticket!("1", "QA", ci: :pending)
+      run!(issue_id, "running")
+      pid = start!()
+      tick!(pid)
+      pr!("1", red())
+      tick!(pid)
+      assert moves(issue_id) == []
+
+      # QA passes: the red head is not merged, and is rerun, then fixed.
+      :ok = put_verdict(@repo_key, issue_id, "qa", "head-1-1", "pass")
+      run!(issue_id, "success")
+      move!(issue_id, "Merging")
+      tick!(pid)
+      assert %{rule: "R22"} = decision(issue_id)
+      tick!(pid)
+      assert moves(issue_id) == ["CI Fix"]
+      assert CiFix.origin(issue_id) == "Merging"
+      assert World.calls(:merge) == []
+
+      # The fix pushed a new head and it is green: back through QA.
+      record_fix_run!(issue_id)
+      pr!("1", head_sha: "head-1-2", ci: :green, failing_check: nil, failed_checks: [])
+      tick!(pid)
+      assert moves(issue_id) == ["CI Fix", "QA"]
+      assert CiFix.origin(issue_id) == nil
+      tick!(pid)
+      assert %{rule: "R27", kind: :dispatch} = decision(issue_id)
+
+      # QA's pass on record on the new head, and CI green: it merges.
+      :ok = put_verdict(@repo_key, issue_id, "qa", "head-1-2", "pass")
+      move!(issue_id, "Merging")
+      tick!(pid)
+      assert World.calls(:merge) == [{"https://github.com/acme/app/pull/1", "head-1-2"}]
+    end
+  end
+
   describe "the red head of a reviewed ticket (TP-920/TP-892, D15 (c))" do
     test "reruns once, goes to CI Fix with its origin, again for each red head, and at 10 red runs files a fix ticket for CI" do
       issue_id = ticket!("1", "QA", red())
@@ -619,24 +709,24 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
     end
 
     test "a head with no checks while the base has workflows waits for them, and goes on without them past the wait" do
-      issue_id = ticket!("1", "QA", ci: :pending, awaiting_checks: true, check_names: [])
+      issue_id = ticket!("1", "Merging", auto_merge: :armed, ci: :pending, awaiting_checks: true, check_names: [])
       pid = start!()
       tick!(pid)
-      assert %{rule: "R24", kind: :wait, owner: :ci} = decision(issue_id)
+      assert %{rule: "R32", kind: :wait, owner: :ci} = decision(issue_id)
 
       advance!(timeout_ms())
       tick!(pid)
-      assert %{rule: "R27", reason: "No check reported on the head within the wait: counts as green, so the QA agent runs"} = decision(issue_id)
+      assert %{rule: "R29", kind: :merge_now} = decision(issue_id)
     end
 
     test "walkthrough 2–3: a required check that never reports asks a person past the wait; proceeding waives it for that head only (G2, D3)" do
-      issue_id = ticket!("1", "QA", ci: :required_missing, missing_checks: ["build"], run_ids: ["40", "41"])
+      issue_id = ticket!("1", "Merging", auto_merge: :armed, ci: :required_missing, missing_checks: ["build"], run_ids: ["40", "41"])
       title = "Check build never reported on TP-1"
       pid = start!()
 
       # Within the wait the head reads as running, in any phase.
       tick!(pid)
-      assert %{rule: "R24", kind: :wait} = decision(issue_id)
+      assert %{rule: "R32", kind: :wait} = decision(issue_id)
       refute deciding(issue_id)
 
       advance!(timeout_ms())
@@ -645,18 +735,20 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       assert Enum.map(options, & &1.label) == ["Proceed without it for this PR", "Rerun the checks", "Fix the workflow in Rework"]
       assert asked(issue_id, title) == 1
       assert %{rule: "R4", owner: :person} = decision(issue_id)
-      assert state(issue_id) == "QA"
+      assert state(issue_id) == "Merging"
 
       # Proceed: the ticket continues on that head.
       answer!(issue_id, "c1", title, "Proceed without it for this PR")
       tick!(pid)
-      assert %{rule: "R27", kind: :dispatch} = decision(issue_id)
+      assert %{rule: "R29", kind: :merge_now} = decision(issue_id)
       assert %{ci: :green} = watch(issue_id).facts
 
       # A new head waits for the check again, and asks again past the wait.
-      pr!("1", head_sha: "head-1-2")
+      move!(issue_id, "Merging")
+      seed_attempts!(issue_id, %{trusted_head: "head-1-2"})
+      pr!("1", head_sha: "head-1-2", auto_merge: :armed)
       tick!(pid)
-      assert %{rule: "R24"} = decision(issue_id)
+      assert %{rule: "R32"} = decision(issue_id)
       advance!(timeout_ms())
       tick!(pid)
       assert asked(issue_id, title) == 2
@@ -665,7 +757,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       answer!(issue_id, "c2", title, "2")
       assert capture_log(fn -> tick!(pid) end) =~ "PR watch could not rerun run 41"
       assert World.calls(:rerun_all) == [{"40", "acme/app"}, {"41", "acme/app"}]
-      assert %{rule: "R24"} = decision(issue_id)
+      assert %{rule: "R32"} = decision(issue_id)
       advance!(timeout_ms())
       tick!(pid)
       assert asked(issue_id, title) == 3
@@ -679,7 +771,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
     end
 
     test "R17: a pick sent with the person's own words acts on the pick, not on the words" do
-      issue_id = ticket!("1", "QA", ci: :required_missing, missing_checks: ["build"], run_ids: ["40"])
+      issue_id = ticket!("1", "Merging", auto_merge: :armed, ci: :required_missing, missing_checks: ["build"], run_ids: ["40"])
       title = "Check build never reported on TP-1"
       pid = start!()
       tick!(pid)
@@ -691,7 +783,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       pick!(issue_id, title, "Probably a lost runner, give it another go.", "Rerun the checks")
       tick!(pid)
       assert World.calls(:rerun_all) == [{"40", "acme/app"}]
-      assert %{rule: "R24"} = decision(issue_id)
+      assert %{rule: "R32"} = decision(issue_id)
       advance!(timeout_ms())
       tick!(pid)
       assert asked(issue_id, title) == 2
@@ -699,13 +791,13 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       # Proceed, with words that open with another option's label: the check is waived for the head.
       pick!(issue_id, title, "Rerun the checks would not help; the check was renamed.", "Proceed without it for this PR")
       tick!(pid)
-      assert %{rule: "R27", kind: :dispatch} = decision(issue_id)
+      assert %{rule: "R29", kind: :merge_now} = decision(issue_id)
       assert %{ci: :green} = watch(issue_id).facts
       assert World.calls(:rerun_all) == [{"40", "acme/app"}]
     end
 
     test "an answer that picks no option asks again once the wait passes again" do
-      issue_id = ticket!("1", "QA", ci: :required_missing, missing_checks: ["build"])
+      issue_id = ticket!("1", "Merging", auto_merge: :armed, ci: :required_missing, missing_checks: ["build"])
       pid = start!()
       tick!(pid)
       advance!(timeout_ms())
@@ -713,15 +805,15 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       assert asked(issue_id, "Check build never reported on TP-1") == 1
       answer!(issue_id, "c1", "Check build never reported on TP-1", "not sure")
       tick!(pid)
-      assert %{rule: "R24"} = decision(issue_id)
+      assert %{rule: "R32"} = decision(issue_id)
       advance!(timeout_ms())
       tick!(pid)
       assert asked(issue_id, "Check build never reported on TP-1") == 2
     end
 
     test "a check red on the base too waits on CI, spends no CI Fix, is logged once per base and clears once the base is green" do
-      first = ticket!("1", "QA", red() ++ [red_kind: :also_red_on_base])
-      second = ticket!("2", "QA", red() ++ [red_kind: :also_red_on_base])
+      first = ticket!("1", "Merging", red() ++ [red_kind: :also_red_on_base])
+      second = ticket!("2", "Merging", red() ++ [red_kind: :also_red_on_base])
       pid = start!()
 
       log = capture_log(fn -> tick!(pid, 3) end)
@@ -747,7 +839,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
 
     test "a workflow whose every run was cancelled is rerun once per cancellation, with no attempt spent (R19)" do
       cancelled = [red_kind: :cancelled, failed_checks: [%{name: "specs", run_id: "77", workflow_name: "ci", conclusion: "CANCELLED"}]]
-      issue_id = ticket!("1", "QA", red() ++ cancelled)
+      issue_id = ticket!("1", "Merging", red() ++ cancelled)
       pid = start!()
       tick!(pid)
       assert %{rule: "R19", kind: :wait, owner: :ci, clears_when: "the rerun reports"} = decision(issue_id)
@@ -780,7 +872,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       install = %{name: "install script", run_id: "39571199843", job_id: 2, workflow_name: "macos", conclusion: "CANCELLED"}
       names = ["specs", e2e.name, install.name]
       running = [ci: :pending, red_kind: :failure, failing_check: nil, failed_checks: []]
-      issue_id = ticket!("1", "QA", cancelled([e2e], names))
+      issue_id = ticket!("1", "Merging", [auto_merge: :armed] ++ cancelled([e2e], names))
       pid = start!()
 
       tick!(pid)
@@ -791,7 +883,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       # GitHub queues the rerun: the head reads as running.
       pr!("1", running)
       tick!(pid)
-      assert %{rule: "R24", kind: :wait} = decision(issue_id)
+      assert %{rule: "R32", kind: :wait} = decision(issue_id)
 
       # Minutes later the other workflow's run is cancelled on the same head: rerun at the next read.
       pr!("1", cancelled([install], names))
@@ -805,23 +897,23 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       tick!(pid)
       assert World.calls(:rerun) == ["39571199789", "39571199843", "39571199789"]
 
-      # Both pass: the reviewer runs, and no CI Fix attempt was spent.
+      # Both pass: it merges, and no CI Fix attempt was spent.
       pr!("1", ci: :green, red_kind: :failure, failing_check: nil, failed_checks: [])
       tick!(pid)
-      assert %{rule: "R27", kind: :dispatch} = decision(issue_id)
+      assert %{rule: "R29", kind: :merge_now} = decision(issue_id)
       assert %{red: 0, fix_failures: []} = attempts(issue_id)
-      assert moves(issue_id) == []
+      assert moves(issue_id) == ["Done"]
     end
 
     test "a rerun of a cancelled check that dropped out of the rollup keeps the head running" do
       install = %{name: "install script", run_id: "22", job_id: 2, workflow_name: "macos", conclusion: "CANCELLED"}
-      issue_id = ticket!("1", "QA", cancelled([install], ["specs", "install script"]))
+      issue_id = ticket!("1", "Merging", [auto_merge: :armed] ++ cancelled([install], ["specs", "install script"]))
       pid = start!()
       tick!(pid)
 
       pr!("1", ci: :green, red_kind: :failure, failing_check: nil, failed_checks: [], check_names: ["specs"])
       tick!(pid)
-      assert %{rule: "R24", kind: :wait} = decision(issue_id)
+      assert %{rule: "R32", kind: :wait} = decision(issue_id)
       refute watch(issue_id).attempts.reruns |> Map.has_key?("head-1-1")
     end
 
@@ -914,6 +1006,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       fn
         ["api", "--include" | _query], _opts ->
           pull = %{
+            "id" => "PR_1",
             "number" => 1,
             "url" => "https://github.com/acme/app/pull/1",
             "state" => "OPEN",
@@ -924,6 +1017,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
             "headRefOid" => "head-1-1",
             "mergeable" => "MERGEABLE",
             "mergeStateStatus" => "CLEAN",
+            "autoMergeRequest" => if(pr("1").auto_merge == :armed, do: %{"enabledAt" => DateTime.to_iso8601(now())}),
             "headRef" => %{"name" => "auto/TP-1"},
             "commits" => %{"nodes" => [%{"commit" => %{"statusCheckRollup" => %{"contexts" => %{"nodes" => World.get(:checks)}}}}]}
           }
@@ -953,8 +1047,8 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       end
     end
 
-    test "walkthrough: a check whose runner's disk filled waits for Symphony's rerun, in words, with no rerun or CI Fix of the watcher's; the rerun passes and QA goes on" do
-      issue_id = ticket!("1", "QA")
+    test "walkthrough: a check whose runner's disk filled waits for Symphony's rerun, in words, with no rerun or CI Fix of the watcher's; the rerun passes and it merges" do
+      issue_id = ticket!("1", "Merging", auto_merge: :armed)
       runner_id = failed_on_runner!(1, 1)
       gate = rollup_check("ci", "FAILURE", 2)
       serve_checks!([rollup_check("specs", "SUCCESS", 3), rollup_check("images", "FAILURE", 1)])
@@ -962,7 +1056,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
 
       # GitHub's delivery came before the VM's word.
       tick!(pid)
-      assert %{rule: "R24", owner: :ci, reason: unknown} = decision(issue_id)
+      assert %{rule: "R32", owner: :ci, reason: unknown} = decision(issue_id)
       assert unknown =~ "The `images` check"
       assert unknown =~ "the VM has not said yet how the runner ended"
 
@@ -970,7 +1064,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       ended_full!(runner_id)
       read_again!(pid)
       again = "The `images` check on PR #1 failed for the runner, not for the code, and Symphony has GitHub run it again. #{@image_runner_full}"
-      assert %{rule: "R24", owner: :ci, reason: ^again} = decision(issue_id)
+      assert %{rule: "R32", owner: :ci, reason: ^again <> _auto_merge} = decision(issue_id)
       assert %{ci: :pending, runner_failure: failure} = watch(issue_id).facts
       assert failure == %{checks: ["images"], reason: @image_runner_full, no_rerun: nil}
 
@@ -984,19 +1078,17 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       mark_job!(1, %{rerun: "asked"})
       serve_checks!([rollup_check("specs", "SUCCESS", 3)])
       tick!(pid)
-      assert %{rule: "R24", reason: ^again} = decision(issue_id)
+      assert %{rule: "R32", reason: ^again <> _auto_merge} = decision(issue_id)
 
       # The rerun runs, then passes.
       serve_checks!([rollup_check("specs", "SUCCESS", 3), rollup_check("images", nil, 5)])
       tick!(pid)
-      assert %{rule: "R24", reason: "Checks are running" <> _rest} = decision(issue_id)
+      assert %{rule: "R32", reason: "Checks are running" <> _rest} = decision(issue_id)
       serve_checks!([rollup_check("specs", "SUCCESS", 3), rollup_check("images", "SUCCESS", 5), rollup_check("ci", "SUCCESS", 6)])
       tick!(pid)
-      assert %{kind: :dispatch} = decision(issue_id)
 
       assert World.calls(:rerun) == []
-      assert moves(issue_id) == []
-      assert %{red: 0} = attempts(issue_id)
+      assert moves(issue_id) == ["Done"]
       assert "CI failed" not in for({^issue_id, label} <- World.calls(:label), do: label)
     end
 
@@ -1013,13 +1105,13 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
     end
 
     test "walkthrough: a rerun that fills its disk again asks a person with no CI Fix, and the answer has it run again or leaves it, while a failure of the code beside it is rerun and repaired as ever" do
-      issue_id = ticket!("1", "QA")
+      issue_id = ticket!("1", "Merging", auto_merge: :armed)
       runner_id = failed_on_runner!(1, 1)
       ended_full!(runner_id)
       serve_checks!([rollup_check("images", "FAILURE", 1)])
       pid = start_reading_github!()
       tick!(pid)
-      assert %{rule: "R24"} = decision(issue_id)
+      assert %{rule: "R32"} = decision(issue_id)
 
       # What the second attempt's end records has the heads that wait for a rerun read again.
       second = failed_on_runner!(5, 2)
@@ -1091,7 +1183,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       serve_checks!([rollup_check("images", nil, 11)])
       tick!(pid, 2)
       assert deciding(issue_id) == nil
-      assert %{rule: "R24", reason: "Checks are running" <> _rest} = decision(issue_id)
+      assert %{rule: "R32", reason: "Checks are running" <> _rest} = decision(issue_id)
 
       assert World.calls(:rerun) == []
       assert moves(issue_id) == []
@@ -1106,7 +1198,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
     end
 
     test "a refused rerun the watcher reads before it is told of it is asked about at once, and the notice asks nothing more" do
-      issue_id = ticket!("1", "QA")
+      issue_id = ticket!("1", "Merging", auto_merge: :armed)
       ended_full!(failed_on_runner!(5, 2))
       serve_checks!([rollup_check("images", "FAILURE", 5)])
       # The test tells the watcher of each change itself, so their order is fixed.
@@ -1135,7 +1227,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       names = ["specs", "install script"]
       title = "Check install script keeps being cancelled on TP-1"
       cancel! = fn job -> pr!("1", cancelled([%{install | job_id: job}], names)) end
-      issue_id = ticket!("1", "QA", cancelled([install], names))
+      issue_id = ticket!("1", "Merging", cancelled([install], names))
       pid = start!()
 
       # Cancelled twice: rerun twice.
@@ -1155,7 +1247,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       assert asked(issue_id, title) == 1
       assert %{rule: "R4", owner: :person} = decision(issue_id)
       assert %{red: 0} = attempts(issue_id)
-      assert state(issue_id) == "QA"
+      assert state(issue_id) == "Merging"
 
       # Keep retrying: rerun at once, and the bound starts again.
       answer!(issue_id, "c1", title, "Keep retrying")
@@ -1189,7 +1281,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       names = ["specs", "install script"]
       title = "Check install script keeps being cancelled on TP-1"
       cancel! = fn job -> pr!("1", cancelled([%{install | job_id: job}], names)) end
-      issue_id = ticket!("1", "QA", cancelled([install], names))
+      issue_id = ticket!("1", "Merging", cancelled([install], names))
       pid = start!()
       tick!(pid)
 
@@ -1220,7 +1312,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       names = ["specs", "install script"]
       title = "Check install script keeps being cancelled on TP-1"
       cancel! = fn job -> pr!("1", cancelled([%{install | job_id: job}], names)) end
-      issue_id = ticket!("1", "QA", cancelled([install], names))
+      issue_id = ticket!("1", "Merging", cancelled([install], names))
       pid = start!()
 
       tick!(pid)
@@ -1255,7 +1347,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
     test "a check the base doesn't require, cancelled again after its reruns, is set aside instead of holding the ticket" do
       install = %{name: "install script", run_id: "22", job_id: 2, workflow_name: "macos", conclusion: "CANCELLED"}
       names = ["specs", "install script"]
-      issue_id = ticket!("1", "QA", cancelled([install], names) ++ [past_cancelled: :green])
+      issue_id = ticket!("1", "Merging", cancelled([install], names) ++ [past_cancelled: :green])
       pid = start!()
 
       for job <- [3, 4] do
@@ -1265,8 +1357,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       end
 
       tick!(pid)
-      assert %{rule: "R27", kind: :dispatch, reason: reason} = decision(issue_id)
-      assert reason =~ "`install script`, cancelled again after 2 reruns, is set aside"
+      assert %{rule: "R29", kind: :merge_now} = decision(issue_id)
       refute deciding(issue_id)
       assert World.calls(:rerun) == ["22", "22"]
       assert %{ci: :green, set_aside: ["install script"]} = watch(issue_id).facts
@@ -1817,13 +1908,13 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       assert deciding(issue_id)
     end
 
-    test "a PR behind main while its checks run is updated; the CI wait stands" do
+    test "a PR behind main while its checks run is updated, and QA waits for the updated head" do
       issue_id = ticket!("1", "QA", mergeable: :behind, ci: :pending)
       pid = start!()
 
       tick!(pid)
       assert World.calls(:update_branch) == [{@pr_1, "head-1-1"}]
-      assert %{rule: "R24", owner: :ci} = decision(issue_id)
+      assert %{rule: "R28", kind: :wait, owner: :symphony} = decision(issue_id)
     end
 
     test "a paused Merging PR behind main, with no PR ahead sharing its files, is updated; the pause's wait stands" do
@@ -1907,6 +1998,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
 
         # The update lands at last: a new head, and the ticket leaves the list.
         pr!("1", head_sha: "head-1-2", mergeable: :clean, ci: :pending)
+        run!(issue_id, "running")
         tick!(pid)
         assert watch(issue_id).silent == nil
         assert PrWatch.silent_waits() == []
@@ -1933,7 +2025,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       issue_id = ticket!("1", "QA", ci: :pending)
       pid = start!()
       tick!(pid)
-      assert %{rule: "R24"} = decision(issue_id)
+      assert %{rule: "R27", kind: :dispatch} = decision(issue_id)
 
       # Another PR lands on main seconds after this one opened: updated at once, the first CI run still going.
       pr!("1", mergeable: :behind)
@@ -1943,7 +2035,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       # GitHub merged main in: one CI run on the new head, and the old head's runs cancelled.
       pr!("1", head_sha: "head-1-2", mergeable: :clean, ci: :pending)
       tick!(pid)
-      assert %{rule: "R24"} = decision(issue_id)
+      assert %{rule: "R27", kind: :dispatch, head_sha: "head-1-2"} = decision(issue_id)
       assert World.calls(:cancel_stale_runs) == [{@pr_1, "head-1-1"}]
 
       pr!("1", ci: :green)
@@ -2081,14 +2173,14 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
     end
 
     test "CiPoller's rerun-pending mark → Attempts.rerun_pending?: a rerun whose checks left the rollup reads running (R24)" do
-      issue_id = ticket!("1", "QA", red())
+      issue_id = ticket!("1", "Merging", [auto_merge: :armed] ++ red())
       pid = start!()
       tick!(pid)
 
       pr!("1", ci: :green, failed_checks: [], check_names: [])
       tick!(pid)
       assert %{ci: :pending} = watch(issue_id).facts
-      assert %{rule: "R24"} = decision(issue_id)
+      assert %{rule: "R32"} = decision(issue_id)
     end
 
     test "CiPoller.dispatch_ci_failure → R21 ci_fix: CI Fix with its origin, the failure kept for the run's prompt" do
@@ -2137,11 +2229,11 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       assert World.calls(:rerun) == []
     end
 
-    test "a protected paths check that only a person clears, with another check still running → R24: the reviewer waits for it" do
+    test "a protected paths check that only a person clears, with another check still running → R27: QA runs beside it" do
       issue_id = ticket!("1", "QA", human_only(:pending))
       pid = start!()
       tick!(pid)
-      assert %{rule: "R24", kind: :wait} = decision(issue_id)
+      assert %{rule: "R27", kind: :dispatch} = decision(issue_id)
       assert {issue_id, "CI running"} in World.calls(:label)
 
       pr!("1", past_human_only: :green)
@@ -2475,17 +2567,14 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       pid = start!()
 
       tick!(pid)
-      assert %{facts: %{review: :approved}, decision: %{rule: "R24"}} = watch(issue_id)
+      assert %{facts: %{review: :approved}, decision: %{rule: "R28", kind: :wait}} = watch(issue_id)
       assert upkept(issue_id) == [{"U1", :update_branch, "head-1-1"}]
 
       pr!("1", head_sha: "head-1-2", mergeable: :clean)
       tick!(pid)
-      assert %{facts: %{review: :approved}, decision: %{rule: "R24"}} = watch(issue_id)
       assert {"approve", "head-1-2"} in code_review_verdicts(issue_id)
-
-      pr!("1", ci: :green)
-      tick!(pid)
-      assert %{facts: %{review: :approved}, decision: %{rule: "R27", kind: :dispatch, reason: "The head is green: Code Review's approval carries on" <> _}} = watch(issue_id)
+      assert %{facts: %{review: :approved}, decision: %{rule: "R27", kind: :dispatch, reason: reason}} = watch(issue_id)
+      assert reason == "Code Review's approval carries on, with no second review; checks still running"
     end
 
     test "TP-1204: an approval held through CI Fix survives the update too" do
@@ -2518,14 +2607,22 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       assert code_review_verdicts(in_qa) == [{"approve", "head-2-1"}]
     end
 
-    test "the orchestrator's 'waits for its head to go green' gate → R27: a QA run on a green head only" do
+    test "the orchestrator's 'waits for its head to go green' gate → R27: a QA run starts beside CI, and waits for the rerun or the CI Fix of a failure" do
       issue_id = ticket!("1", "QA", ci: :pending)
       pid = start!()
       tick!(pid)
       issue = Map.fetch!(World.get(:issues), issue_id)
-      assert PrWatch.dispatch_reason(issue, Config.settings!()) =~ "the PR watcher (R24): Checks are running"
+      assert %{rule: "R27", kind: :dispatch, reason: reason} = decision(issue_id)
+      assert reason == "The QA agent tests PR #1 while CI runs beside it; checks still running, and the merge needs it green"
+      assert PrWatch.dispatch_reason(issue, Config.settings!()) == nil
 
-      pr!("1", ci: :green)
+      pr!("1", red())
+      tick!(pid)
+      assert %{rule: "R22", kind: :rerun_failed} = decision(issue_id)
+      assert PrWatch.dispatch_reason(issue, Config.settings!()) =~ "the PR watcher (R22)"
+
+      # The rerun is on: QA starts beside it.
+      pr!("1", ci: :pending, failing_check: nil, failed_checks: [])
       tick!(pid)
       assert PrWatch.dispatch_reason(issue, Config.settings!()) == nil
     end

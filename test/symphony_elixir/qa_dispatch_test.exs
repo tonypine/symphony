@@ -3,6 +3,8 @@ defmodule SymphonyElixir.QaDispatchTest do
 
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.Orchestrator
+  alias SymphonyElixir.PrDecision
+  alias SymphonyElixir.PrDecision.Facts
   alias SymphonyElixir.RunStore
 
   @designed_repo "qa-repo"
@@ -37,11 +39,15 @@ defmodule SymphonyElixir.QaDispatchTest do
   end
 
   # The head's CI as the PR and CI watcher leaves it: the CI attribute, and the decision the dispatch
-  # gate reads, to run on a green head (R27) and wait otherwise.
+  # gate reads, as the watcher's own table makes it for a PR in QA whose head reads so.
   defp record_ci!(repo_key, head, status) do
     assert {:ok, :changed} = RunStore.record_ci_state(repo_key, @issue_id, head, status, DateTime.utc_now())
-    decision = if status == "green", do: :dispatch, else: %{rule: "R24", kind: :wait, reason: "Checks are running"}
-    SymphonyElixir.PrWatchSupport.put_watch!(repo_key, @issue_id, head_sha: head, decision: decision)
+    ci = Map.fetch!(%{"green" => :green, "red" => :red, "running" => :pending}, status)
+    facts = %{phase: :qa, ci: ci, failing_check: if(ci == :red, do: "specs")}
+    action = PrDecision.decide(Facts.new(Map.merge(%{pr: :open, pr_number: 1, mergeable: :clean}, facts)))
+    decision = Map.take(action, [:rule, :kind, :reason])
+    watch = [phase: :qa, head_sha: head, facts: facts, decision: decision]
+    SymphonyElixir.PrWatchSupport.put_watch!(repo_key, @issue_id, watch)
   end
 
   defp head_signals(_repo_key) do
@@ -57,23 +63,20 @@ defmodule SymphonyElixir.QaDispatchTest do
   end
 
   describe "the QA dispatch gate" do
-    test "a designed QA ticket dispatches on a green head" do
-      record_ci!(@designed_repo, "abc123", "green")
+    test "a designed QA ticket dispatches on a green head, and while its checks run" do
+      for status <- ["green", "running"] do
+        record_ci!(@designed_repo, "head-#{status}", status)
 
-      assert Orchestrator.should_dispatch_issue_for_test(issue(@designed_repo, "QA"), state())
+        assert Orchestrator.should_dispatch_issue_for_test(issue(@designed_repo, "QA"), state()), status
+      end
     end
 
-    test "a designed QA ticket is parked while the head is not green" do
-      for status <- ["red", "running", "unknown"] do
-        RunStore.delete_ticket_state(@issue_id)
-        record_ci!(@designed_repo, "head-#{status}", status)
-        qa_ticket = issue(@designed_repo, "QA")
+    test "a designed QA ticket is parked while the failed check of its head is owed a rerun or a fix" do
+      record_ci!(@designed_repo, "abc123", "red")
+      qa_ticket = issue(@designed_repo, "QA")
 
-        refute Orchestrator.should_dispatch_issue_for_test(qa_ticket, state())
-
-        next = Orchestrator.dispatch_chosen_issues_for_test([qa_ticket], state())
-        refute Map.has_key?(next.running, @issue_id)
-      end
+      refute Orchestrator.should_dispatch_issue_for_test(qa_ticket, state())
+      refute Map.has_key?(Orchestrator.dispatch_chosen_issues_for_test([qa_ticket], state()).running, @issue_id)
     end
 
     test "a designed QA ticket with no recorded CI state is parked" do
@@ -109,10 +112,10 @@ defmodule SymphonyElixir.QaDispatchTest do
       assert head_signals(@designed_repo) == []
     end
 
-    test "the continuation of an approve on a red head leaves the ticket in QA with no run" do
+    test "the continuation of an approve on a failed head leaves the ticket in QA with no run" do
       # The reviewer approved and moved the ticket to QA; its run ended and the continuation retry
-      # reads the ticket again, now in QA. The head is red, so QA must not start on it: the PR
-      # watcher routes the red head to CI Fix.
+      # reads the ticket again, now in QA. The head failed, so QA must not start on it: the PR
+      # watcher reruns the failed check, or routes the head to CI Fix.
       record_ci!(@designed_repo, "abc123", "red")
       qa_ticket = issue(@designed_repo, "QA")
       Application.put_env(:symphony_elixir, :memory_tracker_issues, [qa_ticket])
@@ -249,8 +252,8 @@ defmodule SymphonyElixir.QaDispatchTest do
       assert_receive {:"$gen_cast", {:read_ticket, @issue_id}}
     end
 
-    test "the continuation into QA on a green head is not held by the gate" do
-      record_ci!(@designed_repo, "abc123", "green")
+    test "the continuation into QA beside checks still running is not held by the gate; a failed head is" do
+      record_ci!(@designed_repo, "abc123", "running")
       qa_ticket = issue(@designed_repo, "QA")
 
       assert Orchestrator.dispatch_revalidated_issue_for_test(qa_ticket, true)

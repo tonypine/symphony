@@ -125,9 +125,6 @@ defmodule SymphonyElixir.QaAgent.Selection do
   def decide(%Issue{} = issue, changed_paths, auto_review, opts \\ []) when is_list(changed_paths) do
     labels = issue |> Issue.label_names() |> Enum.map(&normalize_label/1)
     playbooks = playbooks(auto_review, opts)
-    skip_globs = skip_globs(auto_review)
-
-    paths = Enum.reject(changed_paths, &skipped?(&1, skip_globs))
     reach = trace_reach(changed_paths, auto_review, Keyword.get(opts, :manifest))
 
     cond do
@@ -137,6 +134,25 @@ defmodule SymphonyElixir.QaAgent.Selection do
       (labelled = labelled_playbooks(playbooks, labels)) != [] ->
         {:run, labelled |> Enum.map(&with_passes(&1, if(reach, do: reach.qa_passes, else: []))) |> unplaced_unless(placed?(reach))}
 
+      true ->
+        decide_by_paths(issue, changed_paths, auto_review, opts)
+    end
+  end
+
+  @doc """
+  The part of `decide/4` that reads the changed paths alone, with no label of the ticket: whether a
+  change to `changed_paths` reaches a client a playbook drives. A fix pushed after a QA pass is decided
+  by it (`SymphonyElixir.QaPolicy.fix_decision/3`): a `qa:web` label asks for a pass of the ticket's
+  change, and says nothing of what a later fix touched.
+  """
+  @spec decide_by_paths(Issue.t(), [String.t()], map(), keyword()) :: decision()
+  def decide_by_paths(%Issue{} = issue, changed_paths, auto_review, opts) do
+    playbooks = playbooks(auto_review, opts)
+    skip_globs = skip_globs(auto_review)
+    paths = Enum.reject(changed_paths, &skipped?(&1, skip_globs))
+    reach = trace_reach(changed_paths, auto_review, Keyword.get(opts, :manifest))
+
+    cond do
       changed_paths == [] ->
         {:skip, "the PR changes no files"}
 

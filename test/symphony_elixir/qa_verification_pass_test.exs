@@ -451,44 +451,55 @@ defmodule SymphonyElixir.QaVerificationPassTest do
       {:ok, %{result: %{verdict: :fail, summary: "CI did not run.", steps: [], findings: ["the backend-ci workflow never ran on this head"]}, tokens: %{}}}
     end
 
-    test "a fail on a red head is blocked on CI and handed to the PR watcher, never Rework" do
+    test "a fail on a head whose CI failed too goes to Rework with QA's findings: one run answers both" do
       {workspace, head} = git_workspace!()
       watch_head!(head, %{ci: :red, failing_check: "coverage (2/4)"})
       Process.put(:qa_agent_result, fail_result())
 
-      log = capture_log(fn -> assert :ok = run(workspace, []) end)
+      assert :ok = run(workspace, [])
 
-      assert log =~ "QA blocked on CI for TP-816 head=#{head} model=claude-test; handing the head to the PR watcher: CI is red on this head: coverage (2/4) failed"
-      refute_received {:memory_tracker_state_update, _, _}
-      refute_received {:fixer_create, _}
-      refute blocked?(@issue_id)
-
-      assert [%{outcome: "blocked", head_sha: ^head, details: details}] = verdicts()
-      assert %{component: "ci", reason: "CI is red on this head: coverage (2/4) failed", needs_person: false} = details
-
+      assert_received {:memory_tracker_state_update, @issue_id, "Rework"}
+      assert [%{outcome: "fail", head_sha: ^head}] = verdicts()
       assert_received {:memory_tracker_comment, @issue_id, report}
-      assert report =~ "**Verdict:** blocked → QA (blocked on CI; the PR watcher routes the head)"
-      assert report =~ "Reason: CI is red on this head: coverage (2/4) failed"
+      assert report =~ "**Verdict:** fail → Rework"
       assert report =~ "- the backend-ci workflow never ran on this head"
-      assert Handoff.signals(@repo_key, @issue_id) == []
     end
 
-    test "a conflict, a red head with no failing check named, or a required check missing reads as CI" do
-      for {facts, reason} <- [
-            {%{mergeable: :dirty}, "the PR conflicts with its base branch, so CI cannot run on this head"},
-            {%{ci: :red}, "CI is red on this head"},
-            {%{ci: :red, red_kind: :runner_failure, failing_check: "images"}, "the check images failed on this head for its runner, not for the code"},
-            {%{ci: :required_missing}, "a required check never reported on this head"}
+    test "a block on a failed head, and a fail on one that conflicts with the base, are handed to the PR watcher, never Rework" do
+      blocked = {:error, :environment_unreachable, %{}}
+
+      for {facts, result, reason} <- [
+            {%{mergeable: :dirty}, fail_result(), "the PR conflicts with its base branch, so CI cannot run on this head"},
+            {%{ci: :red}, blocked, "CI is red on this head"},
+            {%{ci: :red, failing_check: "coverage (2/4)"}, blocked, "CI is red on this head: coverage (2/4) failed"}
           ] do
         RunStore.delete_ticket_state(@issue_id)
         {workspace, head} = git_workspace!()
         watch_head!(head, facts)
-        Process.put(:qa_agent_result, fail_result())
+        Process.put(:qa_agent_result, result)
 
-        capture_log(fn -> assert :ok = run(workspace, []) end)
+        log = capture_log(fn -> assert :ok = run(workspace, []) end)
 
+        assert log =~ "QA blocked on CI for TP-816 head=#{head} model=claude-test; handing the head to the PR watcher: #{reason}"
         refute_received {:memory_tracker_state_update, _, _}
-        assert [%{outcome: "blocked", details: %{component: "ci", reason: ^reason}} | _] = verdicts()
+        refute_received {:fixer_create, _}
+        refute blocked?(@issue_id)
+        assert [%{outcome: "blocked", details: %{component: "ci", reason: ^reason, needs_person: false}} | _] = verdicts()
+        assert_received {:memory_tracker_comment, @issue_id, report}
+        assert report =~ "**Verdict:** blocked → QA (blocked on CI; the PR watcher routes the head)"
+      end
+    end
+
+    test "a block beside a CI state that holds no QA pass back is counted as any block" do
+      reds = for kind <- [:cancelled, :runner_failure], do: %{ci: :red, red_kind: kind}
+
+      for facts <- [%{ci: :pending}, %{ci: :required_missing}] ++ reds do
+        clear_store!()
+        {workspace, head} = git_workspace!()
+        watch_head!(head, facts)
+        Process.put(:qa_agent_result, {:error, :environment_unreachable, %{}})
+
+        assert capture_log(fn -> assert :ok = run(workspace, []) end) =~ "(attempt 1/2); retrying"
       end
     end
 
@@ -917,25 +928,116 @@ defmodule SymphonyElixir.QaVerificationPassTest do
     end
   end
 
-  describe "carry_verdict/3" do
-    test "re-binds the newest pass to the new head, and carries nothing otherwise" do
-      assert :ok = QaVerification.carry_verdict(@repo_key, @issue_id, "new-head")
+  describe "a pass on an earlier head, once a fix pushed a new one" do
+    # The decision QA makes on the fix's own paths, over the test map, as `QaPolicy` reads it in a clone.
+    defmodule EarlierPassPolicy do
+      alias SymphonyElixir.QaPolicy
+      alias SymphonyElixir.TestSupport.QaMap
 
-      :ok = put_verdict(@repo_key, @issue_id, "qa", "old-head", "fail")
-      assert :ok = QaVerification.carry_verdict(@repo_key, @issue_id, "new-head")
-      assert [%{head_sha: "old-head", outcome: "fail"}] = verdicts()
+      defdelegate decide(issue, settings, opts), to: SymphonyElixir.QaVerificationSupport.RunPolicy
 
-      :ok = put_verdict(@repo_key, @issue_id, "qa", "old-head", "pass")
-      assert :ok = QaVerification.carry_verdict(@repo_key, @issue_id, nil)
-      assert [%{head_sha: "old-head", outcome: "pass"} | _] = verdicts()
+      def fix_decision(issue, settings, opts),
+        do: QaPolicy.fix_decision(issue, settings, Keyword.put(opts, :read_manifest, fn _workspace, _sha -> {:ok, QaMap.manifest()} end))
     end
 
-    test "a carried pass names no run: no run gave it" do
-      :ok = put_verdict(@repo_key, @issue_id, "qa", "old-head", "pass")
-      assert :ok = QaVerification.carry_verdict(@repo_key, @issue_id, "new-head")
+    # The ticket's branch, one commit QA passed ahead of its base branch.
+    defp passed_workspace! do
+      {workspace, base} = git_workspace!()
+      {_out, 0} = System.cmd("git", ["update-ref", "refs/remotes/origin/main", base], cd: workspace)
+      passed = push!(workspace, "lib/symphony_elixir/cli.ex", "the change")
+      :ok = put_verdict(@repo_key, @issue_id, "qa", passed, "pass")
+      {workspace, passed}
+    end
 
-      assert [_old, %{type: "verdict.recorded", run_id: nil, head_sha: "new-head", payload: %{outcome: "pass"}}] =
-               SymphonyElixir.TicketEvents.query(@issue_id, types: ["verdict.recorded"])
+    defp push!(workspace, path, content) do
+      File.mkdir_p!(Path.dirname(Path.join(workspace, path)))
+      File.write!(Path.join(workspace, path), content)
+      {_out, 0} = System.cmd("git", ["add", "."], cd: workspace)
+      {_out, 0} = System.cmd("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", path], cd: workspace)
+      {head, 0} = System.cmd("git", ["rev-parse", "HEAD"], cd: workspace)
+      String.trim(head)
+    end
+
+    test "a fix that touched only a test keeps the pass and its proofs: on to Merging with no session" do
+      :ok = groom!()
+      prove_check!("c1", "test/check_test.exs")
+
+      for id <- ["c2", "c3"] do
+        proof = %{check_id: id, by: "qa", details: "It passed."}
+        {:ok, _event} = SymphonyElixir.TicketChecks.prove(@repo_key, @issue_id, proof, actor: {:agent, "run-qa", "qa"})
+      end
+
+      {workspace, passed} = passed_workspace!()
+      fixed = push!(workspace, "test/cli_test.exs", "the fix")
+
+      log = capture_log(fn -> assert :ok = run(workspace, qa_policy: EarlierPassPolicy) end)
+
+      assert log =~ "QA carried the earlier pass for TP-816 head=#{fixed}; not verifying again"
+      refute_received {:qa_agent_run, _, _}
+      assert_received {:memory_tracker_state_update, @issue_id, "Merging"}
+      assert [carried, %{outcome: "pass", head_sha: ^passed}] = verdicts()
+      assert %{outcome: "pass", head_sha: ^fixed, details: %{carried: true, reason: reason}} = carried
+      assert reason =~ "QA passed #{String.slice(passed, 0, 8)}, and the pushes since do not touch what it tested: "
+      assert_received {:memory_tracker_comment, @issue_id, report}
+      assert report =~ "carried forward: #{reason}"
+      assert SymphonyElixir.TicketJourney.owed_by_qa(issue()) == []
+
+      # No run gave the carried verdict.
+      assert %{run_id: nil} = @issue_id |> SymphonyElixir.TicketEvents.query(types: ["verdict.recorded"]) |> List.last()
+    end
+
+    test "a fix that touched the product is walked again" do
+      {workspace, passed} = passed_workspace!()
+      fixed = push!(workspace, "lib/symphony_elixir/cli.ex", "the fix")
+
+      log = capture_log(fn -> assert :ok = run(workspace, qa_policy: EarlierPassPolicy) end)
+
+      assert log =~ "QA walks TP-816 again head=#{fixed}: the pushes since its pass on #{passed} touch what it tested: the change reaches cli"
+      assert_received {:qa_agent_run, %{sha: ^fixed}, _settings}
+      assert [%{outcome: "pass", head_sha: ^fixed}, %{head_sha: ^passed}] = verdicts()
+    end
+
+    test "a check only QA proves that is open is walked, whatever the fix touched" do
+      :ok = groom!()
+      {workspace, _passed} = passed_workspace!()
+      fixed = push!(workspace, "test/cli_test.exs", "the fix")
+
+      assert :ok = run(workspace, qa_policy: EarlierPassPolicy)
+      assert_received {:qa_agent_run, %{sha: ^fixed}, _settings}
+    end
+
+    test "a merge a person confirmed under the pass is not asked again; one nobody confirmed is" do
+      by_hand = settings!(%{"manual_review" => "on"})
+
+      for {entered_merging?, asked?} <- [{true, false}, {false, true}] do
+        clear_store!()
+        {workspace, _passed} = passed_workspace!()
+
+        if entered_merging? do
+          {:ok, _event} = SymphonyElixir.TicketEvents.record(@repo_key, @issue_id, "phase.entered", %{from: "QA", to: "Merging"})
+        end
+
+        push!(workspace, "test/cli_test.exs", "the fix")
+        capture_log(fn -> assert :ok = run(workspace, qa_policy: EarlierPassPolicy, settings: by_hand) end)
+
+        assert deciding() != nil == asked?
+
+        if asked?,
+          do: refute_received({:memory_tracker_state_update, _, _}),
+          else: assert_received({:memory_tracker_state_update, @issue_id, "Merging"})
+
+        refute_received {:qa_agent_run, _, _}
+      end
+    end
+
+    test "passed_other_head?/3: only the newest verdict, a pass, on another head" do
+      refute QaVerification.passed_other_head?(@repo_key, @issue_id, "new-head")
+      :ok = put_verdict(@repo_key, @issue_id, "qa", "old-head", "pass")
+      assert QaVerification.passed_other_head?(@repo_key, @issue_id, "new-head")
+      refute QaVerification.passed_other_head?(@repo_key, @issue_id, "old-head")
+      refute QaVerification.passed_other_head?(@repo_key, @issue_id, nil)
+      :ok = put_verdict(@repo_key, @issue_id, "qa", "old-head", "fail")
+      refute QaVerification.passed_other_head?(@repo_key, @issue_id, "new-head")
     end
   end
 end

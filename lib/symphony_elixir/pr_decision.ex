@@ -20,14 +20,17 @@ defmodule SymphonyElixir.PrDecision do
   matches rather than falling through, so a fact value no rule handles raises `NoRuleError` and
   fails the table test instead of parking a ticket.
 
-  A review reads the code, so CI gates the merge and not the review: in Code Review the CI rules (R17
-  to R24) stand back until the head is approved (`review: :approved`), and R27 dispatches the reviewer
-  on any clean PR. A verdict then decides: changes go to Rework whatever CI says, and an approval on a
-  red head stays in Code Review for those rules to apply CI's state.
+  A review reads the code and QA uses the product, so CI gates the merge and neither of them: in Code
+  Review and QA the CI rules (R17 to R24) stand back and R27 dispatches the reviewer or the QA agent on
+  any clean PR, while CI runs beside it. One reading of CI comes first on a head QA is next on (in QA, or
+  approved in Code Review): red on a failure of its own (`red_kind: :failure`). That head is about to
+  change or is rerun, so R20a to R22 act before a QA pass is spent on it. A failure that arrives while a
+  run works waits for its end (R9). Merging needs CI green and, on the way there, QA's pass.
 
-  A changes verdict standing on the head (`review: :changes_requested`, read only in Rework) means the
-  code is about to change, so no CI work is spent on it: the CI rules and the upkeep stand back and R26
-  dispatches the rework run whatever CI says. CI runs again on the push that run makes.
+  A changes verdict or a QA fail standing on the head (`review: :changes_requested`, read only in Rework)
+  means the code is about to change, so no CI work is spent on it: the CI rules and the upkeep stand back
+  and R26 dispatches the rework run whatever CI says, told of the head's CI failure too
+  (`SymphonyElixir.PrWatch.ci_failure_for_run/2`). CI runs again on the push that run makes.
   """
 
   alias SymphonyElixir.PrDecision.{Action, Facts}
@@ -63,6 +66,8 @@ defmodule SymphonyElixir.PrDecision do
   @all Facts.phases()
   @pr_phases [:code_review, :qa, :rework, :ci_fix, :merging]
   @reviewed [:code_review, :qa, :merging]
+  # Where any reading of CI but a failure decides; in Code Review and QA only a failure does.
+  @ci_decided [:rework, :ci_fix, :merging]
   # Where the merge is next, or a step that carries a ticket on to it.
   @guarded [:code_review, :qa, :ci_fix, :merging]
   @with_pr [:open, :draft]
@@ -120,7 +125,7 @@ defmodule SymphonyElixir.PrDecision do
         phases: @all,
         when:
           "The PR is behind main, no run is active, no PR ahead in the landing order shares its files, the head is not red on a failure " <>
-            "or a cancelled run, and no changes verdict stands on it; whatever the flow rule (a hold, a question, a CI or competitor wait)",
+            "or a cancelled run, and no changes verdict or QA fail stands on it; whatever the flow rule (a hold, a question, a CI or competitor wait)",
         then: "`update_branch`, once per head; a conflict GitHub reports goes to the conflict rules on the next read",
         guard: &stale_branch?/1,
         build: &update_branch/1
@@ -130,7 +135,7 @@ defmodule SymphonyElixir.PrDecision do
         phases: @pr_phases,
         when:
           "Red only because every run of a workflow was cancelled, its newest attempt with nothing queued or running, " <>
-            "that run rerun fewer than #{@max_cancel_reruns} times on the head, no run is active, and no changes verdict stands on the head; whatever the flow rule",
+            "that run rerun fewer than #{@max_cancel_reruns} times on the head, no run is active, and no changes verdict or QA fail stands on the head; whatever the flow rule",
         then: "`rerun_failed` each new cancellation, no attempt spent",
         guard: &cancelled_rerunnable?/1,
         build: &rerun_cancelled/1
@@ -274,7 +279,7 @@ defmodule SymphonyElixir.PrDecision do
       },
       %{
         id: "R17",
-        phases: @pr_phases,
+        phases: @ci_decided,
         when: "A required check never reported within `landing_wait_timeout_ms`",
         then: "`decision`: proceed without it for this PR (this head only), rerun, or fix the workflow in Rework",
         guard: &required_missing?/1,
@@ -282,7 +287,7 @@ defmodule SymphonyElixir.PrDecision do
       },
       %{
         id: "R18",
-        phases: @pr_phases,
+        phases: @ci_decided,
         when: "Only a check a person must clear is red (`protected-paths-check`)",
         then: "`decision`: allow the change (the option unlocks the protected paths the PR changes for the ticket), or drop the change in Rework",
         guard: &human_only_red?/1,
@@ -290,7 +295,7 @@ defmodule SymphonyElixir.PrDecision do
       },
       %{
         id: "R19",
-        phases: @pr_phases,
+        phases: @ci_decided,
         when:
           "Red only because every run of a workflow was cancelled, its newest attempt with nothing queued or running, " <>
             "and that run was rerun fewer than #{@max_cancel_reruns} times on the head",
@@ -300,7 +305,7 @@ defmodule SymphonyElixir.PrDecision do
       },
       %{
         id: "R19a",
-        phases: @pr_phases,
+        phases: @ci_decided,
         when: "Red only because a workflow run was cancelled again after #{@max_cancel_reruns} reruns on the head",
         then: "`decision`: keep retrying it, or wait",
         guard: &cancelled_again?/1,
@@ -308,7 +313,7 @@ defmodule SymphonyElixir.PrDecision do
       },
       %{
         id: "R19b",
-        phases: @pr_phases,
+        phases: @ci_decided,
         when:
           "Red, a workflow run with a failed check still has a check queued or running, and the failure may need a rerun or is red on the base branch too: " <>
             "it names no failed test, or one that failed before on the PR or is known to fail now and then, and was not rerun yet",
@@ -318,7 +323,7 @@ defmodule SymphonyElixir.PrDecision do
       },
       %{
         id: "R19c",
-        phases: @pr_phases,
+        phases: @ci_decided,
         when:
           "Red only because a check failed for Symphony's own runner (it broke, or its disk was full), and Symphony does not run the check again: its rerun failed for its runner too, or GitHub refuses it",
         then: "`decision`: run it again, or leave it to the person; no CI Fix, no attempt spent",
@@ -356,7 +361,7 @@ defmodule SymphonyElixir.PrDecision do
       %{id: "R22", phases: @pr_phases, when: "Red on any other failure, not rerun yet", then: "`rerun_failed` once", guard: &red_to_rerun?/1, build: &rerun_red/1},
       %{
         id: "R23",
-        phases: @pr_phases,
+        phases: @ci_decided,
         when: "Red, and the same check is red on the base branch",
         then: "`wait` on `ci` until the base goes green; then R20a updates the branch from the base",
         guard: &red_on_base?/1,
@@ -364,7 +369,7 @@ defmodule SymphonyElixir.PrDecision do
       },
       %{
         id: "R24",
-        phases: [:code_review, :qa, :ci_fix],
+        phases: [:ci_fix],
         when: "Checks are running on the head",
         then: "`wait` on `ci`",
         guard: &pending?/1,
@@ -381,7 +386,7 @@ defmodule SymphonyElixir.PrDecision do
       %{
         id: "R26",
         phases: [:rework],
-        when: "Not red, or a changes verdict stands on the head whatever CI says (R17 to R23 stand back); not conflicting, no run",
+        when: "Not red, or a changes verdict or a QA fail stands on the head whatever CI says (R17 to R23 stand back); not conflicting, no run",
         then: "`dispatch` the rework run",
         guard: &reworkable?/1,
         build: &dispatch/1
@@ -390,8 +395,8 @@ defmodule SymphonyElixir.PrDecision do
         id: "R27",
         phases: [:code_review, :qa],
         when:
-          "Code Review with no approval on the head: a clean PR, whatever CI says (R17 to R24 apply after an approve). " <>
-            "QA, or an approved head: green, or no CI configured (counts as green). Either way not behind main with nothing ahead (the upkeep, U1, updates that one)",
+          "A clean PR, whatever CI says: CI runs beside the review and the QA pass and gates the merge. In QA, or on an approved head, not red on a failure " <>
+            "(R20a to R22 come first). Not behind main with nothing ahead (the upkeep, U1, updates that one)",
         then: "`dispatch` the reviewer or the QA agent; an approved head carries its approval on, with no second review",
         guard: &reviewable?/1,
         build: &dispatch/1
@@ -399,7 +404,7 @@ defmodule SymphonyElixir.PrDecision do
       %{
         id: "R28",
         phases: [:code_review, :qa, :merging],
-        when: "The PR is behind main (in Code Review and QA: with no PR ahead sharing its files), and, unless Code Review is yet to judge the head, not red",
+        when: "The PR is behind main: in Code Review and QA with no PR ahead sharing its files and the upkeep (U1) due on this read, in Merging not red",
         then: "a PR ahead shares its files: `wait` on `symphony`; otherwise `wait` on `symphony` while the upkeep (U1) updates the branch",
         guard: &behind_waiting?/1,
         build: &behind/1
@@ -481,11 +486,11 @@ defmodule SymphonyElixir.PrDecision do
   defp red_on_base?(facts), do: red?(facts, :also_red_on_base)
   defp pending?(facts), do: ci_decides?(facts) and facts.ci == :pending
   defp green?(facts), do: clean_pr?(facts) and facts.ci in @green
-  defp reviewable?(facts), do: review_first?(facts) or (green?(facts) and not upkept?(facts))
+  defp reviewable?(facts), do: beside_ci?(facts) and not stale_branch?(facts)
   defp not_red?(facts), do: clean_pr?(facts) and facts.ci in [:pending | @green]
   defp reworkable?(facts), do: not_red?(facts) or (clean_pr?(facts) and changes_stand?(facts) and facts.ci in @ci_states)
   defp behind?(facts), do: not_red?(facts) and facts.mergeable == :behind
-  defp behind_waiting?(facts), do: update_first?(facts) or (behind?(facts) and (facts.phase == :merging or facts.ahead == []))
+  defp behind_waiting?(facts), do: (beside_ci?(facts) and stale_branch?(facts)) or (facts.phase == :merging and behind?(facts))
   defp mergeable_now?(facts), do: green?(facts) and facts.mergeable in @mergeable_now
 
   defp armable?(facts) do
@@ -530,16 +535,22 @@ defmodule SymphonyElixir.PrDecision do
 
   defp red?(facts, kind), do: ci_decides?(facts) and facts.ci == :red and facts.red_kind == kind
 
-  # Code Review has yet to judge this head, so CI's state decides nothing. A review waits only for the
-  # update the upkeep makes on this read (U1), which would leave it reading a head that is gone.
+  # The reviewer or the QA agent is next on this head, and CI runs beside it: its state decides nothing
+  # but the merge. Either waits only for the update the upkeep makes on this read (U1), which would leave
+  # it on a head that is gone.
+  defp beside_ci?(facts), do: awaiting_review?(facts) or awaiting_qa?(facts)
   defp awaiting_review?(facts), do: clean_pr?(facts) and facts.phase == :code_review and facts.review == :pending and facts.ci in @ci_states
-  defp ci_decides?(facts), do: clean_pr?(facts) and not awaiting_review?(facts) and not changes_stand?(facts)
 
-  # Code Review asked for changes on this head, so the code is about to change: the push CI runs on is
-  # the rework run's. A Rework head no changes verdict stands on (a QA fail, a new head) keeps the CI rules.
+  # QA is next: in QA, or approved in Code Review. A head red on a failure of its own is rerun or fixed
+  # first (R20a to R22): a QA pass on it would be spent on code about to change.
+  defp awaiting_qa?(facts), do: clean_pr?(facts) and bound_for_qa?(facts) and facts.ci in @ci_states and not failed?(facts)
+  defp bound_for_qa?(facts), do: facts.phase == :qa or (facts.phase == :code_review and facts.review == :approved)
+  defp failed?(facts), do: facts.ci == :red and facts.red_kind == :failure
+  defp ci_decides?(facts), do: clean_pr?(facts) and not beside_ci?(facts) and not changes_stand?(facts)
+
+  # Code Review asked for changes on this head, or QA failed it, so the code is about to change: the push
+  # CI runs on is the rework run's. A Rework head neither verdict stands on (a new head) keeps the CI rules.
   defp changes_stand?(facts), do: facts.phase == :rework and facts.review == :changes_requested
-  defp review_first?(facts), do: awaiting_review?(facts) and not stale_branch?(facts)
-  defp update_first?(facts), do: awaiting_review?(facts) and stale_branch?(facts)
   defp pending_mergeable?(facts), do: pending?(facts) and facts.mergeable in @mergeable_now
   defp blocked?(facts), do: not_red?(facts) and facts.mergeable == :blocked
   defp blocked_in_time?(facts), do: blocked?(facts) and facts.landing_timed_out == false
@@ -608,10 +619,16 @@ defmodule SymphonyElixir.PrDecision do
 
   defp dispatch_reason(%{phase: :in_progress}), do: {"R12", "The agent continues the PR"}
   defp dispatch_reason(%{phase: :rework}), do: {"R26", "The rework run continues the PR"}
-  defp dispatch_reason(%{phase: :code_review, review: :approved}), do: {"R27", "The head is green: Code Review's approval carries on, with no second review"}
+
+  defp dispatch_reason(%{phase: :code_review, review: :approved} = facts),
+    do: {"R27", "Code Review's approval carries on, with no second review; #{ci_words(facts)}"}
 
   defp dispatch_reason(%{phase: :code_review, ci: ci} = facts) when ci not in @green do
     {"R27", "The reviewer reads #{pr(facts)} without waiting on CI; #{ci_words(facts)}, applied after the verdict"}
+  end
+
+  defp dispatch_reason(%{phase: :qa, ci: ci} = facts) when ci not in @green do
+    {"R27", "The QA agent tests #{pr(facts)} while CI runs beside it; #{ci_words(facts)}, and the merge needs it green"}
   end
 
   defp dispatch_reason(%{ci: :none} = facts), do: {"R27", "#{no_ci(facts)}: counts as green, so #{reviewer(facts)} runs"}

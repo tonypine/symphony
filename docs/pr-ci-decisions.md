@@ -34,14 +34,24 @@ since the app is built for its head first. When a slot is free, the orchestrator
 ticket in its place in the queue, with no run, and asks the watcher to read it at once: the held-back
 rule then acts on that read.
 
-A green CI gates the merge, not the review. In Code Review the CI rules (R17 to R24) stand back until
-the head is approved (`review` is `approved`), so R27 dispatches the reviewer on any clean PR, with
-checks running or red, and a head that turns red during the review only records the fact (R9). The
-verdict then applies CI's state: changes go to Rework whatever CI says, and an approve on a green or
-running head goes to QA, whose rules need green. An approve on a head the watcher reads as red stays
-in Code Review with the approval recorded, so the CI rules act: R22's rerun where one is due, then R21's CI Fix, and
-back through R25 with the approval carried. R27 then carries the approval on with no second review.
-A head that turned red after the watcher's last read goes to QA, and QA's own rules send it to CI Fix.
+A green CI gates the merge, not the review and not QA. In Code Review and QA R27 dispatches the reviewer
+or the QA agent on any clean PR, with checks running beside it, and a head that turns red meanwhile only
+records the fact (R9): nothing interrupts the run, and no CI Fix starts before it ends. The merge needs
+both, CI green and QA's pass.
+
+One reading of CI comes before QA: a head red on a failure of its own (`red_kind` is `failure`), in QA or
+approved in Code Review. QA would walk code about to change, so R20a, R22's rerun and R21's CI Fix act
+first; a rerun leaves the head pending, and QA starts beside it. An approve on such a head stays in Code
+Review with the approval recorded, and R27 carries it on with no second review. Every other reading (a
+cancelled run, a check red on the base too, a required check that never reported, a check only a person
+clears) holds QA back in nothing: its rule acts once the ticket is in Merging.
+
+What QA found decides what follows a pass on a red head. A fail goes to Rework, and that one run answers
+QA's findings and the CI failure: the watcher keeps the failure of the head QA is on (`qa_head_failure`)
+and the run is told it. A pass goes to Merging, where R22 and R21 act. The fix's push keeps QA's verdict and proofs
+unless it changed what QA tested: a ticket R25 returns from a fix it left Merging for goes through QA when
+the head is a new one, where Symphony reads the push's own paths by the decision that routes a change to
+QA. A push that reaches no client (a test, a CI file) carries the pass on to Merging with no session.
 
 A plan holds the merge (R9a, TP-1589). Where the merge is next or a step carries a ticket on to it
 (Code Review, QA, CI Fix and Merging), the watcher reads the ticket's plan on every read
@@ -59,12 +69,12 @@ Rework with the checks named), and a move to Done that closes a ticket on its ow
 hand meanwhile leaves the ticket out of Done: R2 asks the person to waive the open checks and close
 it, or cancel it.
 
-A changes verdict means the code is about to change, so no CI work is spent on that head. While the
-verdict stands on the head (`review` is `changes_requested`, read in Rework), the CI rules (R17 to R23)
+A changes verdict or a QA fail means the code is about to change, so no CI work is spent on that head.
+While one stands on the head (`review` is `changes_requested`, read in Rework), the CI rules (R17 to R23)
 and the upkeep (U1, U2) stand back and R26 dispatches the rework run whatever CI says: no rerun, no CI
 Fix, no update of the branch. CI runs again on the push that run makes, and from that head on the usual
-rules apply. So does a Rework head no changes verdict stands on, such as one QA failed. A conflict still
-goes through its own rules (R14), since no check can run on a PR that conflicts.
+rules apply. A conflict still goes through its own rules (R14), since no check can run on a PR that
+conflicts.
 
 A workflow run counts by its newest attempt only. A run with a check still queued or running is
 pending, even when an earlier attempt's checks were cancelled: a rerun waiting for a runner reads
@@ -92,7 +102,7 @@ Any other failure waits until that run finishes (R19b), because what comes next 
   GitHub refuses to rerun a run in progress;
 - a check red on the base branch too waits for the base, and the run's other jobs may still fail for the change.
 
-Meanwhile the head stays out of review and landing, its card says the checks are still running and names
+Meanwhile the head stays out of landing, its card says the checks are still running and names
 the check that already failed, and its CI label reads running. When the run ends red, R22's one rerun and
 then CI Fix follow. A check GitHub left open in a run that completed counts as finished without having failed,
 so it can't hold the run's failure back. Should GitHub still answer "already running" to a rerun (a
@@ -130,8 +140,8 @@ Checked first on every read of a PR, by poll or by a delivery. Every upkeep rule
 
 | Rule | Phases | When | Then |
 | --- | --- | --- | --- |
-| U1 | all | The PR is behind main, no run is active, no PR ahead in the landing order shares its files, the head is not red on a failure or a cancelled run, and no changes verdict stands on it; whatever the flow rule (a hold, a question, a CI or competitor wait) | `update_branch`, once per head; a conflict GitHub reports goes to the conflict rules on the next read |
-| U2 | Code Review, QA, Rework, CI Fix, Merging | Red only because every run of a workflow was cancelled, its newest attempt with nothing queued or running, that run rerun fewer than 2 times on the head, no run is active, and no changes verdict stands on the head; whatever the flow rule | `rerun_failed` each new cancellation, no attempt spent |
+| U1 | all | The PR is behind main, no run is active, no PR ahead in the landing order shares its files, the head is not red on a failure or a cancelled run, and no changes verdict or QA fail stands on it; whatever the flow rule (a hold, a question, a CI or competitor wait) | `update_branch`, once per head; a conflict GitHub reports goes to the conflict rules on the next read |
+| U2 | Code Review, QA, Rework, CI Fix, Merging | Red only because every run of a workflow was cancelled, its newest attempt with nothing queued or running, that run rerun fewer than 2 times on the head, no run is active, and no changes verdict or QA fail stands on the head; whatever the flow rule | `rerun_failed` each new cancellation, no attempt spent |
 
 ## Rules
 
@@ -158,22 +168,22 @@ The flow decision: the first rule that matches decides what happens to the ticke
 | R15 | Code Review, QA, Rework, CI Fix, Merging | The conflict is back after 3 fix runs and open PRs share its files | `wait_for_competitors` on every competing PR, stepping behind them |
 | R15a | Code Review, QA, Rework, CI Fix, Merging | The conflict is back after 3 fix runs and no open PR competes | `to_rework` (Rework: `dispatch`) |
 | R16 | Code Review, QA, Rework, CI Fix, Merging | GitHub has not computed whether the PR can merge (`unknown` is never conflict-free), whatever CI says | `wait` on `github`; the watcher reads the PR again |
-| R17 | Code Review, QA, Rework, CI Fix, Merging | A required check never reported within `landing_wait_timeout_ms` | `decision`: proceed without it for this PR (this head only), rerun, or fix the workflow in Rework |
-| R18 | Code Review, QA, Rework, CI Fix, Merging | Only a check a person must clear is red (`protected-paths-check`) | `decision`: allow the change (the option unlocks the protected paths the PR changes for the ticket), or drop the change in Rework |
-| R19 | Code Review, QA, Rework, CI Fix, Merging | Red only because every run of a workflow was cancelled, its newest attempt with nothing queued or running, and that run was rerun fewer than 2 times on the head | `wait` on `ci`: the upkeep (U2) reruns each new cancellation, no attempt spent |
-| R19a | Code Review, QA, Rework, CI Fix, Merging | Red only because a workflow run was cancelled again after 2 reruns on the head | `decision`: keep retrying it, or wait |
-| R19b | Code Review, QA, Rework, CI Fix, Merging | Red, a workflow run with a failed check still has a check queued or running, and the failure may need a rerun or is red on the base branch too: it names no failed test, or one that failed before on the PR or is known to fail now and then, and was not rerun yet | `wait` on `ci` until the run finishes: GitHub refuses a rerun before that |
-| R19c | Code Review, QA, Rework, CI Fix, Merging | Red only because a check failed for Symphony's own runner (it broke, or its disk was full), and Symphony does not run the check again: its rerun failed for its runner too, or GitHub refuses it | `decision`: run it again, or leave it to the person; no CI Fix, no attempt spent |
+| R17 | Rework, CI Fix, Merging | A required check never reported within `landing_wait_timeout_ms` | `decision`: proceed without it for this PR (this head only), rerun, or fix the workflow in Rework |
+| R18 | Rework, CI Fix, Merging | Only a check a person must clear is red (`protected-paths-check`) | `decision`: allow the change (the option unlocks the protected paths the PR changes for the ticket), or drop the change in Rework |
+| R19 | Rework, CI Fix, Merging | Red only because every run of a workflow was cancelled, its newest attempt with nothing queued or running, and that run was rerun fewer than 2 times on the head | `wait` on `ci`: the upkeep (U2) reruns each new cancellation, no attempt spent |
+| R19a | Rework, CI Fix, Merging | Red only because a workflow run was cancelled again after 2 reruns on the head | `decision`: keep retrying it, or wait |
+| R19b | Rework, CI Fix, Merging | Red, a workflow run with a failed check still has a check queued or running, and the failure may need a rerun or is red on the base branch too: it names no failed test, or one that failed before on the PR or is known to fail now and then, and was not rerun yet | `wait` on `ci` until the run finishes: GitHub refuses a rerun before that |
+| R19c | Rework, CI Fix, Merging | Red only because a check failed for Symphony's own runner (it broke, or its disk was full), and Symphony does not run the check again: its rerun failed for its runner too, or GitHub refuses it | `decision`: run it again, or leave it to the person; no CI Fix, no attempt spent |
 | R20a | Code Review, QA, Rework, CI Fix, Merging | Red on a failure, on a head that was red on the base branch too (R23) and whose branch was not updated from the base since: the check is no longer red on the base, and the head lacks the base's fix | `update_branch` from the base, once per head, with no rerun and no CI Fix: CI runs on the new head and the rules read it; a conflict goes to the conflict rules, and a head GitHub can't update gets R22 and R21 |
 | R20 | Code Review, QA, Rework, CI Fix, Merging | Red, and the same failure 3 fix runs in a row or `red_attempts` at `max_red_attempts` | `file_fix_ticket` for the failing check, waiting on `symphony` until it is terminal |
 | R21 | Code Review, QA, Rework, CI Fix, Merging | Red after a rerun, or on tests that fail for the first time on the PR, none known to fail now and then, with no CI Fix run ended on the head | `ci_fix` for the red head, back to the phase it came from |
 | R22 | Code Review, QA, Rework, CI Fix, Merging | Red on any other failure, not rerun yet | `rerun_failed` once |
-| R23 | Code Review, QA, Rework, CI Fix, Merging | Red, and the same check is red on the base branch | `wait` on `ci` until the base goes green; then R20a updates the branch from the base |
-| R24 | Code Review, QA, CI Fix | Checks are running on the head | `wait` on `ci` |
+| R23 | Rework, CI Fix, Merging | Red, and the same check is red on the base branch | `wait` on `ci` until the base goes green; then R20a updates the branch from the base |
+| R24 | CI Fix | Checks are running on the head | `wait` on `ci` |
 | R25 | CI Fix | Green (or no CI) and conflict-free | `return_to_origin`, approvals carried forward |
-| R26 | Rework | Not red, or a changes verdict stands on the head whatever CI says (R17 to R23 stand back); not conflicting, no run | `dispatch` the rework run |
-| R27 | Code Review, QA | Code Review with no approval on the head: a clean PR, whatever CI says (R17 to R24 apply after an approve). QA, or an approved head: green, or no CI configured (counts as green). Either way not behind main with nothing ahead (the upkeep, U1, updates that one) | `dispatch` the reviewer or the QA agent; an approved head carries its approval on, with no second review |
-| R28 | Code Review, QA, Merging | The PR is behind main (in Code Review and QA: with no PR ahead sharing its files), and, unless Code Review is yet to judge the head, not red | a PR ahead shares its files: `wait` on `symphony`; otherwise `wait` on `symphony` while the upkeep (U1) updates the branch |
+| R26 | Rework | Not red, or a changes verdict or a QA fail stands on the head whatever CI says (R17 to R23 stand back); not conflicting, no run | `dispatch` the rework run |
+| R27 | Code Review, QA | A clean PR, whatever CI says: CI runs beside the review and the QA pass and gates the merge. In QA, or on an approved head, not red on a failure (R20a to R22 come first). Not behind main with nothing ahead (the upkeep, U1, updates that one) | `dispatch` the reviewer or the QA agent; an approved head carries its approval on, with no second review |
+| R28 | Code Review, QA, Merging | The PR is behind main: in Code Review and QA with no PR ahead sharing its files and the upkeep (U1) due on this read, in Merging not red | a PR ahead shares its files: `wait` on `symphony`; otherwise `wait` on `symphony` while the upkeep (U1) updates the branch |
 | R29 | Merging | Green (or no CI) and mergeable now | `merge_now`, the ticket closed out in the same step |
 | R30 | Merging | Auto-merge off, and checks running or branch protection still blocking | `arm` auto-merge |
 | R31 | Merging | Branch protection blocked the merge past the merge wait | `land_agent` |

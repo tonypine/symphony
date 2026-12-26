@@ -140,6 +140,28 @@ defmodule SymphonyElixir.CiFixTest do
     end
   end
 
+  describe "return_state/5" do
+    test "is the origin, but for a repair from Merging that pushed a new head under a QA pass, which returns to QA" do
+      settings = designed_settings()
+      # QA never judged the ticket: Merging was reached without it.
+      assert CiFix.return_state(@repo_key, @issue_id, "Merging", "new-head", settings) == "Merging"
+
+      assert :ok = put_verdict(@repo_key, @issue_id, "qa", "old-head", "pass")
+      assert CiFix.return_state(@repo_key, @issue_id, "Merging", "new-head", settings) == "QA"
+      assert CiFix.return_state(@repo_key, @issue_id, "Merging", "old-head", settings) == "Merging"
+      assert CiFix.return_state(@repo_key, @issue_id, "Merging", nil, settings) == "Merging"
+
+      for origin <- ["Code Review", "QA", "Rework"] do
+        assert CiFix.return_state(@repo_key, @issue_id, origin, "new-head", settings) == origin
+      end
+    end
+
+    test "a person's merge without a QA result is no pass to walk again" do
+      assert :ok = put_verdict(@repo_key, @issue_id, "qa", "old-head", "skip")
+      assert CiFix.return_state(@repo_key, @issue_id, "Merging", "new-head", designed_settings()) == "Merging"
+    end
+  end
+
   describe "carry_verdict/5" do
     test "re-binds a Code Review approve to the head the mechanical repair left" do
       assert :ok = put_verdict(@repo_key, @issue_id, "code_review", "old-head", "approve")
@@ -149,12 +171,12 @@ defmodule SymphonyElixir.CiFixTest do
       assert [%{head_sha: "new-head", outcome: "approve"} | _] = Handoff.verdicts(@repo_key, @issue_id, "code_review")
     end
 
-    test "re-binds a QA pass to the head the mechanical repair left" do
+    test "leaves a QA pass on the head it judged: whether it covers the repair is the QA state's to decide" do
       assert :ok = put_verdict(@repo_key, @issue_id, "qa", "old-head", "pass")
 
       assert :ok = CiFix.carry_verdict(@repo_key, @issue_id, "QA", "new-head", designed_settings())
 
-      assert [%{head_sha: "new-head", outcome: "pass"} | _] = Handoff.verdicts(@repo_key, @issue_id, "qa")
+      assert [%{head_sha: "old-head", outcome: "pass"}] = Handoff.verdicts(@repo_key, @issue_id, "qa")
     end
 
     test "carries nothing for an origin that holds no verdict" do

@@ -1140,12 +1140,13 @@ defmodule SymphonyElixir.QaAgentTest do
       epic = issue(%{id: "issue-epic", identifier: "TP-243", title: "Epic", description: "- [ ] epic criterion"})
 
       pr_prompt = QaAgent.prompt(job(), nil)
-      assert pr_prompt =~ ~r/Do not run the test suite, `make all`, coverage or static analysis such as Dialyzer: CI already\s+ran them green on this PR head/
+      assert pr_prompt =~ ~r/Do not run the test suite, `make all`, coverage or static analysis such as Dialyzer: CI\s+runs them on this PR head beside you and gates the merge/
+      refute pr_prompt =~ "CI is green"
 
       walkthrough = QaAgent.prompt(job(%{issue: epic, epic_review: true, base_ref: "origin/main"}), nil)
       assert walkthrough =~ ~r/Do not run the test suite, `make all`, coverage or static analysis such as Dialyzer: CI runs\s+them on every merge to `origin\/main`/
       refute walkthrough =~ "covered by CI on"
-      refute walkthrough =~ "ran them green on this PR head"
+      refute walkthrough =~ "on this PR head"
 
       macos_app = %{build: "make app", app: "build/App.app"}
       android_app = %{build: "./gradlew assembleDebug"}
@@ -1154,7 +1155,7 @@ defmodule SymphonyElixir.QaAgentTest do
       assert Enum.map(built_ins, & &1.kind) == ["cli", "macos_app", "android_app", "web"]
 
       for %{kind: kind, prompt: prompt} <- built_ins do
-        assert prompt =~ ~r/Do not\s+run the project's test suite, `make all`, coverage or (Dialyzer|static analysis): CI already\s+ran them/,
+        assert prompt =~ ~r/Do not\s+run the project's test suite, `make all`, coverage or (Dialyzer|static analysis): CI\s+runs them/,
                "#{kind} playbook must leave the test suite to CI"
       end
     end
