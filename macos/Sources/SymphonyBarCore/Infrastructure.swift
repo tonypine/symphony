@@ -798,7 +798,7 @@ public struct InfrastructureWorkLimits: Equatable, Decodable, Sendable {
     public static let memoryTitle = "Memory"
     /// In GB.
     public static let memory: [Row] = [
-        Row(label: "Reserved for each", value: \.placeReserveMb, range: 1...64),
+        Row(label: "Guaranteed to each", value: \.placeReserveMb, range: 1...64),
         Row(label: "Most a GitHub job may use", value: \.placeMaxMb, range: 1...64),
         Row(label: "Always left free on the VM", value: \.freeMemoryFloorMb, range: 0...64),
     ]

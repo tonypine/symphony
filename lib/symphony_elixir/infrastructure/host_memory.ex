@@ -132,7 +132,7 @@ defmodule SymphonyElixir.Infrastructure.HostMemory do
       places when places < limits.places ->
         "set to #{limits.places} at once, #{places} #{if places == 1, do: "fits", else: "fit"}: #{reported_mb(host)} MB reported, " <>
           "#{reserved_mb(promises)} MB promised to its sites and their connector, #{limits.free_memory_floor_mb} MB kept free, " <>
-          "#{limits.place_reserve_mb} MB reserved for each"
+          "#{limits.place_reserve_mb} MB guaranteed to each"
 
       _as_set ->
         nil

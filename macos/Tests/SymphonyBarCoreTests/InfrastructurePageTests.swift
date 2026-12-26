@@ -1156,7 +1156,7 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(tooMuch.waitReason, "Too much memory")
         XCTAssertEqual(tooMuch.chosen.memorySum(ofVM: 11), "5 × 3 GB + 1 GB free = 16 of 11 GB")
         XCTAssertEqual(tooMuch.chosen.missingMemory(ofVM: 11), "5 GB more than the VM has.")
-        XCTAssertEqual(InfrastructureWorkLimits.changedRow(tooMuch.chosen, from: tooMuch.current, memory: true)?.label, "Reserved for each")
+        XCTAssertEqual(InfrastructureWorkLimits.changedRow(tooMuch.chosen, from: tooMuch.current, memory: true)?.label, "Guaranteed to each")
         XCTAssertNil(InfrastructureWorkLimits.changedRow(tooMuch.chosen, from: tooMuch.current, memory: false))
         await settings.submitWorkLimits()
         XCTAssertTrue(requests.filter { $0.hasPrefix("PUT") }.isEmpty)

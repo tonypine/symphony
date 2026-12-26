@@ -97,7 +97,7 @@ defmodule SymphonyElixir.Infrastructure.HostMemoryTest do
     set = %{set | place_reserve_mb: 6144, free_memory_floor_mb: 1024}
 
     assert HostMemory.describe_fewer_places(host, set, promises(host)) ==
-             "set to 3 at once, 1 fits: 20480 MB reported, 8448 MB promised to its sites and their connector, 1024 MB kept free, 6144 MB reserved for each"
+             "set to 3 at once, 1 fits: 20480 MB reported, 8448 MB promised to its sites and their connector, 1024 MB kept free, 6144 MB guaranteed to each"
 
     assert HostMemory.describe_fewer_places(host, %{set | place_reserve_mb: 4096}, promises(host)) =~ "set to 3 at once, 2 fit: "
     assert HostMemory.tickets_at_once(host, promises(host)) == min(2, room - 1)
