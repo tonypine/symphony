@@ -8,10 +8,10 @@
 // computes it (so find's getByRole agrees with look, locators.mjs), mapped onto the protocol's
 // closed list. Elements with no role of their own (a plain div or span) are left out
 // and their children lifted, unless they carry the target's test id attribute or text of their
-// own. Each element gets an id the page keeps until it navigates; the adapter turns it into a
-// handle with the view's generation.
-export function inPage(element, { mode, attribute, within = null, depth = null, limit = null }) {
-  const state = (window.__symphonyElements ??= { ids: new WeakMap(), elements: new Map(), next: 1 });
+// own. Each element gets a handle the page keeps for as long as its document lives: the number the
+// document got from the driver the first time it was read (`document`), and the element's own.
+export function inPage(element, { mode, attribute, document: number, within = null, depth = null, limit = null }) {
+  const state = (window.__symphonyElements ??= { document: number, handles: new WeakMap(), elements: new Map(), next: 1 });
 
   const explicitRoles = {
     button: "button", link: "link", textbox: "textbox", searchbox: "textbox", combobox: "other",
@@ -31,14 +31,14 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
 
   const squeeze = (text) => (text ?? "").replace(/\s+/g, " ").trim();
 
-  function idOf(node) {
-    let id = state.ids.get(node);
-    if (!id) {
-      id = state.next++;
-      state.ids.set(node, id);
-      state.elements.set(id, node);
+  function handleOf(node) {
+    let handle = state.handles.get(node);
+    if (!handle) {
+      handle = `${state.document}.${state.next++}`;
+      state.handles.set(node, handle);
+      state.elements.set(handle, node);
     }
-    return id;
+    return handle;
   }
 
   function implicitRole(node) {
@@ -235,7 +235,7 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
   // The page as its visitor sees it: the root element stands for it, and gives it its handle.
   function describeWindow() {
     const frame = { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight };
-    return { role: "window", name: document.title || null, test_id: null, text: null, value: null, states: ["enabled", "visible"], frame, id: idOf(document.documentElement) };
+    return { role: "window", name: document.title || null, test_id: null, text: null, value: null, states: ["enabled", "visible"], frame, handle: handleOf(document.documentElement) };
   }
 
   function describe(node, role = roleOf(node) ?? "group") {
@@ -251,7 +251,7 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
       ...optionalFieldsOf(node),
       states: statesOf(node),
       frame: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
-      id: idOf(node),
+      handle: handleOf(node),
     };
   }
 
@@ -272,8 +272,8 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
     return described;
   }
 
-  const resolve = (id) => {
-    const node = state.elements.get(id);
+  const resolve = (handle) => {
+    const node = state.elements.get(handle);
     return node?.isConnected ? node : null;
   };
 

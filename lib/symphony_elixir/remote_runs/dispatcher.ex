@@ -1248,10 +1248,14 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   end
 
   # A coding run that has the web adapter is told to look at what it changed before it hands off,
-  # each tool named as its agent's harness calls it.
-  defp prompt(kind, prompt, _manifest, agent, adapters) when kind in @coding_kinds and is_binary(prompt) do
+  # and what each product's app is started with, each tool named as its agent's harness calls it.
+  defp prompt(kind, prompt, manifest, agent, adapters) when kind in @coding_kinds and is_binary(prompt) do
     if QaProducts.web_adapter() in adapters,
-      do: (String.trim_trailing(prompt) <> "\n\n" <> @look_section) |> ToolNames.fill_markers(Map.get(agent, :harness) || RunnerMcp.runner_harness()),
+      do:
+        [String.trim_trailing(prompt), @look_section, QaProducts.opening_section(manifest)]
+        |> Enum.reject(&(&1 == ""))
+        |> Enum.map_join("\n\n", &String.trim_trailing/1)
+        |> ToolNames.fill_markers(Map.get(agent, :harness) || RunnerMcp.runner_harness()),
       else: prompt
   end
 

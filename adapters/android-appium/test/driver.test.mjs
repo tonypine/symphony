@@ -330,6 +330,20 @@ test("a find by text answers the whole text first, then the shorter before the l
   assert.deepEqual([(await driver.find({ text: "Line" })).elements.length, (await driver.find({ text: "Line" })).more], [FIND_LIMIT, true]);
 });
 
+test("a text no element has is looked for in the names, the whole one before a part, and never beside a name or as a whole text", async () => {
+  const { driver, world } = await fixture();
+  const view = (description) => `<android.widget.Switch class="android.widget.Switch" text="" content-desc="${description}" resource-id="" bounds="[42,400][1038,526]" displayed="true" enabled="true"/>`;
+  const show = (descriptions) => (world.source = SOURCE.replace("</android.widget.LinearLayout>\n      </android.widget.ScrollView>", `${descriptions.map(view).join("\n")}</android.widget.LinearLayout>\n      </android.widget.ScrollView>`));
+  show(["Dark mode at night", "Dark mode"]);
+  await driver.start({ target });
+  const found = async (fields) => (await driver.find({ role: "switch", ...fields })).elements.map((each) => each.name);
+
+  assert.deepEqual(await found({ text: "Dark mode" }), ["Dark mode"]);
+  assert.deepEqual(await found({ text: "dark" }), ["Dark mode at night", "Dark mode"]);
+  assert.deepEqual((await driver.find({ text: "at night" })).elements.map((each) => each.name), ["Dark mode at night"]);
+  for (const fields of [{ text: "light" }, { text: "Dark mode", whole_text_only: true }, { text: "dark", name: "Dark mode" }]) await assert.rejects(found(fields), (error) => error.code === "not_found");
+});
+
 test("an element UiAutomator2 no longer finds is stale, as it reports it, and so is a look's handle its XPath no longer finds", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target });

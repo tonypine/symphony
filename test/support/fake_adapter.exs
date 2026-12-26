@@ -393,7 +393,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     matcher = {state.match, params["whole_text_only"] == true}
 
     with {:ok, scope} <- subtree(params, state) do
-      case Enum.filter(flatten([scope], state.crowd_limit), &matches?(&1, locator, matcher)) do
+      case found_by_text_or_name(flatten([scope], state.crowd_limit), locator, matcher) do
         [] -> {:error, :not_found, "nothing matches #{inspect(locator)}"}
         found -> {{:result, found |> whole_text_first(locator["text"]) |> described(state.find_limit)}, state}
       end
@@ -842,10 +842,24 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     end)
   end
 
+  # A text no element has is a name's: the whole one, else a part of it.
+  defp found_by_text_or_name(elements, locator, {match, whole_text_only?} = matcher) do
+    by_name = Map.delete(locator, "text")
+    named = fn same? -> Enum.filter(elements, &(matches?(&1, by_name, matcher) and same?.(&1["name"]))) end
+
+    case Enum.filter(elements, &matches?(&1, locator, matcher)) do
+      [] when is_map_key(locator, "text") and not is_map_key(locator, "name") and not whole_text_only? ->
+        with [] <- named.(&same?(&1, locator["text"], match)), do: named.(&contains?(&1, locator["text"]))
+
+      found ->
+        found
+    end
+  end
+
   defp contains?(said, text), do: is_binary(said) and String.contains?(as_read(said), as_read(text))
 
   defp whole_text_first(found, nil), do: found
-  defp whole_text_first(found, text), do: Enum.sort_by(found, &{&1["text"] != text, as_read(&1["text"]) != as_read(text), String.length(&1["text"])})
+  defp whole_text_first(found, text), do: Enum.sort_by(found, &{&1["text"] != text, as_read(&1["text"] || "") != as_read(text), String.length(&1["text"] || "")})
 
   defp as_read(text), do: text |> String.downcase() |> String.split() |> Enum.join(" ")
 

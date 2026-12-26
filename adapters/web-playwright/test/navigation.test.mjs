@@ -88,6 +88,17 @@ test("a click, a key and a view the page's script shows say the page they lead t
   assert.equal((await driver.key({ key: "Enter" })).page.url, `${base}/other?`);
 });
 
+test("a handle outlives a change of the address that keeps the page, and is stale once another page took its place", async (t) => {
+  const { driver, find, click } = await started(t);
+  const { handle } = await find("plain");
+  await click("view");
+  assert.equal((await driver.read({ handle })).element.name, "Plain");
+  assert.equal((await find("plain")).handle, handle);
+  await driver.open({ location: "/?second" });
+  await assert.rejects(driver.read({ handle }), (error) => error.code === "stale");
+  assert.notEqual((await find("plain")).handle, handle);
+});
+
 test("a link that opens a tab of its own leaves the tab and says no page", async (t) => {
   const { driver, base, click } = await started(t);
   assert.deepEqual(await click("new-tab"), { changed: true });

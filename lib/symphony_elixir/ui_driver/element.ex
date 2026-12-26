@@ -7,8 +7,8 @@ defmodule SymphonyElixir.UiDriver.Element do
   the element's test id as the adapter resolved it (on web the attribute the target names,
   `accessibilityIdentifier` on macOS, `resource-id` on Android). `frame` is `{x, y, width, height}`
   in px. `url` is where a link goes or the file an image shows, `opens_new_tab` says a link opens another tab, and
-  `placeholder` is what an empty field shows of what to type: each only where the platform says it. `handle` is opaque and valid for one view generation: after the view changes
-  it is `stale`. The state `current` is the web's (`aria-current`): the page marks the element as the current one of its
+  `placeholder` is what an empty field shows of what to type: each only where the platform says it. `handle` is opaque and good for as long
+  as its element is in the app, or, where the platform can't tell the element itself, until the view changes: then it is `stale`. The state `current` is the web's (`aria-current`): the page marks the element as the current one of its
   set, as a navigation's link to the open page, which is not `selected`. No field outside these crosses.
   """
 

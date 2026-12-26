@@ -109,6 +109,9 @@ defmodule SymphonyElixir.PhaseSteps.ToolRowsTest do
     assert ToolRows.summary("ticket_record", json.(%{"event" => %{"type" => "step.completed"}})) == "step completed"
     assert ToolRows.summary("ticket_events", json.(%{"events" => [%{}]})) == "1 event"
     assert ToolRows.summary("code_search", json.(%{"matches" => [1, 2]})) == "2 matches"
+    assert ToolRows.summary("ui_find", json.(%{"elements" => [], "none" => "Nothing matches it."})) == "nothing matches"
+    assert ToolRows.summary("mcp__symphony__ui_find", json.(%{"elements" => [%{}]})) == "1 element"
+    assert ToolRows.summary("ui_find", json.(%{"elements" => [%{}, %{}], "more" => true})) == "more than 2 elements"
     assert ToolRows.summary("linear_add_comment", json.(%{"id" => "c"})) == nil
     assert ToolRows.summary("run_tests", "not json") == nil
     assert ToolRows.summary(nil, nil) == nil

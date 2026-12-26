@@ -5,7 +5,7 @@
 // life; `close` stops Appium and leaves the emulator warm.
 //
 // A find is UiAutomator2's own: one XPath (source_model.mjs xpathOf) it evaluates on the device (by text
-// two: the elements whose whole text it is, then those that contain it), from the app's root or from the `within` element. Its answer carries each element's attributes
+// two: the elements whose whole text it is, then those that contain it; where no text has it, the names are asked the same), from the app's root or from the `within` element. Its answer carries each element's attributes
 // and rect (the session's elementResponseAttributes), so the first FIND_LIMIT elements are described
 // with no further call; were they missing, each element's are read, all at once. A reveal finds the
 // element's scroll area by XPath too, among the element's own ancestors, and scrolls it with
@@ -335,12 +335,20 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     // By text, those that contain it come after those whose whole text it is, the shorter text first.
     const containing = await describeFirst(await findByFields(fields, { withinId, most: most - whole.length, partOfText: true }), limit - whole.length);
     const matchOf = (element) => matchText(element.text, fields.text) ?? { rank: 2, length: Infinity };
+    if (whole.length + containing.matched === 0 && fields.name === undefined) return findByName(fields, { withinId, limit });
     const elements = [...(await describeFirst(whole, limit)).elements, ...containing.elements.sort((one, other) => compareTextMatches(matchOf(one), matchOf(other)))];
     return { elements, matched: whole.length + containing.matched };
   }
 
-  async function findByFields(fields, { withinId, most, partOfText = false }) {
-    const query = xpathOf(fields, target.app_package, { within: withinId !== null, limit: Number.isFinite(most) ? most : null, partOfText });
+  // A text no element has is a name's, whole, else a part of it: a row, a field and a switch have a name and no text.
+  async function findByName({ role, test_id: testId, text }, { withinId, limit }) {
+    const fields = { role, test_id: testId, name: text };
+    const whole = await findByFields(fields, { withinId, most: limit + 1 });
+    return describeFirst(whole.length > 0 ? whole : await findByFields(fields, { withinId, most: limit + 1, partOfName: true }), limit);
+  }
+
+  async function findByFields(fields, { withinId, most, partOfText = false, partOfName = false }) {
+    const query = xpathOf(fields, target.app_package, { within: withinId !== null, limit: Number.isFinite(most) ? most : null, partOfText, partOfName });
     if (query === null) return [];
     const session = await running();
     const answer = withinId === null ? await bounded(session.findElements("xpath", query)) : await bounded(session.findElementsFromElement(withinId, "xpath", query));

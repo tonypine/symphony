@@ -129,10 +129,10 @@ export function roleOf(node) {
 // it. Every other comparison is exact and case-sensitive.
 export function matchesFind(node, { role, name, test_id: testId, text, whole_text_only: isWholeTextOnly = false }) {
   const nodeRole = roleOf(node);
-  const { identifier, label, title, placeholderValue } = node.attributes;
+  const { identifier } = node.attributes;
   if (role !== undefined && nodeRole !== role) return false;
   if (testId !== undefined && identifier !== testId) return false;
-  if (name !== undefined && label !== name && title !== name && !(nodeRole === "textbox" && placeholderValue === name)) return false;
+  if (name !== undefined && !namesOf(node).includes(name)) return false;
   if (text !== undefined && !(isWholeTextOnly ? textsOf(node).includes(text) : bestTextMatch(node, text))) return false;
   return true;
 }
@@ -150,11 +150,25 @@ function bestTextMatch(node, text) {
   return matches.sort(compareTextMatches)[0] ?? null;
 }
 
+// The names matchesFind knows a node by.
+function namesOf(node) {
+  const { label, title, placeholderValue } = node.attributes;
+  return [label, title, roleOf(node) === "textbox" ? placeholderValue : null].filter((name) => name !== null && name !== undefined);
+}
+
+// A text no element has is a name's, whole, else a part of it: a row, a field and a checkbox have a name and no text.
+function nodesNamed(scope, { role, test_id: testId, text }) {
+  const whole = nodesMatching(scope, { role, test_id: testId, name: text });
+  if (whole.length > 0) return whole;
+  return nodesMatching(scope, { role, test_id: testId }).filter((node) => namesOf(node).some((name) => matchText(name, text)));
+}
+
 // The nodes under scope (never scope itself) a find's fields match, in the page source's order; by text, the whole
-// text first, then the shorter before the longer.
+// text first, then the shorter before the longer, and where no text has it, those whose name does.
 export function nodesMatching(scope, wanted) {
   const found = flatten(scope).filter((node) => node !== scope && matchesFind(node, wanted));
   if (wanted.text === undefined || wanted.whole_text_only) return found;
+  if (found.length === 0) return wanted.name === undefined ? nodesNamed(scope, wanted) : found;
   const matches = new Map(found.map((node) => [node, bestTextMatch(node, wanted.text)]));
   return found.sort((one, other) => compareTextMatches(matches.get(one), matches.get(other)));
 }

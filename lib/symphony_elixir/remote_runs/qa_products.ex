@@ -97,6 +97,28 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
     end
   end
 
+  @doc """
+  What `ui_start_app` takes for each web product of `manifest` that is no catalog, for a coding run's prompt: the
+  sizes of its window, its launch settings and an example call. A QA run's prompt says it in `prompt_section/1`.
+  Empty when there is none.
+  """
+  @spec opening_section(RepoManifest.t()) :: String.t()
+  def opening_section(%RepoManifest{} = manifest) do
+    case Enum.reject(web_products(manifest), &(&1.kind == :catalog)) do
+      [] ->
+        ""
+
+      products ->
+        """
+        What `{{tool:ui_start_app}}` takes for each product (`{{tool:ui_places}}` says it too, as your workspace's manifest has it now):
+
+        #{Enum.map_join(products, "\n", &("- **#{&1.name}**:\n" <> opening_lines(&1) <> example_line(&1)))}
+        """
+    end
+  end
+
+  defp example_line(product), do: "  - For example `{{tool:ui_start_app}}` `#{product |> UiTools.opening_example() |> Jason.encode!()}`.\n"
+
   defp product_entry(%Product{name: name} = product, catalog_alone?) do
     case adapter_name(product) do
       nil -> "- **#{name}**: no UI adapter drives it; start it with `{{tool:ui_start_app}}` and use it as its other products do.\n"
@@ -106,9 +128,10 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
 
   defp driven_lines(product, gaps, catalog_alone?) do
     alone = if catalog_alone?, do: "    The tools start the catalog themselves: list and draw it, or open an entry, with no app started.\n", else: ""
-    opening = window_line(product) <> settings_lines(product) <> environment_line(product)
-    opening <> gap_lines(gaps) <> catalog_lines(product.catalogs) <> alone
+    opening_lines(product) <> environment_line(product) <> gap_lines(gaps) <> catalog_lines(product.catalogs) <> alone
   end
+
+  defp opening_lines(product), do: window_line(product) <> settings_lines(product)
 
   # What `ui_start_app`'s `window` may be, for a product with a window of its own.
   defp window_line(product) do
@@ -119,9 +142,11 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
   defp settings_lines(product) do
     case LaunchSettings.describe(product) do
       [] -> "  - Launch settings: none. Start it without `settings`.\n"
-      lines -> "  - Launch settings, the only ones `settings` takes:\n" <> Enum.map_join(lines, "", &"    - #{&1}\n")
+      lines -> "  - Launch settings, the only ones `settings` takes#{appearance_named(product)}:\n" <> Enum.map_join(lines, "", &"    - #{&1}\n")
     end
   end
+
+  defp appearance_named(product), do: if(LaunchSettings.appearance?(product), do: ", with `appearance` always named", else: "")
 
   # What a verdict's step walked on the product names as its `environment`.
   defp environment_line(product), do: "  - `environment` of a verdict's step walked on it: #{product |> LaunchSettings.settings() |> PlanFacts.environment()}.\n"

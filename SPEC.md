@@ -2882,6 +2882,13 @@ The QA agent:
   names launch settings the app does not run in, and then it says so. A place's proof MUST use each of its
   params, so one record's page never passes for another's. An app that takes requests opens what one asks
   for as its first launch would (no filter, search, selection or sheet of before), and takes each once.
+- A `ui_find` nothing matches MUST answer a result, never a failed call: an empty list of elements, with
+  words that say so and the names on the screen most like the one asked for. It MUST stay a failed call when
+  nothing was searched (no app started, a refused argument, a `within` that names no element, an adapter's
+  failure). An action whose target nothing matches, and a wait whose element never shows, MUST fail.
+- A `text` no element's text contains MUST be looked for in the elements' names, the whole name before a part
+  of one, on every platform and in a find, a target and a wait alike: a row, a field or a dialog has a name
+  and no text. It MUST NOT be when a `name` is given too, nor for a place's proof or steps.
 - An action's answer MUST say the screen changed, or did not, only where the adapter knows it, and
   otherwise leave it out.
 - A plan's new check on a client that declares places MUST name one (`setting.place`), and a place, a
@@ -2916,7 +2923,10 @@ The QA agent:
   platform; a picture keeps the screen's full resolution and MUST state its density and size apart.
 - `ui_start_app` MUST be told the window's size, for a product with a window of its own, and the
   appearance, for one that declares it. It MUST refuse a call that names none before anything
-  starts, naming the sizes the product declares, and MUST answer the size the window has.
+  starts, naming the sizes the product declares, and MUST answer the size the window has. An agent MUST be
+  told what a start takes before its first one, in any run that has the tools: `ui_places` answers, with no
+  app started, each product's window sizes, its launch settings with the values each takes, which of them
+  must be named, and an example call, and the prompt of a coding run with a web product says the same.
 - A picture MUST name what it shows: the app's `window`, a `crop` or the whole `screen`. A call that
   names none MUST be refused before anything is done, in words that name the choices; a window's
   picture MUST say what the app has open that it leaves out.

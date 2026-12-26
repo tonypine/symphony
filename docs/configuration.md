@@ -2237,7 +2237,10 @@ longer side to reach about 400 pixels, at most 16 a px, which `pixel_density` sa
 Whoever starts the app says at what size: `ui_start_app` requires `window`, the name of a size the
 product declares (`ui.<platform>.window_sizes`) or `{width, height}` in px, for a macOS or web app, and
 `settings.appearance` when the product declares one. There is no default: a call without is refused
-before anything starts, with the declared sizes. The answer's `window` is the size the window has, and
+before anything starts, with the declared sizes. An agent is told what a start takes before its first one:
+`ui_places` answers it for each product with no app started (`start`: the window's sizes, the launch settings with
+the values each takes, which of them must be named, and an example call), as the workspace's manifest has it then,
+and a coding run's prompt lists the same for each web product. The answer's `window` is the size the window has, and
 `window_asked` and `window_note` say so when it could not take the one asked.
 
 A picture says what it shows, and there is no default: `ui_look` takes it in `target`, and an action
@@ -2247,6 +2250,15 @@ region that is none, is refused before anything is done, with the choices and a 
 macOS a window's picture grows to hold the sheets, popovers and menus open on it, and the answer's
 `not_shown` names what the app has open outside it. A platform that cannot tell the window from the
 screen says so in its `capabilities.json` (`ui_look.window`, `ui_look.screen`).
+
+A `ui_find` nothing matches is answered, not failed: `elements` is empty and `none` says so, with the names on
+the screen most like the one asked for, so a check that something is gone reads as one. It fails when nothing was
+searched: no app started, a refused argument, a `within` that names no element, or an adapter that failed. A
+click on an element that is not there, and a wait for one that never shows, fail as they did.
+
+A `text` is found in what an element says, as a part of it and in any case, the whole one first. When no element's
+text has it, it is looked for in the names, the whole one first: `{"role": "row", "text": "licen"}` finds the row
+named by its cells, which has no text of its own. A click and a wait take it the same.
 
 The answer of a look, or of an action's `look`, brings its picture with it, so the agent sees it in the same
 call: the adapter's `preview` (the same frame at one pixel a px), else the picture itself when its longer

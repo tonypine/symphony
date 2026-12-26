@@ -93,6 +93,40 @@ defmodule SymphonyElixir.RemoteRuns.QaProductsTest do
     assert seeded =~ "  - `environment` of a verdict's step walked on it: `fixture` when its app was started on a fixture, `live` when it ran on the live server.\n"
   end
 
+  test "a coding run is told what each web product starts with, and an example call; a catalog and another platform's app are left out" do
+    manifest =
+      manifest!("""
+        - {name: Plain, kind: frontend, platform: web, path: plain, source: package.json, app: {foreground: true}}
+        - {name: Site, kind: frontend, platform: web, path: site, source: package.json, app: {foreground: true}}
+        - {name: Stories, kind: frontend, platform: web, path: stories, source: package.json, app: {foreground: true}}
+        - {name: Mac, kind: frontend, platform: macos, path: macos, source: Makefile, app: {foreground: true}}
+      """)
+
+    appearance = %{description: "Light or dark", values: %{"light" => %{}, "dark" => %{}}, pattern: nil, directory: nil, effect: nil}
+    [plain, site, stories, mac] = manifest.products
+    ui = %RepoManifest.Product.Ui{launch_settings: %{"appearance" => appearance}, window_sizes: %{"desktop" => {1440, 900}}}
+    site = %{site | ui: ui}
+    stories = %{stories | kind: :catalog}
+
+    assert QaProducts.opening_section(%{manifest | products: [plain, site, stories, mac]}) == """
+           What `{{tool:ui_start_app}}` takes for each product (`{{tool:ui_places}}` says it too, as your workspace's manifest has it now):
+
+           - **plain**:
+             - `window`, the size it opens at, always named: plain declares no sizes (ui.window_sizes in .symphony/manifest.yml): give {width, height} in px.
+             - Launch settings: none. Start it without `settings`.
+             - For example `{{tool:ui_start_app}}` `{"product":"plain","window":{"height":"<px>","width":"<px>"}}`.
+
+           - **site**:
+             - `window`, the size it opens at, always named: site declares `desktop` (1440x900 px); or give {width, height} in px.
+             - Launch settings, the only ones `settings` takes, with `appearance` always named:
+               - `appearance`: Light or dark (one of `dark`, `light`)
+             - For example `{{tool:ui_start_app}}` `{"product":"site","settings":{"appearance":"light"},"window":"desktop"}`.
+
+           """
+
+    assert QaProducts.opening_section(%{manifest | products: [stories, mac]}) == ""
+  end
+
   test "a product with no adapter, a catalog of its own and a product with no app environment" do
     manifest =
       manifest!("""

@@ -16,8 +16,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   primary current again. A place (`SymphonyElixir.RepoManifest.Places`) opens as its manifest says and
   answers once its proof is on screen (`SymphonyElixir.UiDriver.PlaceOpening`): the app stays open,
   unless the place needs other `launch_settings`, when it is started again in them and the answer says
-  so (`restarted`). `ui_places` lists them, with the one `showing`;
-  with no app started it lists those of each product the pass drives, which the manifest alone says.
+  so (`restarted`). `ui_places` lists them, with the one `showing`,
+  and what a start of the product takes (`start`: the window's sizes, the launch settings, which of them must be
+  named, and an example call); with no app started it does so for each product the pass drives, which the manifest alone says.
   `ui_appearance` waits until the app drew the switch: the system's, or, for an app whose manifest says
   its appearance is kept in its page's local storage (`LaunchSettings.get_appearance_storage/2`), that
   storage, with the page loaded again (`reloaded`); on a catalog entry whose address carries its
@@ -52,6 +53,9 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   A name that matches nothing (`ui_find`, a target, `ui_wait_for`) answers with the names on the
   screen most like it, and the place it names when it names one (`SymphonyElixir.UiDriver.NearestNames`).
+  For `ui_find` that is a result, `elements` empty and `none` saying so: whether an element is there is what
+  it is asked. For a target and a wait it is an error, as what they were asked for was not done. An adapter
+  answers no match as `not_found` to all three.
 
   A tool's target may be a locator, as `ui_find` takes it: Symphony finds it and acts on the one
   match, else the one visible match (more is `invalid_params`, none `not_found`). Every picture says
@@ -1126,8 +1130,9 @@ defmodule SymphonyElixir.Runner.UiTools do
     Enum.join(problems ++ ["Nothing was started."] ++ sizes ++ settings ++ ["For example {{tool:ui_start_app}} #{Jason.encode!(opening_example(product, arguments))}."], " ")
   end
 
-  # The call as it was made, with what it lacked or had wrong.
-  defp opening_example(product, arguments) do
+  @doc "The arguments of a `ui_start_app` that starts `product`: the call as it was made (`arguments`), with what it lacked or had wrong."
+  @spec opening_example(Product.t(), map()) :: map()
+  def opening_example(product, arguments \\ %{}) do
     window =
       case {WindowSizes.window?(product), opening_window(product, arguments)} do
         {false, _size} -> nil
@@ -1493,35 +1498,52 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp list_places(state, %{product: product} = entry) do
     with {{:ok, shown}, state} <- PlaceOpening.showing(place_session(state, entry), state),
-         do: {{:ok, %{"product" => product.name, "places" => Places.list(product), "showing" => shown}}, state}
+         do: {{:ok, %{"product" => product.name, "places" => Places.list(product), "showing" => shown, "start" => start_choices(product)}}, state}
   end
 
   # Which places there are is the manifest's to say; which one shows, only the app's.
   defp places_before_start(state) do
-    products = for product <- driven_products(state), do: %{"product" => product.name, "places" => Places.list(product)}
-    %{"products" => products, "app" => "not started", "next" => "{{tool:ui_start_app}} starts a product's app; {{tool:ui_open}} then opens one of its places by name."}
+    products = for product <- driven_products(state), do: %{"product" => product.name, "places" => Places.list(product), "start" => start_choices(product)}
+
+    %{
+      "products" => products,
+      "app" => "not started",
+      "next" => "{{tool:ui_start_app}} starts a product's app, with what its `start` says it takes; {{tool:ui_open}} then opens one of its places by name."
+    }
   end
 
-  # Asked by role alone, which elements there are is the question, and that there are none is its answer:
-  # the same list as when there are some, empty. A name, a test id or a text says one is expected.
+  # What `ui_start_app` takes for the product, told before the first start so that it is right.
+  defp start_choices(product) do
+    window = if WindowSizes.window?(product), do: %{"required" => true, "takes" => WindowSizes.choices(product)}
+    put_present(%{"settings" => LaunchSettings.list(product), "example" => opening_example(product)}, "window", window)
+  end
+
+  # Which elements there are is what a find is asked, and that there are none is its answer: the same list
+  # as when there are some, empty, with what was searched in words. Any other failure stays one.
   defp find_told(state, entry, locator) do
     by_role_alone? = not Enum.any?(~w(name test_id text), &is_map_key(locator, &1))
+    answer = act(state, entry, "find", locator, nil)
+    answer = if by_role_alone?, do: answer, else: found_by_part_of_name(answer, entry, locator)
 
-    case act(state, entry, "find", locator, nil) do
-      {{:error, "not_found", _detail}, _state} = not_found when by_role_alone? -> none_of_role(not_found, entry, locator)
-      answer -> found_by_part_of_name(answer, entry, locator)
+    with {{:error, "not_found", detail}, state} <- answer,
+         {{:ok, searched}, state} <- searched_element(state, entry, locator) do
+      none = if by_role_alone?, do: none_of_role(locator, searched), else: capitalized(detail)
+      {{:ok, %{"elements" => [], "none" => none}}, state}
     end
   end
 
-  # A handle that names no element is said as the adapter says it: nothing was searched.
-  defp none_of_role({_not_found, state} = answer, entry, %{"role" => role, "within" => handle}) do
-    case request(state, entry, "read", %{"handle" => handle}) do
-      {{:ok, %{"element" => element}}, state} -> {{:ok, %{"elements" => [], "none" => "No element of the role #{role}. #{NearestNames.describe_searched(handle, element)}"}}, state}
-      {_not_read, state} -> put_elem(answer, 1, state)
-    end
+  # The element a find was kept `within`, nil for the whole screen. A handle that names no element fails as
+  # the adapter says it: nothing was searched.
+  defp searched_element(state, entry, %{"within" => handle}) do
+    with {{:ok, %{"element" => element}}, state} <- request(state, entry, "read", %{"handle" => handle}), do: {{:ok, element}, state}
   end
 
-  defp none_of_role({_not_found, state}, _entry, %{"role" => role}), do: {{:ok, %{"elements" => [], "none" => "No element of the role #{role} is on the screen."}}, state}
+  defp searched_element(state, _entry, _locator), do: {{:ok, nil}, state}
+
+  defp none_of_role(%{"role" => role}, nil), do: "No element of the role #{role} is on the screen."
+  defp none_of_role(%{"role" => role, "within" => handle}, searched), do: "No element of the role #{role}. #{NearestNames.describe_searched(handle, searched)}"
+
+  defp capitalized(<<first::utf8, rest::binary>>), do: String.upcase(<<first::utf8>>) <> rest
 
   # The app as it runs, in the place's launch settings, then the place: opened and proved by the code
   # every platform shares, over the adapter's own calls.
@@ -1667,7 +1689,8 @@ defmodule SymphonyElixir.Runner.UiTools do
       [name] ->
         case request(state, entry, "find", %{locator | "name" => name}) do
           {{:ok, found}, state} -> {{:ok, Map.put(found, "matched_names", %{locator["name"] => name})}, state}
-          {_not_found, state} -> told_with_nearest(put_elem(not_found, 1, state), entry, locator, tree)
+          {{:error, "not_found", _detail}, state} -> told_with_nearest(put_elem(not_found, 1, state), entry, locator, tree)
+          failed -> failed
         end
 
       [_one, _other | _more] = names ->
@@ -1857,7 +1880,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   # The element whose whole text is the one asked for is the target, whatever others contain it. When none is, the one
-  # that contains it is, and `matched_names` then says its text.
+  # whose text, else whose name, contains it is, and `matched_names` then says its text.
   defp found_by_text(state, entry, %{"text" => text} = locator) do
     with {{:error, "not_found", _detail}, state} <- request(state, entry, "find", Map.put(locator, "whole_text_only", true)),
          {{:ok, found}, state} <- request(state, entry, "find", locator),
@@ -1867,7 +1890,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp found_by_text(state, entry, locator), do: request(state, entry, "find", locator)
 
   defp matched_names(%{"elements" => elements, part_of_text: text}, handle),
-    do: %{text => elements |> Enum.find(&(&1["handle"] == handle)) |> NearestNames.text_told()}
+    do: %{text => elements |> Enum.find(&(&1["handle"] == handle)) |> NearestNames.text_told(text)}
 
   defp matched_names(found, _handle), do: Map.get(found, "matched_names", %{})
 
@@ -3353,7 +3376,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     "text" => %{
       "type" => "string",
       "description" =>
-        "Words the element's visible text contains, in any case; elements whose whole text it is come first, then the shortest. Only these roles have a text: text, heading, listitem, cell, button, link, menuitem and tab. Give it with no role to find the words whatever shows them: role text is plain text only, never a heading or a button."
+        "Words the element's visible text contains, in any case; elements whose whole text it is come first, then the shortest. Words no element's text has are looked for in the names, a whole name before a part of one: a row, a field, a checkbox and a dialog have a name and no text. Give it with no role to find the words whatever shows them: role text is plain text only, never a heading or a button."
     },
     "within" => @handle
   }
@@ -3366,7 +3389,7 @@ defmodule SymphonyElixir.Runner.UiTools do
         "Start the product's app environment (manifest app) and its app, and attach a session. The pass's primary target. " <>
           "window is the size the app opens at, set before this answers; the answer's window is the size it has. There is no default: choose one the app declares, or a size. " <>
           "settings picks the launch settings the product declares (ui.launch_settings), and no others, with appearance always named when it declares one; " <>
-          "an app already running takes another window or appearance as it runs; in other settings it is stopped first with {{tool:ui_stop_app}}.",
+          "{{tool:ui_places}} says, before any app starts, what each product takes for both, with an example call. An app already running takes another window or appearance as it runs; in other settings it is stopped first with {{tool:ui_stop_app}}.",
         %{
           "product" => %{
             "type" => "string",
@@ -3375,14 +3398,14 @@ defmodule SymphonyElixir.Runner.UiTools do
           },
           "window" => %{
             "description" =>
-              "The window's size: the name of one the product declares (ui.window_sizes, as the pass's prompt lists them), or {width, height} in px. " <>
+              "The window's size: the name of one the product declares (ui.window_sizes, as {{tool:ui_places}} lists them), or {width, height} in px. " <>
                 "Required for a macOS or web app; a phone or a server has no window of its own to size, and takes none.",
             "anyOf" => @window_argument["anyOf"]
           },
           "settings" => %{
             "type" => "object",
             "additionalProperties" => %{"type" => "string"},
-            "description" => "Launch settings by name, each with its value, as the pass's prompt lists them (the product's ui.launch_settings)."
+            "description" => "Launch settings by name, each with its value, as {{tool:ui_places}} lists them (the product's ui.launch_settings)."
           }
         }
       )
@@ -3425,7 +3448,9 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_places",
-        "The app's named places, each with its params, and `showing`, the one open now. `{{tool:ui_open}}` opens one by name. With no app started yet, the places of each product you drive.",
+        "The app's named places, each with its params, and `showing`, the one open now. `{{tool:ui_open}}` opens one by name. " <>
+          "`start` is what {{tool:ui_start_app}} takes for the product: the sizes its window is made for, its launch settings, which of them must be named, and an example call. " <>
+          "With no app started yet, both for each product you drive: call it before the first start.",
         %{}
       )
 
@@ -3450,7 +3475,8 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_find",
-        "Elements matching a role, name, test id or text, with handles and frames: the first #{Protocol.find_limit()}, and more: true when others match (narrow with within, test_id or name). An element that has one says its url (where a link goes, the file an image shows), opens_new_tab and placeholder. With a role alone, none is an answer: elements is empty.",
+        "Elements matching a role, name, test id or text, with handles and frames: the first #{Protocol.find_limit()}, and more: true when others match (narrow with within, test_id or name). An element that has one says its url (where a link goes, the file an image shows), opens_new_tab and placeholder. " <>
+          "When nothing matches, elements is empty and none says so, with the names most like the one asked for: that an element is gone is an answer, not a failed call.",
         @locator
       )
 

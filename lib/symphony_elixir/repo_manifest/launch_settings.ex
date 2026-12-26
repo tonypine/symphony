@@ -20,7 +20,7 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettings do
   (`get_appearance_storage/2`) and leaves the system's as it is. Anything else an older manifest has
   them set is not passed to the app.
 
-  `describe/1` lists a product's settings for the QA agent's prompt.
+  `describe/1` lists a product's settings for an agent's prompt, and `list/1` for `ui_places`'s answer.
   """
 
   alias SymphonyElixir.RepoManifest.Product
@@ -149,6 +149,17 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettings do
 
   def describe(%{} = settings) do
     for {name, setting} <- Enum.sort(settings), do: "`#{name}`: #{setting.description} (#{takes(setting)})"
+  end
+
+  @doc """
+  A product's launch settings as `ui_places` answers them, in their names' order: each its name, what it chooses,
+  the values it takes in words, and whether a start must name it. Only `appearance` must: it has no
+  default, and the app is left to its own for the others.
+  """
+  @spec list(Product.t()) :: [%{String.t() => String.t() | boolean()}]
+  def list(%Product{} = product) do
+    for {name, setting} <- Enum.sort(settings(product)),
+        do: %{"name" => name, "description" => setting.description, "takes" => takes(setting), "required" => name == @appearance}
   end
 
   @doc "Whether an app that declares `settings` is started on data a pass picks: it declares `environment`, or a setting that takes a folder."
