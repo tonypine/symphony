@@ -89,7 +89,7 @@ defmodule SymphonyElixir.PhaseSteps do
     ends `failed` back to itself with why as its `reason` (`record_turn_completed/4`);
   - an orchestrated step ends with the answer its agent writes to the file the prompt names
     (`answer_path/2`), checked against the step's `answer` (`check_answer/2`); one that misses it
-    is retried once, then the step ends `failed` with why as its `reason`; a good answer is the
+    is retried once, the refused answer still in the file, then the step ends `failed` with why as its `reason`; a good answer is the
     step's `answer` on its `step.completed` (`SymphonyElixir.PhaseSteps.StepAnswer`), never a `note`;
   - either one pauses on the Questions its agent asks through the question tool (`asked_questions/2`):
     the step ends `paused` with a Question's id, the run stops its session and waits for every
@@ -1449,7 +1449,10 @@ defmodule SymphonyElixir.PhaseSteps do
   end
 
   defp reminder(%_{mode: "orchestrated"}, %{answer_error: error}) when is_binary(error) do
-    ["- Your last answer was refused: #{error}. Write it again; a second refused answer fails the step."]
+    [
+      "- Your last answer was refused: #{error}. The file is as you left it: read it and correct it there, or write the whole answer again, " <>
+        "before you end this turn; a second refused answer fails the step."
+    ]
   end
 
   defp reminder(_step, _notes), do: []
@@ -1830,7 +1833,10 @@ defmodule SymphonyElixir.PhaseSteps do
   @spec answer_path(step(), context()) :: Path.t()
   def answer_path(%_{id: id}, context), do: Path.join(Map.get(context, :answer_dir) || System.tmp_dir!(), "symphony-step-answer-#{id}.json")
 
-  @doc "Removes an earlier answer of `step`, so only one written in its turn counts."
+  @doc """
+  Removes the answer an earlier start of `step` left, so only one written since this start counts. It is
+  for a step's start alone: a turn that asks for a refused answer again leaves it for the agent to correct.
+  """
   @spec clear_answer(step(), context()) :: :ok
   def clear_answer(%_{} = step, context) do
     _result = runner(context).("rm -f #{shell_quote(answer_path(step, context))}", %{}, 30_000)

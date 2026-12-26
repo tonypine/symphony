@@ -3943,8 +3943,8 @@ How each step ends:
   one ends the step `failed` back to itself, with a note on the ticket's history, and ends the run.
 - An `orchestrated` step is one agent turn from its `prompt`. When it has an `answer`, the agent
   writes its answer as a JSON object to the file the prompt names, and Symphony checks it: an answer
-  that is missing, not JSON or misses a field or a type is retried once, then the step ends
-  `failed`. A good answer is a note on the ticket's history and goes into the prompts of the run's
+  that is missing, not JSON or misses a field or a type is retried once, with the refused answer
+  still in the file to correct (it is cleared only as the step starts), then the step ends `failed`. A good answer is a note on the ticket's history and goes into the prompts of the run's
   later turns.
 - A `machine` step is Symphony's (below).
 - Any step pauses on a Question: a delegated or orchestrated step whose agent asks one through the
@@ -4425,7 +4425,7 @@ PID of an app that quit.
 
 A failed machine step goes to its `on_fail`, else the pass ends `blocked` with its output. An agent
 step is a turn with the QA tool scope that ends with its answer file, checked against its `answer`;
-one that misses it is asked once more, then fails on to its `on_fail`, else to the next step, so the
+one that misses it is asked once more, its refused answer still in the file, then fails on to its `on_fail`, else to the next step, so the
 review sees it. Four steps are read by id: `design_check` is given the Gallery step's pictures and
 skipped as above; `plan` must brief every walkthrough step the pass walks
 (a `walk` entry whose `step` is its number), or it is refused and asked again; `review` records the

@@ -3802,7 +3802,8 @@ step it `returns_to`. A turn that ends without one is retried once in the same s
 reminder; a second one ends the step `failed` back to itself with a `note`, and the run ends: a step
 is never passed on Symphony's guess. An orchestrated step's prompt is its `prompt` and, when it has
 an `answer` schema, the file its agent writes its answer to as a JSON object; Symphony checks the
-answer against the schema, retries a miss once with the reason, then ends the step `failed` (to its
+answer against the schema, retries a miss once with the reason and with the refused answer left in its
+file for the agent to correct (the file is cleared only as a step starts), then ends the step `failed` (to its
 `on_fail`, else itself) with a `note`. A good answer is recorded as a `note` and carried into the
 prompts of the run's later turns. A machine step runs each command whose `when` holds in the ticket's workspace, through
 the workspace hook runner, with the step's `timeout_ms` and the agent allow-list environment plus

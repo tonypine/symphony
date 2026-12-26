@@ -58,7 +58,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   **Agent steps** are turns of the QA agent, with the `:qa` tool scope, each ending with an answer
   file checked against the step's `answer` (`PhaseSteps.check_answer/2`); a turn that misses it is
-  asked once more, then the step ends `failed` and the pass goes on to its `on_fail` step, else to
+  asked once more, its refused answer still in the file, then the step ends `failed` and the pass goes on to its `on_fail` step, else to
   the next one, so the review sees it. A step's turn runs with its `model` (`small` is the run's
   small model) and `effort`, on the run's harness and provider; a run on a fallback provider keeps
   its own model, and the step's `step.started` says so (`model_ignored`). Steps with the same
@@ -1435,13 +1435,13 @@ defmodule SymphonyElixir.QaAgent.Steps do
     PhaseSteps.record_turn_started(step, state.context, Map.merge(fields, prompt_ref(state, step)))
     started = %{at: DateTime.utc_now(), ms: System.monotonic_time(:millisecond)}
     session = session_name(step)
+    # Only an answer written since this start counts. The step's second turn (`after_turn/7`) finds the refused
+    # one where the agent left it, to read and correct.
+    _removed = File.rm(answer_path(state, step))
     turn(state, step, %{profile: profile, started: started, resume: session && Map.get(state.sessions, session), lines: []}, notes(state, step, %{}), 1)
   end
 
   defp turn(state, step, run, notes, attempt) do
-    # Only an answer written in this turn counts.
-    _removed = File.rm(answer_path(state, step))
-
     # The place the pass runs in opens each step's prompt with what waits for the run
     # (`PassServices.turn_prompt/2`): on the Mac, the Conductor's steers and the person's messages no
     # run was given yet, written before the pass started (each step is a turn of the same pass, so

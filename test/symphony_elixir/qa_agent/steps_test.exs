@@ -89,6 +89,12 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       act(then, id, session_opts, opts)
     end
 
+    # The agent reads its answer file back before it answers, as one that corrects a refused answer does.
+    defp act({:reads_back, then}, id, session_opts, opts) do
+      send(recipient(), {:read_back, id, File.read(Path.join(session_opts[:agent_tmp_dir], "symphony-step-answer-#{id}.json"))})
+      act(then, id, session_opts, opts)
+    end
+
     defp act(:nothing, _id, _session_opts, _opts), do: {:ok, %{}}
     defp act({:error, reason}, _id, _session_opts, _opts), do: {:error, reason}
 
@@ -1419,7 +1425,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert {:ok, _result} = run(ctx, journey([1, 2]))
       [_first, second] = Enum.filter(turns(), &(&1.id == "walk_1_2"))
       assert second.prompt =~ "has no `why`: "
-      assert second.prompt =~ ~s(; and `#{captioned}`, `{"path":"row-2.png"}` in `evidence` names no file: #{asked}. Write it again)
+      assert second.prompt =~ ~s(; and `#{captioned}`, `{"path":"row-2.png"}` in `evidence` names no file: #{asked}. The file is as you left it)
       assert Keyword.has_key?(second.turn, :resume_session_id)
 
       # A step walked alone, whose second answer names none either: its status is the judgement, and the result is kept.
@@ -1639,11 +1645,39 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       [first, second, review_turn] = turns()
       assert {first.id, second.id} == {"look", "look"}
       assert second.prompt =~ "`status` must be one of pass, fail, blocked, unprovable, plan_mismatch"
-      assert review_turn.prompt =~ "- `look` (look): failed: no answer was written to"
+      assert review_turn.prompt =~ "- `look` (look): failed: `status` must be one of pass"
 
       assert [%{payload: %{outcome: "failed", returns_to: "review", reason: reason}}, _review] = events("step.completed")
-      assert reason =~ "gave no answer Symphony takes: no answer was written to"
+      assert reason =~ "gave no answer Symphony takes: `status` must be one of pass"
       assert events("note") == []
+    end
+
+    test "a refused answer is still in its file for the agent to correct, and one it leaves as it is stays its answer", ctx do
+      captioned = "row-1.png (c1 the first row)"
+      Application.put_env(:symphony_elixir, :qa_steps_test_unnamed, [captioned])
+      refused = %{FakeAgent.pass_answer() | evidence: [captioned]}
+      steps = [orchestrated("look", %{"answer" => %{"status" => "string"}}), review()]
+
+      answers(%{"look" => [{:write, refused}, {:reads_back, {:write, FakeAgent.pass_answer()}}], "review" => [{:verdict, @pass}]})
+      assert {:ok, _result} = run(ctx, %{}, [], steps)
+      assert_received {:read_back, "look", {:ok, text}}
+      assert text == Jason.encode!(refused)
+
+      # A second turn that writes nothing leaves the first's answer, which is taken as it is and not lost.
+      :ok = RunStore.clear()
+      answers(%{"look" => [{:write, refused}, :nothing], "review" => [{:verdict, @pass}]})
+      assert {:ok, _result} = run(ctx, %{}, [], steps)
+      assert [%{payload: %{step_id: "look", outcome: "passed", result: %{status: "pass"}}}, _review] = events("step.completed")
+    end
+
+    test "an answer an earlier start of the step left is not taken for this one's", ctx do
+      File.write!(Path.join(ctx.tmp_dir, "symphony-step-answer-look.json"), Jason.encode!(FakeAgent.pass_answer()))
+      answers(%{"look" => [{:reads_back, :nothing}], "review" => [{:verdict, @pass}]})
+      steps = [orchestrated("look", %{"answer" => %{"status" => "string"}}), review()]
+      assert {:ok, _result} = run(ctx, %{}, [], steps)
+      assert_received {:read_back, "look", {:error, :enoent}}
+      assert [%{payload: %{step_id: "look", outcome: "failed", reason: reason}}, _review] = events("step.completed")
+      assert reason =~ "no answer was written to"
     end
 
     test "a verdict with no summary puts none on the review's step", ctx do

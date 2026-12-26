@@ -1705,18 +1705,14 @@ defmodule SymphonyElixir.AgentRunner do
   end
 
   # A walk's turn records its step's start, and an orchestrated step's earlier answer is removed;
-  # a retry of the step (a reminder, a refused answer) is the same step, started once.
+  # a retry of the step (a reminder, a refused answer) is the same step, started once, whose refused
+  # answer stays in its file for the agent to read and correct.
   defp start_walk_turn(%{walk: %{notes: notes} = walk} = run_context) when notes == %{} or is_map_key(notes, :resume) or is_map_key(notes, :restarted) do
     context = step_context(run_context)
     PhaseSteps.record_turn_started(walk.step, context)
     if walk.step.mode == "orchestrated", do: PhaseSteps.clear_answer(walk.step, context)
     walk = %{walk | started_ms: System.monotonic_time(:millisecond), started_at: DateTime.utc_now(), lines: []}
     %{run_context | walk: walk}
-  end
-
-  defp start_walk_turn(%{walk: %{step: %{mode: "orchestrated"} = step}} = run_context) do
-    PhaseSteps.clear_answer(step, step_context(run_context))
-    run_context
   end
 
   defp start_walk_turn(run_context), do: run_context
