@@ -2237,7 +2237,10 @@ longer side to reach about 400 pixels, at most 16 a px, which `pixel_density` sa
 Whoever starts the app says at what size: `ui_start_app` requires `window`, the name of a size the
 product declares (`ui.<platform>.window_sizes`) or `{width, height}` in px, for a macOS or web app, and
 `settings.appearance` when the product declares one. There is no default: a call without is refused
-before anything starts, with the declared sizes. The answer's `window` is the size the window has, and
+before anything starts, with the declared sizes. An agent is told what a start takes before its first one:
+`ui_places` answers it for each product with no app started (`start`: the window's sizes, the launch settings with
+the values each takes, which of them must be named, and an example call), as the workspace's manifest has it then,
+and a coding run's prompt lists the same for each web product. The answer's `window` is the size the window has, and
 `window_asked` and `window_note` say so when it could not take the one asked.
 
 A picture says what it shows, and there is no default: `ui_look` takes it in `target`, and an action

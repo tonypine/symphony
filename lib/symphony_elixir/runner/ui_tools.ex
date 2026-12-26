@@ -16,8 +16,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   primary current again. A place (`SymphonyElixir.RepoManifest.Places`) opens as its manifest says and
   answers once its proof is on screen (`SymphonyElixir.UiDriver.PlaceOpening`): the app stays open,
   unless the place needs other `launch_settings`, when it is started again in them and the answer says
-  so (`restarted`). `ui_places` lists them, with the one `showing`;
-  with no app started it lists those of each product the pass drives, which the manifest alone says.
+  so (`restarted`). `ui_places` lists them, with the one `showing`,
+  and what a start of the product takes (`start`: the window's sizes, the launch settings, which of them must be
+  named, and an example call); with no app started it does so for each product the pass drives, which the manifest alone says.
   `ui_appearance` waits until the app drew the switch: the system's, or, for an app whose manifest says
   its appearance is kept in its page's local storage (`LaunchSettings.get_appearance_storage/2`), that
   storage, with the page loaded again (`reloaded`); on a catalog entry whose address carries its
@@ -1129,8 +1130,9 @@ defmodule SymphonyElixir.Runner.UiTools do
     Enum.join(problems ++ ["Nothing was started."] ++ sizes ++ settings ++ ["For example {{tool:ui_start_app}} #{Jason.encode!(opening_example(product, arguments))}."], " ")
   end
 
-  # The call as it was made, with what it lacked or had wrong.
-  defp opening_example(product, arguments) do
+  @doc "The arguments of a `ui_start_app` that starts `product`: the call as it was made (`arguments`), with what it lacked or had wrong."
+  @spec opening_example(Product.t(), map()) :: map()
+  def opening_example(product, arguments \\ %{}) do
     window =
       case {WindowSizes.window?(product), opening_window(product, arguments)} do
         {false, _size} -> nil
@@ -1496,13 +1498,24 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp list_places(state, %{product: product} = entry) do
     with {{:ok, shown}, state} <- PlaceOpening.showing(place_session(state, entry), state),
-         do: {{:ok, %{"product" => product.name, "places" => Places.list(product), "showing" => shown}}, state}
+         do: {{:ok, %{"product" => product.name, "places" => Places.list(product), "showing" => shown, "start" => start_choices(product)}}, state}
   end
 
   # Which places there are is the manifest's to say; which one shows, only the app's.
   defp places_before_start(state) do
-    products = for product <- driven_products(state), do: %{"product" => product.name, "places" => Places.list(product)}
-    %{"products" => products, "app" => "not started", "next" => "{{tool:ui_start_app}} starts a product's app; {{tool:ui_open}} then opens one of its places by name."}
+    products = for product <- driven_products(state), do: %{"product" => product.name, "places" => Places.list(product), "start" => start_choices(product)}
+
+    %{
+      "products" => products,
+      "app" => "not started",
+      "next" => "{{tool:ui_start_app}} starts a product's app, with what its `start` says it takes; {{tool:ui_open}} then opens one of its places by name."
+    }
+  end
+
+  # What `ui_start_app` takes for the product, told before the first start so that it is right.
+  defp start_choices(product) do
+    window = if WindowSizes.window?(product), do: %{"required" => true, "takes" => WindowSizes.choices(product)}
+    put_present(%{"settings" => LaunchSettings.list(product), "example" => opening_example(product)}, "window", window)
   end
 
   # Which elements there are is what a find is asked, and that there are none is its answer: the same list
@@ -3376,7 +3389,7 @@ defmodule SymphonyElixir.Runner.UiTools do
         "Start the product's app environment (manifest app) and its app, and attach a session. The pass's primary target. " <>
           "window is the size the app opens at, set before this answers; the answer's window is the size it has. There is no default: choose one the app declares, or a size. " <>
           "settings picks the launch settings the product declares (ui.launch_settings), and no others, with appearance always named when it declares one; " <>
-          "an app already running takes another window or appearance as it runs; in other settings it is stopped first with {{tool:ui_stop_app}}.",
+          "{{tool:ui_places}} says, before any app starts, what each product takes for both, with an example call. An app already running takes another window or appearance as it runs; in other settings it is stopped first with {{tool:ui_stop_app}}.",
         %{
           "product" => %{
             "type" => "string",
@@ -3385,14 +3398,14 @@ defmodule SymphonyElixir.Runner.UiTools do
           },
           "window" => %{
             "description" =>
-              "The window's size: the name of one the product declares (ui.window_sizes, as the pass's prompt lists them), or {width, height} in px. " <>
+              "The window's size: the name of one the product declares (ui.window_sizes, as {{tool:ui_places}} lists them), or {width, height} in px. " <>
                 "Required for a macOS or web app; a phone or a server has no window of its own to size, and takes none.",
             "anyOf" => @window_argument["anyOf"]
           },
           "settings" => %{
             "type" => "object",
             "additionalProperties" => %{"type" => "string"},
-            "description" => "Launch settings by name, each with its value, as the pass's prompt lists them (the product's ui.launch_settings)."
+            "description" => "Launch settings by name, each with its value, as {{tool:ui_places}} lists them (the product's ui.launch_settings)."
           }
         }
       )
@@ -3435,7 +3448,9 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_places",
-        "The app's named places, each with its params, and `showing`, the one open now. `{{tool:ui_open}}` opens one by name. With no app started yet, the places of each product you drive.",
+        "The app's named places, each with its params, and `showing`, the one open now. `{{tool:ui_open}}` opens one by name. " <>
+          "`start` is what {{tool:ui_start_app}} takes for the product: the sizes its window is made for, its launch settings, which of them must be named, and an example call. " <>
+          "With no app started yet, both for each product you drive: call it before the first start.",
         %{}
       )
 

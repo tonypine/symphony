@@ -523,7 +523,8 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert %{"product" => "Web", "platform" => "web", "adapter" => "web-fake", "places" => listed} = app
       assert Enum.map(listed, & &1["place"]) == ["busy", "home", "nowhere", "other"]
 
-      assert {%{"places" => ^listed, "showing" => [%{"place" => "home"}]}, true, state} = call!(state, "ui_places")
+      assert {%{"places" => ^listed, "showing" => [%{"place" => "home"}], "start" => start}, true, state} = call!(state, "ui_places")
+      assert [%{"name" => "data", "required" => false}] = start["settings"]
       assert {%{"place" => "other"} = opened, true, state} = call!(state, "ui_open", %{"place" => "other"})
       refute Map.has_key?(opened, "restarted")
       assert {%{"showing" => shown}, true, _state} = call!(state, "ui_places")
@@ -561,6 +562,30 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       no_parts = fn _workspace -> {:error, "parts is missing"} end
       refused = new_state(context, [placed_app()], %{}, rebuild_on_change: true, read_software: no_parts)
       assert {%{"error" => %{"code" => "invalid_params", "detail" => "parts is missing"}}, false, _state} = call!(refused, "ui_places")
+    end
+
+    test "come with what a start of each product takes, and its example is a first start that is right", context do
+      effect = %{env: %{}, arguments: [], route: nil, local_storage: %{}}
+      appearance = %{description: "Light or dark", values: %{"light" => effect, "dark" => effect}, pattern: nil, directory: nil, effect: nil}
+      target = %{base_url: "http://fixture.test", test_id_attribute: "data-cy"}
+      site = web("site", ui: %Ui{target: target, launch_settings: %{"appearance" => appearance}, window_sizes: %{"desktop" => {1440, 900}}})
+      phone = %Product{name: "droid", kind: :client, platform: :android, ui: %Ui{target: %{}}}
+      state = new_state(context, [site, phone], %{"site" => fixture(context)})
+
+      {%{"products" => [%{"product" => "site", "start" => start}, %{"product" => "droid", "start" => plain}], "next" => next}, true, state} = call!(state, "ui_places")
+
+      assert start == %{
+               "window" => %{"required" => true, "takes" => "site declares `desktop` (1440x900 px); or give {width, height} in px."},
+               "settings" => [%{"name" => "appearance", "description" => "Light or dark", "takes" => "one of `dark`, `light`", "required" => true}],
+               "example" => %{"product" => "site", "window" => "desktop", "settings" => %{"appearance" => "light"}}
+             }
+
+      assert plain == %{"settings" => [], "example" => %{"product" => "droid"}}
+      assert next =~ "with what its `start` says it takes"
+
+      {result, _state} = UiTools.call("ui_start_app", start["example"], state)
+      assert %{"success" => true, "output" => output} = result
+      assert Jason.decode!(output)["window"] == %{"width" => 1440, "height" => 900}
     end
 
     test "one that needs a launch setting the app runs without starts it again in it, and says so, once", context do

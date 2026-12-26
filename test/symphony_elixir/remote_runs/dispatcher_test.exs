@@ -1816,6 +1816,9 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
         assert section =~ "mcp__symphony__ui_start_app"
         assert section =~ "mcp__symphony__ui_look"
         assert section =~ "not a QA result"
+        # What the first start takes is read before it is made.
+        assert section =~ "What `mcp__symphony__ui_start_app` takes for each product (`mcp__symphony__ui_places` says it too"
+        assert section =~ ~r/  - `window`, the size it opens at, always named: .+\n  - Launch settings.+\n(.+\n)*  - For example `mcp__symphony__ui_start_app` `{"product":/
         refute spec.prompt =~ "{{tool"
         assert Dispatcher.finish(run_id) == :ok
       end

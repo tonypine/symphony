@@ -118,7 +118,7 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
       assert QaProducts.prompt_section(manifest) =~
                "**mac-app**, driven by `macos-appium`:\n  - `window`, the size it opens at, always named: mac-app declares `minimum` (1440x900 px), `desktop` (2460x1360 px); or"
 
-      assert QaProducts.prompt_section(manifest) =~ "  - Launch settings, the only ones `settings` takes:\n    - `api_fixtures`: "
+      assert QaProducts.prompt_section(manifest) =~ "  - Launch settings, the only ones `settings` takes, with `appearance` always named:\n    - `api_fixtures`: "
       assert QaProducts.prompt_section(manifest) =~ "  - `environment` of a verdict's step walked on it: `fixture` when"
       refute QaProducts.prompt_section(manifest) =~ "**gallery**"
 

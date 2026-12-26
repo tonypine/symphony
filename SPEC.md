@@ -2920,7 +2920,10 @@ The QA agent:
   platform; a picture keeps the screen's full resolution and MUST state its density and size apart.
 - `ui_start_app` MUST be told the window's size, for a product with a window of its own, and the
   appearance, for one that declares it. It MUST refuse a call that names none before anything
-  starts, naming the sizes the product declares, and MUST answer the size the window has.
+  starts, naming the sizes the product declares, and MUST answer the size the window has. An agent MUST be
+  told what a start takes before its first one, in any run that has the tools: `ui_places` answers, with no
+  app started, each product's window sizes, its launch settings with the values each takes, which of them
+  must be named, and an example call, and the prompt of a coding run with a web product says the same.
 - A picture MUST name what it shows: the app's `window`, a `crop` or the whole `screen`. A call that
   names none MUST be refused before anything is done, in words that name the choices; a window's
   picture MUST say what the app has open that it leaves out.
