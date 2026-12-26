@@ -372,7 +372,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
 
       # A site's memory leaves room for fewer than the four it is set to: the read says how many, and why.
       SavedEnvironments.save!("shop", "production", %{host_id: host_id, services: %{"site" => %{"memory_mb" => 4096}}})
-      assert row.()["fewer_places_reason"] =~ ~r/\Aset to 4 at once, 3 fit: 11059 MB reported, 4352 MB promised to its sites and their connector, 0 MB kept free, 2048 MB reserved for each\z/
+      assert row.()["fewer_places_reason"] =~ ~r/\Aset to 4 at once, 3 fit: 11059 MB reported, 4352 MB promised to its sites and their connector, 0 MB kept free, 2048 MB guaranteed to each\z/
 
       assert %{"error" => %{"code" => "invalid_settings", "message" => "Tickets can't be more than what runs at once."}} =
                %{tickets: 5} |> limits.(control_token()) |> json_response(422)

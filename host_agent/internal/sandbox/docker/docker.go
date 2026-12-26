@@ -1,6 +1,6 @@
 // Package docker is the Linux host's sandbox driver: a ticket's sandbox is a container,
-// symphony-sbx-<ticket>, from the run image, with the run's CPU and memory limits, its own volume
-// for /work (the ticket's workspace) and its own internal network, whose only way out is the
+// symphony-sbx-<ticket>, from the run image, with the run's CPU and memory limits, its own volumes
+// for what its runs leave (folders.go: the workspace /work, the home folder and /tmp) and its own internal network, whose only way out is the
 // host agent's egress proxy on the network's gateway (HTTPS_PROXY). An internal network still
 // reaches the host's own addresses, so a firewall fence (iptables, INPUT) lets the network reach
 // the host only at the proxy; a host without iptables makes no sandbox. The packages a run installs
@@ -182,9 +182,8 @@ func (d *Driver) HeavySteps() *heavy.Queue { return &d.heavySteps }
 
 func containerName(ticket string) string { return "symphony-sbx-" + ticket }
 func networkName(ticket string) string   { return containerName(ticket) + "-net" }
-func volumeName(ticket string) string    { return containerName(ticket) + "-work" }
 
-// Create makes the ticket's container, its volume and its network, or finds them; starts the
+// Create makes the ticket's container, its volumes and its network, or finds them; starts the
 // container when it is not running, and sets its egress to spec's allowlist. A container it finds
 // whose runner is not running is given its slot again (spec.Limits) and loses any app services an
 // earlier run left.
@@ -212,14 +211,18 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 	}
 	reused := container != nil
 	// A sandbox made from another image (an older run image), or before what every sandbox now has
-	// (a cache's mount, the package cache's address), is made again: the ticket's workspace is in its volume, which stays. Not while its
-	// runner still answers (the agent restarted under a live run): that run keeps the sandbox.
+	// (a cache's mount, the package cache's address), is made again: what the ticket's runs left is in its
+	// volumes (keptFolders), which stay. Not while its runner still answers (the agent restarted under a
+	// live run): that run keeps the sandbox.
 	if reused && container.outdated(spec.Image) {
 		state, err := d.Health(ctx, box)
 		if err != nil {
 			return box, err
 		}
 		if state != sandbox.StateRunning {
+			if err := moveFoldersToVolumes(ctx, ticket, spec.Image, container); err != nil {
+				return box, fmt.Errorf("the ticket's sandbox has to be made again, and what its last runs left in it could not be kept: %w", err)
+			}
 			if _, err := run(ctx, nil, nil, "rm", "-f", containerName(ticket)); err != nil {
 				return box, err
 			}
@@ -257,6 +260,9 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		}
 		if container == nil {
 			return box, fmt.Errorf("container %s is gone", containerName(ticket))
+		}
+		if err := forgetEndedProcesses(ctx, box); err != nil {
+			return box, err
 		}
 	}
 	d.agentMu.Lock()
@@ -386,7 +392,7 @@ func commentIs(fields []string, comment string) bool {
 
 func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress string) error {
 	ticket := spec.SandboxKey()
-	if _, err := run(ctx, nil, nil, "volume", "create", "--label", "symphony.ticket="+ticket, volumeName(ticket)); err != nil {
+	if err := createVolumes(ctx, ticket, keptFolders); err != nil {
 		return err
 	}
 	// Only the host's root reaches the folders; inside, the runner's user (whose uid the host
@@ -406,9 +412,11 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 	args = append(append(args, limitArgs(spec.Limits)...), groupArgs(spec.Limits)...)
 	args = append(args,
 		"--network", networkName(ticket),
-		"--mount", "type=volume,src="+volumeName(ticket)+",dst="+workDir,
 		"--mount", "type=bind,src="+control+",dst="+controlDir,
 	)
+	for _, folder := range keptFolders {
+		args = append(args, folder.mountArgs(ticket)...)
+	}
 	if err := os.MkdirAll(d.AdapterRoot, 0o755); err != nil {
 		return err
 	}
@@ -657,7 +665,7 @@ func (d *Driver) Stop(ctx context.Context, box sandbox.Sandbox) error {
 }
 
 // Remove tells the runner to cancel, then deletes the container, its app services, its network, its
-// volume and its control folder, and takes its egress away. The host's caches stay: other tickets share them.
+// volumes and its control folder, and takes its egress away. The host's caches stay: other tickets share them.
 func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 	ticket := box.Key
 	if err := sandbox.CheckName(ticket); err != nil {
@@ -678,11 +686,15 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 	}
 	// Services that would not go do not keep the rest: what is left is removed, and the error said.
 	servicesErr := (appServices{ticket: ticket}).removeServices(ctx)
-	for _, args := range [][]string{
+	removals := [][]string{
 		{"rm", "-f", "-v", containerName(ticket)},
+		{"rm", "-f", carrierName(ticket)},
 		{"network", "rm", networkName(ticket)},
-		{"volume", "rm", volumeName(ticket)},
-	} {
+	}
+	for _, folder := range keptFolders {
+		removals = append(removals, []string{"volume", "rm", folder.volume(ticket)})
+	}
+	for _, args := range removals {
 		if _, err := run(ctx, nil, nil, args...); err != nil && !isMissing(err) {
 			return errors.Join(servicesErr, err)
 		}
@@ -740,6 +752,8 @@ type containerState struct {
 		CgroupParent string `json:"CgroupParent"`
 	} `json:"HostConfig"`
 	Mounts []struct {
+		Type        string `json:"Type"`
+		Source      string `json:"Source"`
 		Destination string `json:"Destination"`
 	} `json:"Mounts"`
 	NetworkSettings struct {
@@ -760,7 +774,8 @@ func (c containerState) mounts(destination string) bool {
 }
 
 // outdated says whether the container was made from another image than image, or lacks a mount or
-// the variable every sandbox now has. One without the variable may mount a folder that
+// the variable every sandbox now has. One that lacks only a volume of keptFolders stays until it is made again for
+// another reason: moveFoldersToVolumes fills them then. One without the variable may mount a folder that
 // RemoveLockfileCaches removed, and Docker starts no container whose bind source is gone.
 func (c containerState) outdated(image string) bool {
 	return c.Config.Image != image || !c.mounts(runnersDir) || !c.mounts(miseSharedDir) || !c.hasVariable(packagecache.Variable)

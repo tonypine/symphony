@@ -55,6 +55,15 @@ test("a name alone is any ARIA role with that name; a list item is also named by
   assert.ok(written.includes("(page.role(listitem, hidden) & page.text(Item 30))"));
 });
 
+test("a part of a name is one the element's own contains, in any case, wherever a whole name is asked", () => {
+  const written = locatorOf(recordingScope(), { name: "Item" }, { testIdAttribute: "data-testid", partOfName: true }).written;
+  for (const role of Object.values(ARIA_ROLES).flat()) assert.ok(written.includes(`page.role(${role}, Item)`) && written.includes(`page.role(${role}, Item, hidden)[not visible]`), role);
+  assert.ok(written.includes("(page.role(listitem, hidden) & page.text(Item containing))"));
+  assert.ok(written.includes("(page.label(Item) | page.title(Item))"));
+  assert.ok(written.includes("(page.locator(xpath=.//summary[not(@role)]) & page.text(Item containing))"));
+  assert.ok(!written.includes("exact"));
+});
+
 test("a test id is getByTestId, a text alone the innermost elements that contain it, and the fields of one find all hold", () => {
   const scope = recordingScope();
   assert.equal(locatorOf(scope, { test_id: "save" }).written, "page.testId(save)");
@@ -68,21 +77,21 @@ test("a test id is getByTestId, a text alone the innermost elements that contain
   assert.equal(locatorOf(scope, {}).written, "page.locator(*)");
 });
 
-test("the element engine resolves a page id to its element while it is in the page, under the root", () => {
+test("the element engine resolves a handle to its element while it is in the page, under the root", () => {
   const inside = { isConnected: true };
   const gone = { isConnected: false };
   const root = { contains: (node) => node === inside };
-  globalThis.window = { __symphonyElements: { elements: new Map([[1, inside], [2, gone]]) } };
+  globalThis.window = { __symphonyElements: { elements: new Map([["3.1", inside], ["3.2", gone]]) } };
   globalThis.document = {};
   try {
     const engine = elementEngine();
-    assert.equal(engine.query(root, "1"), inside);
-    assert.deepEqual(engine.queryAll(root, "2"), []);
-    assert.deepEqual(engine.queryAll(globalThis.document, "1"), [inside]);
-    assert.deepEqual(engine.queryAll({ contains: () => false }, "1"), []);
+    assert.equal(engine.query(root, "3.1"), inside);
+    assert.deepEqual(engine.queryAll(root, "3.2"), []);
+    assert.deepEqual(engine.queryAll(globalThis.document, "3.1"), [inside]);
+    assert.deepEqual(engine.queryAll({ contains: () => false }, "3.1"), []);
   } finally {
     delete globalThis.window;
     delete globalThis.document;
   }
-  assert.equal(elementLocator(recordingScope(), 7).written, "page.locator(symphony-element=7)");
+  assert.equal(elementLocator(recordingScope(), "3.7").written, "page.locator(symphony-element=3.7)");
 });

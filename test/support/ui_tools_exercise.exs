@@ -409,7 +409,7 @@ defmodule SymphonyElixir.UiToolsExercise do
     [
       call("ui_find", %{}, {:refused, ["was not told which element", "For example mcp__symphony__ui_find"]}),
       call("ui_find", %{"label" => "Save"}, {:refused, ["takes no `label`", "For example mcp__symphony__ui_find"]}),
-      call("ui_find", %{"test_id" => "no-such-element"}, {:refused, ["no-such-element"]}),
+      call("ui_find", %{"test_id" => "no-such-element"}, :answer, effect: {:finds_none, "no-such-element"}),
       call("ui_find", subject.element, :answer, find: :element),
       call("ui_find", subject.other, :answer, find: :other),
       call("ui_read", &%{"handle" => &1.element["handle"]}),
@@ -773,6 +773,11 @@ defmodule SymphonyElixir.UiToolsExercise do
     if text in [held["value"], held["text"]], do: [], else: ["the field holds #{inspect(held["value"] || held["text"])}, not #{inspect(text)}"]
   end
 
+  # That nothing matches is an empty list, and the words name what was asked for.
+  defp effect({:finds_none, asked}, %{answer: answer}) do
+    if answer["elements"] == [] and String.contains?(answer["none"] || "", asked), do: [], else: ["it does not say that nothing matches #{asked}: #{inspect(answer)}"]
+  end
+
   # The app that runs is the feed's release, and it was not before.
   defp effect({:updated, versions}, %{answer: answer, run: run}) do
     %{"n" => %{"version" => before}, "n1" => %{"version" => offered}} = run.context.workspace |> Path.join(versions) |> File.read!() |> Jason.decode!()
@@ -819,7 +824,7 @@ defmodule SymphonyElixir.UiToolsExercise do
   # The element as the app shows it now; an empty map when it shows none.
   defp element_of(run, locator) do
     case request!(run.socket, "effect", "ui_find", locator) do
-      {false, text} -> text |> decode() |> Map.get("elements", [%{}]) |> hd()
+      {false, text} -> text |> decode() |> Map.get("elements", []) |> List.first(%{})
       {true, _refusal} -> %{}
     end
   end

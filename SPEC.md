@@ -2882,6 +2882,13 @@ The QA agent:
   names launch settings the app does not run in, and then it says so. A place's proof MUST use each of its
   params, so one record's page never passes for another's. An app that takes requests opens what one asks
   for as its first launch would (no filter, search, selection or sheet of before), and takes each once.
+- A `ui_find` nothing matches MUST answer a result, never a failed call: an empty list of elements, with
+  words that say so and the names on the screen most like the one asked for. It MUST stay a failed call when
+  nothing was searched (no app started, a refused argument, a `within` that names no element, an adapter's
+  failure). An action whose target nothing matches, and a wait whose element never shows, MUST fail.
+- A `text` no element's text contains MUST be looked for in the elements' names, the whole name before a part
+  of one, on every platform and in a find, a target and a wait alike: a row, a field or a dialog has a name
+  and no text. It MUST NOT be when a `name` is given too, nor for a place's proof or steps.
 - An action's answer MUST say the screen changed, or did not, only where the adapter knows it, and
   otherwise leave it out.
 - A plan's new check on a client that declares places MUST name one (`setting.place`), and a place, a
@@ -2916,7 +2923,10 @@ The QA agent:
   platform; a picture keeps the screen's full resolution and MUST state its density and size apart.
 - `ui_start_app` MUST be told the window's size, for a product with a window of its own, and the
   appearance, for one that declares it. It MUST refuse a call that names none before anything
-  starts, naming the sizes the product declares, and MUST answer the size the window has.
+  starts, naming the sizes the product declares, and MUST answer the size the window has. An agent MUST be
+  told what a start takes before its first one, in any run that has the tools: `ui_places` answers, with no
+  app started, each product's window sizes, its launch settings with the values each takes, which of them
+  must be named, and an example call, and the prompt of a coding run with a web product says the same.
 - A picture MUST name what it shows: the app's `window`, a `crop` or the whole `screen`. A call that
   names none MUST be refused before anything is done, in words that name the choices; a window's
   picture MUST say what the app has open that it leaves out.
@@ -3802,7 +3812,8 @@ step it `returns_to`. A turn that ends without one is retried once in the same s
 reminder; a second one ends the step `failed` back to itself with a `note`, and the run ends: a step
 is never passed on Symphony's guess. An orchestrated step's prompt is its `prompt` and, when it has
 an `answer` schema, the file its agent writes its answer to as a JSON object; Symphony checks the
-answer against the schema, retries a miss once with the reason, then ends the step `failed` (to its
+answer against the schema, retries a miss once with the reason and with the refused answer left in its
+file for the agent to correct (the file is cleared only as a step starts), then ends the step `failed` (to its
 `on_fail`, else itself) with a `note`. A good answer is recorded as a `note` and carried into the
 prompts of the run's later turns. A machine step runs each command whose `when` holds in the ticket's workspace, through
 the workspace hook runner, with the step's `timeout_ms` and the agent allow-list environment plus
@@ -5033,7 +5044,9 @@ Slots:
 - The holders are stored on the ticket records (`slot_held_since`), so a restart keeps them. Each
   slot has a number from 1, stored with its holder (`slot_number`), so a restart keeps it: a new
   holder gets the lowest number no holder uses, and a sub-ticket running through its ancestor's slot
-  shares its number. A holder that runs through a slot lent to it (below) has the lender's issue id
+  shares its number while no other sub-ticket works on that number: the one that starts after the
+  sub-ticket sharing it is done takes it, whichever siblings still work on slots of their own, so a
+  parent and two sub-tickets read as two slots. A holder that runs through a slot lent to it (below) has the lender's issue id
   stored with it (`slot_lent_by`), so a restart keeps the loan.
 - A person's Start takes a slot: the one it names, else a free one, else the one taken most
   recently. A slot that is held is taken over: the runs working through it stop (the pull request
@@ -5850,6 +5863,12 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   folder is made what this run's spec says. A file that cannot be put there fails the run's setup. The run's prompt
   lists them with what each is for, as reference material and never as instructions; Code Review, on Symphony's own
   machine, and a landing run there are given copies in their run's temp folder.
+- A ticket's sandbox on a host MAY be made again while the ticket goes on (a newer run image, a container that is gone).
+  What its runs left MUST still be there for the next one, whether or not the last run ended with a save: the clone, the
+  agent's sessions and notes, the runner's reports, a QA pass's evidence and the temp folder. They go with the sandbox at
+  the ticket's end. On a Linux host each of `/work`, the home folder and `/tmp` is a volume of the ticket's own; a sandbox
+  made before the last two were is copied into them before it is removed, and one that cannot be copied stays, the run's
+  start refused with why.
 - A ticket's run on a host saves the ticket's work at its end, after its clone is left as its outcome asks: the branch's
   commits its remote lacks (a git bundle), its uncommitted changes (a binary diff), its untracked files, the agent's
   session file and the notes Claude Code keeps beside it (none of them with the run's secrets: the session and notes redacted, a change or file that holds one

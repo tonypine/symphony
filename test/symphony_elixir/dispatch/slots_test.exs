@@ -223,6 +223,21 @@ defmodule SymphonyElixir.Dispatch.SlotsTest do
     }
     @parents %{"borrower" => "lender", "late" => "lender", "leaf" => "borrower"}
 
+    test "shared_number/4 is the slot owner's number while no ticket but the ones it runs through works on it" do
+      parents = %{"a" => "e", "b" => "e", "leaf" => "m", "m" => "e"}
+      holders = %{"e" => %{slot: 2}, "b" => %{slot: 1}}
+
+      # The epic's number has no sub-ticket on it: the next one takes it, though a sibling works on its own.
+      assert Slots.shared_number("a", holders, ["e", "b"], parents) == 2
+      # A sibling works on the epic's number: the next one takes a slot of its own.
+      assert Slots.shared_number("a", Map.put(holders, "b", %{slot: 2}), ["e", "b"], parents) == nil
+      # The tickets it runs through hold that number too, and it may hold one itself.
+      assert Slots.shared_number("leaf", Map.merge(holders, %{"m" => %{slot: 2}, "leaf" => %{slot: 3}}), ["e", "m", "b", "leaf"], parents) == 2
+      # It runs through no ticket's slot, or the owner's number is not known.
+      assert Slots.shared_number("t", holders, ["e", "b"], parents) == nil
+      assert Slots.shared_number("a", %{"e" => %{}}, ["e"], parents) == nil
+    end
+
     test "shares_lent_slot?/2 is a holder with the lender's number that took it after the lender" do
       assert Slots.shares_lent_slot?(@holders["borrower"], @holders["lender"])
       refute Slots.shares_lent_slot?(@holders["lender"], @holders["borrower"])

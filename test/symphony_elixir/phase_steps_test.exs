@@ -2499,7 +2499,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert PhaseSteps.prompt_section(layout_step(), nil, %{}, nil) =~ "to `the answer file`"
 
       assert PhaseSteps.prompt_section(layout_step(), nil, %{answer_error: "the answer is not JSON"}, nil) =~
-               "Your last answer was refused: the answer is not JSON. Write it again"
+               "Your last answer was refused: the answer is not JSON. The file is as you left it: read it and correct it there, or write the whole answer again, before you end this turn;"
 
       # One with no answer says nothing of a file.
       refute PhaseSteps.prompt_section(%Step{id: "triage", title: "Triage", mode: "orchestrated", prompt: "Sort.", answer: %{}}, nil, %{}, nil) =~ "JSON"

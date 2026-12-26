@@ -401,7 +401,7 @@ defmodule SymphonyElixir.Orchestrator do
     kept_host_runs = HostRun.kept()
     # Before a run is taken back or the first tick: which holder runs through whose slot, loans
     # included, as the Symphony before this one knew it.
-    state = refresh_slot_parents(state, [])
+    state = state |> refresh_slot_parents([]) |> share_owner_numbers()
     mark_interrupted_runs_for_configured_repos(repo_key, Enum.map(kept_host_runs, & &1.run_id))
     # Once, before anything reads a ticket's events: the messages an older Symphony recorded from
     # Linear descriptions are deleted (`SymphonyElixir.TicketEvents.EchoCleanup`).
@@ -5550,6 +5550,10 @@ defmodule SymphonyElixir.Orchestrator do
   @spec hydrate_slot_holders_for_test() :: map()
   def hydrate_slot_holders_for_test, do: hydrate_slot_holders()
 
+  @doc false
+  @spec share_owner_numbers_for_test(State.t()) :: State.t()
+  def share_owner_numbers_for_test(%State{} = state), do: share_owner_numbers(state)
+
   # A ticket takes a slot as its run is dispatched; one that holds it already keeps it, with the time
   # it took it and its number. Its run's end leaves it there: only `release_slot/3` takes it away. A
   # new holder takes the number it is given (a person's Start naming a slot), else its ancestor's when
@@ -5590,16 +5594,34 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   # The number of the slot `issue_id` takes: its slot owner's when it runs through an ancestor's slot
-  # no other sub-ticket uses, else the lowest number no holder uses.
+  # no other sub-ticket works on (`Slots.shared_number/4`), else the lowest number no holder uses.
   defp slot_number_for(%State{} = state, issue_id) do
     occupied = state |> occupied_slot_ids() |> MapSet.delete(issue_id)
-    parents = state.slot_parents || %{}
 
-    shared =
-      if Slots.through(issue_id, occupied, parents) && Slots.cost(issue_id, occupied, parents) == 0,
-        do: slot_number(state, Slots.owner(issue_id, occupied, parents))
+    Slots.shared_number(issue_id, state.slot_holders, occupied, state.slot_parents || %{}) ||
+      Slots.free_number(for {_id, %{slot: number}} <- state.slot_holders, is_integer(number), do: number)
+  end
 
-    shared || Slots.free_number(for {_id, %{slot: number}} <- state.slot_holders, is_integer(number), do: number)
+  # Once, at Symphony's start: a holder whose number is above the slot count while no sub-ticket works
+  # on its slot owner's number takes that number. A Symphony before this rule gave a new number to
+  # the sub-ticket that started after the one sharing its parent's slot was done, so a parent and two
+  # sub-tickets read as three slots of two.
+  defp share_owner_numbers(%State{} = state) do
+    total = max_total(state)
+
+    state.slot_holders
+    |> Enum.filter(fn {_issue_id, holder} -> is_integer(Map.get(holder, :slot)) and holder.slot > total end)
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.reduce(state, fn {issue_id, holder}, state ->
+      case Slots.shared_number(issue_id, state.slot_holders, occupied_slot_ids(state), state.slot_parents || %{}) do
+        nil ->
+          state
+
+        number ->
+          persist_slot_holder(issue_id, holder.since, number, Map.get(holder, :lent_by))
+          %{state | slot_holders: Map.put(state.slot_holders, issue_id, Map.put(holder, :slot, number))}
+      end
+    end)
   end
 
   # The number of the slot `issue_id` holds, nil when it holds none or none is known.

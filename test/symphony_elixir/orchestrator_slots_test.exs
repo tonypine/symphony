@@ -427,6 +427,54 @@ defmodule SymphonyElixir.OrchestratorSlotsTest do
       assert Orchestrator.available_slots_for_test(freed) == 1
     end
 
+    test "the sub-ticket that starts after the one sharing the epic's slot is done takes the epic's slot number, not a number above the count", ctx do
+      write_slots_workflow!(ctx, max_concurrent_agents: 2)
+      epic = recorded(epic("e", "MT-E", [{"a", "MT-A", "Todo"}, {"b", "MT-B", "Todo"}, {"c", "MT-C", "Todo"}]))
+      a = recorded(sub("a", "MT-A", "Todo", "MT-E"))
+      b = recorded(sub("b", "MT-B", "Todo", "MT-E"))
+      c = recorded(sub("c", "MT-C", "Todo", "MT-E"))
+      tracked([epic, a, b, c])
+
+      state = orchestrator_state(2) |> holding(epic) |> numbered(epic, 1)
+      two = Orchestrator.dispatch_chosen_issues_for_test([epic, a, b], state)
+      assert %{"e" => %{slot: 1}, "a" => %{slot: 1}, "b" => %{slot: 2}} = two.slot_holders
+
+      # MT-A is done: MT-B keeps the extra slot it took, and the epic's own number has no sub-ticket on it.
+      epic = recorded(epic("e", "MT-E", [{"a", "MT-A", "Done"}, {"b", "MT-B", "In Progress"}, {"c", "MT-C", "Todo"}]))
+      recorded(sub("a", "MT-A", "Done", "MT-E"))
+      b = recorded(sub("b", "MT-B", "In Progress", "MT-E"))
+      tracked([epic, b, c])
+      one = Orchestrator.release_slots_for_test(%{two | running: Map.delete(two.running, "a")}, [epic, b, c], true)
+      assert Enum.sort(Map.keys(one.slot_holders)) == ["b", "e"]
+
+      next = Orchestrator.dispatch_chosen_issues_for_test([epic, b, c], one)
+      assert %{"e" => %{slot: 1}, "b" => %{slot: 2}, "c" => %{slot: 1}} = next.slot_holders
+      assert Orchestrator.available_slots_for_test(next) == 0
+    end
+
+    test "at the start, a sub-ticket stored with a number above the count takes its epic's number when no sub-ticket works on it", ctx do
+      write_slots_workflow!(ctx, max_concurrent_agents: 2)
+      epic = recorded(epic("e", "MT-E", [{"b", "MT-B", "In Progress"}, {"c", "MT-C", "In Progress"}]))
+      b = recorded(sub("b", "MT-B", "In Progress", "MT-E"))
+      c = recorded(sub("c", "MT-C", "In Progress", "MT-E"))
+      other = recorded(issue("t", "MT-T", "In Progress"))
+      parents = %{"b" => "e", "c" => "e"}
+
+      held = orchestrator_state(2) |> holding(epic) |> holding(b) |> holding(c)
+      stored = held |> numbered(epic, 2) |> numbered(b, 1) |> numbered(c, 3)
+      shared = Orchestrator.share_owner_numbers_for_test(%{stored | slot_parents: parents})
+      assert %{"e" => %{slot: 2}, "b" => %{slot: 1}, "c" => %{slot: 2}} = shared.slot_holders
+      assert %{"c" => %{slot: 2}} = RunStore.slot_holders()
+
+      # A number above the count that is the ticket's own (the count was lowered), or whose epic's
+      # number a sibling works on, stays.
+      own = orchestrator_state(2) |> holding(other) |> numbered(other, 3)
+      assert Orchestrator.share_owner_numbers_for_test(own).slot_holders == own.slot_holders
+
+      taken = stored |> numbered(b, 2) |> Map.put(:slot_parents, parents)
+      assert Orchestrator.share_owner_numbers_for_test(taken).slot_holders == taken.slot_holders
+    end
+
     test "when the epic at the top has no sub-ticket ready, the extra slot goes to the next ticket down that can start", ctx do
       write_slots_workflow!(ctx, max_concurrent_agents: 2)
       recorded(issue("x", "MT-X", "Code Review"))
@@ -1266,6 +1314,8 @@ defmodule SymphonyElixir.OrchestratorSlotsTest do
   defp restarted(max_total \\ 1), do: %{orchestrator_state(max_total) | slot_holders: Orchestrator.hydrate_slot_holders_for_test()}
 
   defp stored(issue_id), do: issue_id |> RunStore.get_ticket_state() |> TicketState.normalize()
+
+  defp numbered(state, %Issue{id: issue_id}, number), do: %{state | slot_holders: Map.update!(state.slot_holders, issue_id, &Map.put(&1, :slot, number))}
 
   defp holding(state, %Issue{} = issue) do
     %{state | slot_holders: Map.put(state.slot_holders, issue.id, %{identifier: issue.identifier, state: issue.state, repo_key: "default", since: @since})}

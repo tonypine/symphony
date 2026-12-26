@@ -156,7 +156,7 @@ defmodule SymphonyElixir.Infrastructure.VmLimits do
             {limits.kept_for_github > limits.github_jobs, "Can't keep more for GitHub jobs than it takes."},
             {limits.places > 0 and limits.heavy_steps == 0, "At least one build or test step must run at a time."},
             {limits.place_reserve_mb == 0, "Each ticket or job needs memory."},
-            {limits.place_max_mb < limits.place_reserve_mb, "The most a GitHub job may use can't be less than what is reserved for each."},
+            {limits.place_max_mb < limits.place_reserve_mb, "The most a GitHub job may use can't be less than what is guaranteed to each."},
             {memory_mb(size) != nil and needed_mb(limits) > memory_mb(size), too_little_memory(limits, size)}
           ],
           do: error
@@ -189,7 +189,7 @@ defmodule SymphonyElixir.Infrastructure.VmLimits do
   defp label(:github_jobs), do: "GitHub jobs"
   defp label(:kept_for_github), do: "What is kept for GitHub jobs"
   defp label(:heavy_steps), do: "Builds and test steps at once"
-  defp label(:place_reserve_mb), do: "The memory reserved for each"
+  defp label(:place_reserve_mb), do: "The memory guaranteed to each"
   defp label(:place_max_mb), do: "The most memory a GitHub job may use"
   defp label(:free_memory_floor_mb), do: "The memory left free"
 end

@@ -59,7 +59,7 @@
     "ui_appearance.reduced_motion": { "method": "appearance", "param": "reduced_motion", "group": "window", "description": "appearance with reduced_motion: ask for reduced motion (true) or none (false), as the system setting does." }
   },
   "errors": {
-    "stale": { "number": -32001, "description": "The handle belongs to an earlier view, or its element is no longer in the view (a closed menu's item, a removed row): find it again. Never retried silently." },
+    "stale": { "number": -32001, "description": "The element the handle names is no longer in the view (a closed menu's item, a removed row, a page another took the place of), or, where the platform can't tell an element of an earlier view from one of this view, the view changed: find it again. Never retried silently." },
     "not_found": { "number": -32002, "description": "Nothing matches the locator, or the location does not exist." },
     "timeout": { "number": -32003, "description": "The app did not answer within the adapter's bound." },
     "gap": { "number": -32004, "description": "The adapter declares this tool limited away or unsupported." },
@@ -70,7 +70,7 @@
     "adapter_fault": { "number": -32603, "description": "The adapter itself failed." }
   },
   "definitions": {
-    "handle": { "type": "string", "minLength": 1, "description": "Opaque; valid for one view generation." },
+    "handle": { "type": "string", "minLength": 1, "description": "Opaque; good for as long as its element is in the app, or, where the platform can't tell the element itself, until the view changes." },
     "role": {
       "enum": ["button", "link", "textbox", "checkbox", "switch", "menu", "menuitem", "list", "listitem", "row", "cell", "tab", "dialog", "image", "heading", "text", "group", "window", "other"]
     },
@@ -392,7 +392,7 @@
     "find_params": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Each field given must hold. A name and a test id are the whole one, case-sensitive, never a part of it. A text is contained in the element's text, white space collapsed and case ignored; with whole_text_only it is the element's whole text, case-sensitive.",
+      "description": "Each field given must hold. A name and a test id are the whole one, case-sensitive, never a part of it. A text is contained in the element's text, white space collapsed and case ignored, and one no element's text has is the element's whole name, else contained in it (never beside a name); with whole_text_only it is the element's whole text, case-sensitive.",
       "anyOf": [{ "required": ["role"] }, { "required": ["name"] }, { "required": ["test_id"] }, { "required": ["text"] }],
       "properties": {
         "role": { "$ref": "#/definitions/role" },

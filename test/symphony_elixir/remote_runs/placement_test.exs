@@ -773,7 +773,7 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     {:ok, _host} = Infrastructure.report_host(host_id, %{status: "live", services: %{}, machine: %{}, capacity: capacity})
   end
 
-  # A Linux VM whose limits a person set while it had 12 GB (3 GB reserved for each place, 1 GB kept free) and that has
+  # A Linux VM whose limits a person set while it had 12 GB (3 GB guaranteed to each place, 1 GB kept free) and that has
   # `ram_gb` now.
   defp shared_host!(name, ram_gb, limits) do
     host_id = host!(name, "linux", 2, 0)

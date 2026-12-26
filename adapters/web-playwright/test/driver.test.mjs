@@ -133,8 +133,9 @@ test("a Chromium that cannot start is the host's environment fault", async () =>
   });
 });
 
-test("a handle of an earlier view is stale and a call before start finds no app", async () => {
-  const driver = await driverWith(fakePlaywright());
+test("a handle the page does not know is stale and a call before start finds no app", async () => {
+  const playwright = tabbedPlaywright();
+  const driver = await driverWith(playwright);
 
   await assert.rejects(driver.read({ handle: "1.1" }), (error) => error.code === "app_crashed");
   await driver.start({ target: { base_url: "http://127.0.0.1:4173" } });
@@ -165,7 +166,7 @@ test("the logs of a page that never yields are the lines it printed so far", asy
 
 test("look at the window is the viewport; at a crop, the part of it on the page; each says the region it shows, the screen's density and the file's size", async () => {
   // The page's density when asked for it, where it is in the window, else its tree.
-  const evaluate = async (asked) => (String(asked).includes("devicePixelRatio") ? 2 : String(asked).includes("pageTop") ? { x: 0, y: 0, width: 1280, height: 3000 } : { id: 1, role: "window", name: null, test_id: null, text: null, value: null, states: [], frame: { x: 0, y: 0, width: 1280, height: 800 } });
+  const evaluate = async (asked) => (String(asked).includes("devicePixelRatio") ? 2 : String(asked).includes("pageTop") ? { x: 0, y: 0, width: 1280, height: 3000 } : { handle: "1.1", role: "window", name: null, test_id: null, text: null, value: null, states: [], frame: { x: 0, y: 0, width: 1280, height: 800 } });
   const playwright = fakePlaywright({ evaluate });
   const driver = await driverWith(playwright);
   await driver.start({ target: { base_url: "http://app.test" }, window: { width: 1280, height: 800 } });
@@ -191,7 +192,7 @@ test("a point outside the window is refused with the window's size, and no mouse
 
 test("a look asked for a preview has one when its picture is over 1568 pixels a side, the same shot at one pixel a CSS px; a smaller one, one at that density already, and one not asked have none", async () => {
   let density = 2;
-  const evaluate = async (asked) => (String(asked).includes("devicePixelRatio") ? density : { id: 1, role: "window", states: [], frame: {} });
+  const evaluate = async (asked) => (String(asked).includes("devicePixelRatio") ? density : { handle: "1.1", role: "window", states: [], frame: {} });
   const playwright = fakePlaywright({ evaluate });
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "web-playwright-"));
   const driver = createDriver({ playwright, evidenceDirectory });
@@ -217,7 +218,7 @@ test("a look asked for a preview has one when its picture is over 1568 pixels a 
 });
 
 test("the page opens at the size the start names, on a relaunch too; with none named, at the browser's own", async () => {
-  const evaluate = async (asked) => (String(asked).includes("devicePixelRatio") ? 2 : { id: 1, role: "window", states: [], frame: {} });
+  const evaluate = async (asked) => (String(asked).includes("devicePixelRatio") ? 2 : { handle: "1.1", role: "window", states: [], frame: {} });
   const playwright = fakePlaywright({ evaluate });
   const driver = await driverWith(playwright);
   const sizes = () => playwright.calls.filter(([name]) => name === "newContext").map(([, , viewport]) => viewport);
@@ -350,11 +351,11 @@ function tabbedPlaywright() {
   const disabledButton = { getRootNode: () => ({ elementsFromPoint: () => [disabledButton] }) };
   const handleOf = (dom, extra = {}) => ({ evaluate: async (inPage, argument) => inPage(dom, argument), ...extra });
   const nodes = new Map([
-    [1, handleOf(Object.assign(new HTMLInputElement(), { type: "file" }), { setInputFiles: async (files) => calls.push(["setInputFiles", files.map((file) => [file.name, file.mimeType, file.buffer.toString()])]) })],
-    [2, handleOf(dropZone)],
-    [3, handleOf(select, { selectOption: async (values) => calls.push(["selectOption", values]) })],
+    ["0.1", handleOf(Object.assign(new HTMLInputElement(), { type: "file" }), { setInputFiles: async (files) => calls.push(["setInputFiles", files.map((file) => [file.name, file.mimeType, file.buffer.toString()])]) })],
+    ["0.2", handleOf(dropZone)],
+    ["0.3", handleOf(select, { selectOption: async (values) => calls.push(["selectOption", values]) })],
     [
-      4,
+      "0.4",
       handleOf(
         {},
         {
@@ -368,7 +369,7 @@ function tabbedPlaywright() {
       ),
     ],
     [
-      5,
+      "0.5",
       handleOf(
         {},
         {
@@ -382,7 +383,7 @@ function tabbedPlaywright() {
     ],
     // A disabled button, whose click Playwright waits out.
     [
-      6,
+      "0.6",
       handleOf(
         disabledButton,
         {
@@ -418,7 +419,7 @@ function tabbedPlaywright() {
         tab.blocked = null;
         return new Promise((answer) => (tab.released = () => answer(true)));
       },
-      evaluateHandle: async (_inPage, id) => ({ asElement: () => nodes.get(id) ?? null }),
+      evaluateHandle: async (_inPage, handle) => ({ asElement: () => (tab === tabs[0] ? nodes.get(handle) : null) ?? null }),
       bringToFront: async () => calls.push(["bringToFront", tabs.indexOf(tab)]),
       setViewportSize: async (size) => calls.push(["setViewportSize", tabs.indexOf(tab), size]),
       emulateMedia: async (media) => calls.push(["emulateMedia", tabs.indexOf(tab), media]),
@@ -542,6 +543,71 @@ test("tabs lists the tab a link opened, selects it as a new view, and closes it 
   await assert.rejects(driver.tabs({ action: "new" }), (error) => error.code === "invalid_params");
 });
 
+// A tab whose document is its root element alone, read by the page model itself: `shows` puts another document in it.
+function documentsPlaywright() {
+  const listeners = [];
+  const mainFrame = { url: () => "http://app.test/" };
+  let shown;
+  const inShown = (read) => {
+    const outside = { window: globalThis.window, document: globalThis.document };
+    Object.assign(globalThis, { window: shown.window, document: shown.document });
+    try {
+      return read(shown.root);
+    } finally {
+      Object.assign(globalThis, outside);
+    }
+  };
+  const nodeOf = (root) => ({ evaluate: async (inPage, args) => inShown(() => inPage(root, args)) });
+  const page = {
+    on: (event, listener) => listeners.push([event, listener]),
+    mainFrame: () => mainFrame,
+    url: () => "http://app.test/",
+    title: async () => "App",
+    goto: async () => ({ status: () => 200 }),
+    evaluate: async () => true,
+    evaluateHandle: async (inPage, handle) => {
+      const node = inShown(() => inPage(handle));
+      return { asElement: () => (node ? nodeOf(node) : null) };
+    },
+    locator: () => ({ evaluateAll: async (inPage, args) => inShown((root) => inPage([root], args)) }),
+  };
+  const context = { setDefaultTimeout: () => {}, newCDPSession: openProtocolSession, on: (_event, listener) => listener(page), newPage: async () => page, pages: () => [page], close: async () => {} };
+  const browser = { newBrowserCDPSession: openProtocolSession, newContext: async ({ viewport }) => (viewport === null ? unsized : context), close: async () => {} };
+  const shows = () => {
+    const root = { isConnected: true };
+    shown = { root, window: { innerWidth: 800, innerHeight: 600 }, document: { title: "App", documentElement: root } };
+    return shown;
+  };
+  shows();
+  const navigated = () => listeners.filter(([event]) => event === "framenavigated").forEach(([, listener]) => listener(mainFrame));
+  return { shows, navigated, page, selectors: { setTestIdAttribute: () => {}, register: async () => {} }, chromium: { launch: async () => browser } };
+}
+
+test("a handle is good while its element is in the page, whatever its address does, and names nothing in another document", async () => {
+  const playwright = documentsPlaywright();
+  const driver = await driverWith(playwright);
+  await driver.start({ target: { base_url: "http://app.test" } });
+  const shown = async () => (await driver.find({ role: "window" })).elements[0].handle;
+  const isStale = (error) => error.code === "stale" && /is no longer in the view; find the element again/.test(error.detail);
+
+  const first = await shown();
+  playwright.navigated();
+  assert.equal((await driver.read({ handle: first })).element.handle, first, "the address changed and the document stayed");
+  assert.equal(await shown(), first);
+
+  playwright.shows();
+  playwright.navigated();
+  await assert.rejects(driver.read({ handle: first }), isStale);
+  const second = await shown();
+  assert.notEqual(second, first, "the new document's first element never takes the old one's handle");
+  await assert.rejects(driver.read({ handle: first }), isStale);
+
+  const { root } = playwright.shows();
+  const third = await shown();
+  root.isConnected = false;
+  await assert.rejects(driver.read({ handle: third }), isStale);
+});
+
 // A page whose queries are Playwright's own: each getBy call builds a locator answering the
 // elements the test gives its query (an or answers either's, an and both's), and a find's locator
 // describes them in the page in one call, recorded with the query it was built from.
@@ -564,7 +630,7 @@ function queriedPlaywright(answers) {
   });
   const scoped = (prefix) => ({
     getByTestId: (id) => locator(`${prefix}testId(${id})`),
-    getByRole: (role, options = {}) => locator(`${prefix}role(${role}${options.name ? `, ${options.name}` : ""})`),
+    getByRole: (role, options = {}) => locator(`${prefix}role(${role}${options.name ? `, ${options.name}${options.exact ? "" : " in part"}` : ""})`),
     getByLabel: (label) => locator(`${prefix}label(${label})`),
     getByTitle: (title) => locator(`${prefix}title(${title})`),
   });
@@ -583,10 +649,10 @@ function queriedPlaywright(answers) {
   return { queries, evaluated, selectors: { setTestIdAttribute: () => {}, register: async () => {} }, chromium: { launch: async () => browser } };
 }
 
-const save = { role: "button", name: "Save", test_id: "save", text: "Save", value: null, states: ["enabled", "visible"], frame: { x: 0, y: 0, width: 10, height: 10 }, id: 4 };
+const save = { role: "button", name: "Save", test_id: "save", text: "Save", value: null, states: ["enabled", "visible"], frame: { x: 0, y: 0, width: 10, height: 10 }, handle: "0.4" };
 
 test("a find describes the first FIND_LIMIT elements its query matched, and says more matched", async () => {
-  const lines = Array.from({ length: FIND_LIMIT + 5 }, (_, index) => ({ ...save, role: "text", name: null, text: `Line ${index}`, id: 100 + index }));
+  const lines = Array.from({ length: FIND_LIMIT + 5 }, (_, index) => ({ ...save, role: "text", name: null, text: `Line ${index}`, handle: `0.${100 + index}` }));
   const playwright = queriedPlaywright({ "role(paragraph)": lines, "testId(save)": [save] });
   const driver = await driverWith(playwright);
   await driver.start({ target: { base_url: "http://app.test" } });
@@ -601,9 +667,9 @@ test("find is Playwright's own query, from the page or from the element it is fo
   const playwright = queriedPlaywright({
     "testId(save)": [save],
     "role(button, Save)": [save],
-    ":root": [{ ...save, role: "window", name: "App", id: 1 }],
-    "symphony-element=9": [{}],
-    "symphony-element=9 > role(button, Save)": [save],
+    ":root": [{ ...save, role: "window", name: "App", handle: "0.1" }],
+    "symphony-element=0.9": [{}],
+    "symphony-element=0.9 > role(button, Save)": [save],
   });
   const driver = await driverWith(playwright);
   await driver.start({ target: { base_url: "http://app.test" } });
@@ -611,7 +677,7 @@ test("find is Playwright's own query, from the page or from the element it is fo
   assert.deepEqual((await driver.find({ test_id: "save" })).elements.map(({ name, handle }) => [name, handle]), [["Save", "0.4"]]);
   assert.equal((await driver.find({ role: "button", name: "Save" })).elements[0].handle, "0.4");
   assert.equal((await driver.find({ role: "button", name: "Save", within: "0.9" })).elements[0].handle, "0.4");
-  assert.deepEqual(playwright.queries.map((query) => query.split(" | ")[0]), ["testId(save)", "role(button, Save)", "symphony-element=9 > role(button, Save)"]);
+  assert.deepEqual(playwright.queries.map((query) => query.split(" | ")[0]), ["testId(save)", "role(button, Save)", "symphony-element=0.9 > role(button, Save)"]);
   assert.deepEqual(new Set(playwright.evaluated), new Set(["describe_all"]), "a find's elements are described in one call");
 
   await assert.rejects(driver.find({ role: "button", name: "save" }), (error) => error.code === "not_found" && /"name":"save"/.test(error.detail));
@@ -619,6 +685,22 @@ test("find is Playwright's own query, from the page or from the element it is fo
   await assert.rejects(driver.find({ role: "window", name: "Other" }), (error) => error.code === "not_found");
   await assert.rejects(driver.find({ name: "Save", within: "0.8" }), (error) => error.code === "stale" && /0.8 is no longer in the view/.test(error.detail));
   await assert.rejects(driver.find({ name: "Save", within: "3.9" }), (error) => error.code === "stale");
+});
+
+test("a text no element has is looked for in the names, the whole one before a part, and never beside a name or as a whole text", async () => {
+  const row = (name, id) => ({ ...save, role: "row", name, test_id: null, text: null, handle: `0.${id}` });
+  const playwright = queriedPlaywright({
+    "role(row, Amostra)": [row("Amostra", 1)],
+    "role(row, Amostra in part)": [row("Amostra", 1), row("Amostra: obras", 2)],
+    "role(row, obras in part)": [row("Amostra: obras", 2)],
+  });
+  const driver = await driverWith(playwright);
+  await driver.start({ target: { base_url: "http://app.test" } });
+  const names = async (fields) => (await driver.find({ role: "row", ...fields })).elements.map((each) => each.name);
+
+  assert.deepEqual(await names({ text: "Amostra" }), ["Amostra"]);
+  assert.deepEqual(await names({ text: "obras" }), ["Amostra: obras"]);
+  for (const fields of [{ text: "licenc" }, { text: "Amostra", whole_text_only: true }, { text: "obras", name: "Amostra" }, { text: " " }]) await assert.rejects(names(fields), (error) => error.code === "not_found");
 });
 
 // A Playwright stand-in whose pages are a Storybook's: each story drawn, but for the one that fails.

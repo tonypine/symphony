@@ -1022,7 +1022,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
 
       for sentence <- [
             "linux-1 is full.",
-            "linux-2 is full (set to 3 at once, 1 fits: 10240 MB reported, 4352 MB promised to its sites and their connector, 0 MB kept free, 4096 MB reserved for each).",
+            "linux-2 is full (set to 3 at once, 1 fits: 10240 MB reported, 4352 MB promised to its sites and their connector, 0 MB kept free, 4096 MB guaranteed to each).",
             "linux-3 has 1 GB of memory free and a job needs 2.",
             "linux-4: Sysbox is not installed."
           ],

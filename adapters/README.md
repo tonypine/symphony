@@ -124,9 +124,17 @@ to `registry.yml`.
   `stale`, and a new find or look never answers a handle bound to the element that is gone.
 - An action answers once the platform answered it, and never before: a refusal that comes late is the
   call's error, with its reason. An action that gets no answer in time is a `timeout`.
-- A handle is valid for one view. After the view changes, the old handle answers `stale`; so does
-  one whose element left the view (a closed menu's item, a removed row). `not_found` is a locator
-  nothing matches, never a handle.
+- A handle is good for as long as its element is in the app, as far as the platform can tell the
+  element itself. The web can: a page keeps its elements, so a handle is good until its element is
+  removed or another page takes the page's place, and a change of the address that keeps the page
+  (`history.pushState`, a hash) ends none. macOS and Android can't: a handle stands for a place in the
+  page source, or for an id UiAutomator2 may find again by its query, and either may be another element in
+  another view. There every handle ends when the app is started or launched again and when a location, a
+  place or a catalog entry is opened, on Android also after a back and a change of the device or the appearance. A
+  handle that ended answers `stale`; so does, everywhere, one whose element left the view (a closed
+  menu's item, a removed row), never the element that took its place. `not_found` is a locator
+  nothing matches, never a handle; the runner then answers `ui_find` with an empty list, and refuses
+  an action's target or a wait.
 - `find` describes at most the first 20 elements its query matched (`FIND_LIMIT` in
   `lib/protocol.mjs`), with `more: true` when others matched too: ask the platform for no more
   than that where its query can stop early, and read their attributes with its bulk call where it
@@ -134,7 +142,10 @@ to `registry.yml`.
 - `find`'s `text` is contained in the element's text, white space collapsed and case ignored; the elements whose
   whole text it is come first, then the shorter text before the longer (android-appium orders so among the ones
   UiAutomator2 answered). With `whole_text_only` it is the whole text, case-sensitive: Symphony asks so for a
-  place's proof and steps, and first for an action's target. A name and a test id are always the whole one.
+  place's proof and steps, and first for an action's target. A text no element has is then looked for in the
+  names, in the platform's order: the elements whose whole name it is, else those whose name contains it. A row, a
+  field and a dialog have a name and no text, and whoever reads their words on the screen asks for them as a
+  text. Not beside a `name`, nor with `whole_text_only`. A name and a test id are always the whole one.
 - `start` answers the `appearance` the app opened in, the one it was given or the platform's own: the
   runner puts the app back in it when another product of the pass, or an earlier step, changed it.
 - An app that keeps its light and dark in its page's local storage, as its manifest says, is not switched by the
@@ -176,7 +187,7 @@ to `registry.yml`.
 An app's named places (the manifest's `ui.<platform>.places`) are opened, proved and listed by
 Symphony's shared code (`SymphonyElixir.UiDriver.PlaceOpening`) over the methods above: `open`,
 `find`, the actions and `status`. An adapter never hears of a place, so a new one has them all. The
-nearest names a `not_found` answers with are found there too (`SymphonyElixir.UiDriver.NearestNames`).
+nearest names told when nothing matches are found there too (`SymphonyElixir.UiDriver.NearestNames`).
 
 ## Capabilities
 

@@ -105,6 +105,17 @@ test("a find by text answers the whole text first, then the shorter before the l
   assert.deepEqual(found({ text: "Runs", whole_text_only: true }), ["Runs"]);
 });
 
+test("a text no element has is looked for in the names, the whole one before a part, and never beside a name or as a whole text", () => {
+  const boxes = ["Dark mode at night", "Dark mode"].map((title) => `<XCUIElementTypeCheckBox title="${title}"/>`).join("");
+  const app = parseSource(`<XCUIElementTypeApplication>${boxes}<XCUIElementTypeTextField label="" placeholderValue="Your name"/></XCUIElementTypeApplication>`);
+  const found = (wanted) => nodesMatching(app, wanted).map((node) => node.attributes.title ?? node.attributes.placeholderValue);
+  assert.deepEqual(found({ role: "checkbox", text: "Dark mode" }), ["Dark mode"]);
+  assert.deepEqual(found({ role: "checkbox", text: "dark" }), ["Dark mode at night", "Dark mode"]);
+  assert.deepEqual(found({ role: "textbox", text: "your" }), ["Your name"]);
+  assert.deepEqual(found({ text: "at night" }), ["Dark mode at night"]);
+  for (const wanted of [{ role: "row", text: "dark" }, { text: "Dark mode", whole_text_only: true }, { text: "dark", name: "Dark mode" }, { text: " " }]) assert.deepEqual(found(wanted), [], JSON.stringify(wanted));
+});
+
 test("a look's node is found again by its XPath narrowed by its identifier, else its label", () => {
   const all = flatten(parseSource(SOURCE));
   assert.equal(boundQueryOf(all[0]), ".");

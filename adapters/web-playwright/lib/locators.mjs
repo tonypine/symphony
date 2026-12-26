@@ -4,7 +4,8 @@
 // matches (named: a shown element's without includeHidden, as look names it), the test id through getByTestId and the text through
 // the text engine (text_engine.mjs), the innermost elements that contain it, or, beside another field, any that does. A name
 // and a test id match exactly: whole string, case-sensitive, white space trimmed and collapsed, as Playwright matches with
-// `exact: true`; so does a text with whole_text_only.
+// `exact: true`; so does a text with whole_text_only. With partOfName a name is contained in the element's, in any case:
+// where the driver looks for a text no element has.
 //
 // look's roles (page_model.mjs) follow the ARIA roles Playwright computes. Where an element has no
 // ARIA role, look still gives it one: a plain element with text of its own is a text, one with the
@@ -12,8 +13,8 @@
 // a button. Those are found by an XPath of the same rule (ROLE_OF_NO_ARIA_ROLE), named by their
 // label or title.
 //
-// A handle names an element by the id the page gave it (page_model.mjs); the selector engine
-// ELEMENT_ENGINE resolves that id to the element itself, so a find within a handle starts from
+// The page gives each element its handle (page_model.mjs); the selector engine
+// ELEMENT_ENGINE resolves it to the element itself, so a find within a handle starts from
 // that element and no other.
 
 import { textLocator } from "./text_engine.mjs";
@@ -78,11 +79,11 @@ function roleOfNoAriaRole(role, testIdAttribute) {
 
 export const ELEMENT_ENGINE_NAME = "symphony-element";
 
-// The selector engine that resolves an element's page id to the element, when it is still in the
+// The selector engine that resolves an element's handle to the element, when it is still in the
 // page under the root searched from. It runs in the page, so it uses nothing from outside itself.
 export function elementEngine() {
   const resolve = (root, selector) => {
-    const node = window.__symphonyElements?.elements.get(Number(selector));
+    const node = window.__symphonyElements?.elements.get(selector);
     return node?.isConnected && (root === document || root.contains(node)) ? node : null;
   };
   return {
@@ -94,9 +95,9 @@ export function elementEngine() {
   };
 }
 
-// The locator of the element the page gave `id`.
-export function elementLocator(page, id) {
-  return page.locator(`${ELEMENT_ENGINE_NAME}=${id}`);
+// The locator of the element the page gave `handle`.
+export function elementLocator(page, handle) {
+  return page.locator(`${ELEMENT_ENGINE_NAME}=${handle}`);
 }
 
 function anyOf(locators) {
@@ -105,14 +106,14 @@ function anyOf(locators) {
 
 // The elements under scope look gives role and no ARIA role stands for, named name when it is given:
 // by their label or title, and a summary, a button, also by its whole text.
-function withNoAriaRole(scope, role, name, testIdAttribute) {
+function withNoAriaRole(scope, role, name, testIdAttribute, partOfName) {
   const roles = role === undefined ? Object.keys(ARIA_ROLES) : [role];
   const found = roles.map((each) => roleOfNoAriaRole(each, testIdAttribute)).filter(Boolean).map((xpath) => scope.locator(`xpath=${xpath}`));
   if (found.length === 0) return [];
   const all = anyOf(found);
   if (name === undefined) return [all];
-  const named = all.and(scope.getByLabel(name, { exact: true }).or(scope.getByTitle(name, { exact: true })));
-  const buttons = roles.includes("button") ? [scope.locator(`xpath=${roleOfNoAriaRole("button")}`).and(textLocator(scope, name))] : [];
+  const named = all.and(scope.getByLabel(name, { exact: !partOfName }).or(scope.getByTitle(name, { exact: !partOfName })));
+  const buttons = roles.includes("button") ? [scope.locator(`xpath=${roleOfNoAriaRole("button")}`).and(textLocator(scope, name, { containing: partOfName }))] : [];
   return [named, ...buttons];
 }
 
@@ -123,9 +124,9 @@ const HIDDEN_FOR_ARIA = ':is([aria-hidden="true"], [aria-hidden="true"] *)';
 // names it, as look names it (accname: its aria-hidden and hidden children left out), so the
 // decorative icon of `<span aria-hidden="true">delete</span>Delete` is not in its name. A hidden
 // element, which getByRole only finds with includeHidden, is named the way includeHidden names it.
-function named(scope, ariaRole, name) {
-  const hidden = scope.getByRole(ariaRole, { name, exact: true, includeHidden: true });
-  return scope.getByRole(ariaRole, { name, exact: true }).or(hidden.filter({ visible: false }).or(hidden.and(scope.locator(HIDDEN_FOR_ARIA))));
+function named(scope, ariaRole, name, partOfName) {
+  const hidden = scope.getByRole(ariaRole, { name, exact: !partOfName, includeHidden: true });
+  return scope.getByRole(ariaRole, { name, exact: !partOfName }).or(hidden.filter({ visible: false }).or(hidden.and(scope.locator(HIDDEN_FOR_ARIA))));
 }
 
 // The roles that have a text (page_model.mjs, withText). Another role's element never has a text to contain the one asked for.
@@ -133,21 +134,21 @@ const TEXT_ROLES = new Set(["text", "heading", "listitem", "cell", "button", "li
 
 // The locator of every element under `scope` matching the fields. No ARIA role stands for the window, which
 // is the root element: its name is the page's title, for the caller to compare. testIdAttribute is the target's.
-export function locatorOf(scope, { role, name, test_id: testId, text, whole_text_only: isWholeTextOnly = false }, { testIdAttribute = null } = {}) {
+export function locatorOf(scope, { role, name, test_id: testId, text, whole_text_only: isWholeTextOnly = false }, { testIdAttribute = null, partOfName = false } = {}) {
   const parts = [];
   if (role === "window") {
     parts.push(scope.locator(":root"));
   } else if (role !== undefined || name !== undefined) {
     const ariaRoles = role === undefined ? Object.values(ARIA_ROLES).flat() : ARIA_ROLES[role];
     const byRole = ariaRoles.map((ariaRole) => {
-      const found = name === undefined ? scope.getByRole(ariaRole, { includeHidden: true }) : named(scope, ariaRole, name);
+      const found = name === undefined ? scope.getByRole(ariaRole, { includeHidden: true }) : named(scope, ariaRole, name, partOfName);
       // Playwright gives the root element the document role; look gives it the window's.
       return ariaRole === "document" ? found.and(scope.locator(":not(:root)")) : found;
     });
     for (const ariaRole of ariaRoles.filter((each) => name !== undefined && NAMED_BY_CONTENT.has(each))) {
-      byRole.push(scope.getByRole(ariaRole, { includeHidden: true }).and(textLocator(scope, name)));
+      byRole.push(scope.getByRole(ariaRole, { includeHidden: true }).and(textLocator(scope, name, { containing: partOfName })));
     }
-    byRole.push(...withNoAriaRole(scope, role, name, testIdAttribute));
+    byRole.push(...withNoAriaRole(scope, role, name, testIdAttribute, partOfName));
     parts.push(anyOf(byRole));
   }
   if (testId !== undefined) parts.push(scope.getByTestId(testId));

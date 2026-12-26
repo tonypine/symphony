@@ -91,7 +91,8 @@ pass does not have, or data or a server the app cannot be started on here, with 
 {{status:plan_mismatch}} when the plan named a screen that does not exist), `expected` (the designs you compared with, and the look and size),
 `actual` (what you saw, entry by entry), `why` (whenever `status` is not {{status:pass}}: one sentence naming the
 defect or what was missing, never opening with what did pass), `details`, `evidence` (every screenshot, crop and Gallery
-picture path under `{{evidence_folder}}/` you judged), `measures` when you measured something (one
+picture path under `{{evidence_folder}}/` you judged, each entry one path and nothing else: what a picture shows goes in
+`details`), `measures` when you measured something (one
 `{"name", "value", "unit", "expected"}` object per measured value, `expected` only when the design
 gives the number), and, when Symphony names the plan's design checks below, `checks`: the ids of
 those you judged.

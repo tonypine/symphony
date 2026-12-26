@@ -311,7 +311,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     end
 
     {detail, state} = wait.(state, %{"role" => "heading", "name" => "Save"})
-    {%{"error" => %{"code" => "not_found", "detail" => found_none}}, false, state} = call!(state, "ui_find", %{"role" => "heading", "name" => "Save"})
+    {%{"elements" => [], "none" => found_none}, true, state} = call!(state, "ui_find", %{"role" => "heading", "name" => "Save"})
     said = ~s|Nearest on the screen: {"name":"Save","role":"button","test_id":"save"}. It is there as role button: ask for it with that role, or with none.|
     assert String.contains?(detail, said) and String.contains?(found_none, said), detail
 
@@ -523,7 +523,8 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert %{"product" => "Web", "platform" => "web", "adapter" => "web-fake", "places" => listed} = app
       assert Enum.map(listed, & &1["place"]) == ["busy", "home", "nowhere", "other"]
 
-      assert {%{"places" => ^listed, "showing" => [%{"place" => "home"}]}, true, state} = call!(state, "ui_places")
+      assert {%{"places" => ^listed, "showing" => [%{"place" => "home"}], "start" => start}, true, state} = call!(state, "ui_places")
+      assert [%{"name" => "data", "required" => false}] = start["settings"]
       assert {%{"place" => "other"} = opened, true, state} = call!(state, "ui_open", %{"place" => "other"})
       refute Map.has_key?(opened, "restarted")
       assert {%{"showing" => shown}, true, _state} = call!(state, "ui_places")
@@ -561,6 +562,30 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       no_parts = fn _workspace -> {:error, "parts is missing"} end
       refused = new_state(context, [placed_app()], %{}, rebuild_on_change: true, read_software: no_parts)
       assert {%{"error" => %{"code" => "invalid_params", "detail" => "parts is missing"}}, false, _state} = call!(refused, "ui_places")
+    end
+
+    test "come with what a start of each product takes, and its example is a first start that is right", context do
+      effect = %{env: %{}, arguments: [], route: nil, local_storage: %{}}
+      appearance = %{description: "Light or dark", values: %{"light" => effect, "dark" => effect}, pattern: nil, directory: nil, effect: nil}
+      target = %{base_url: "http://fixture.test", test_id_attribute: "data-cy"}
+      site = web("site", ui: %Ui{target: target, launch_settings: %{"appearance" => appearance}, window_sizes: %{"desktop" => {1440, 900}}})
+      phone = %Product{name: "droid", kind: :client, platform: :android, ui: %Ui{target: %{}}}
+      state = new_state(context, [site, phone], %{"site" => fixture(context)})
+
+      {%{"products" => [%{"product" => "site", "start" => start}, %{"product" => "droid", "start" => plain}], "next" => next}, true, state} = call!(state, "ui_places")
+
+      assert start == %{
+               "window" => %{"required" => true, "takes" => "site declares `desktop` (1440x900 px); or give {width, height} in px."},
+               "settings" => [%{"name" => "appearance", "description" => "Light or dark", "takes" => "one of `dark`, `light`", "required" => true}],
+               "example" => %{"product" => "site", "window" => "desktop", "settings" => %{"appearance" => "light"}}
+             }
+
+      assert plain == %{"settings" => [], "example" => %{"product" => "droid"}}
+      assert next =~ "with what its `start` says it takes"
+
+      {result, _state} = UiTools.call("ui_start_app", start["example"], state)
+      assert %{"success" => true, "output" => output} = result
+      assert Jason.decode!(output)["window"] == %{"width" => 1440, "height" => 900}
     end
 
     test "one that needs a launch setting the app runs without starts it again in it, and says so, once", context do
@@ -763,6 +788,26 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {_running, true, state} = call!(state, "ui_relaunch")
     assert texts.(state) == ["fixture ready", "later"]
     {_stopped, true, _state} = call!(state, "ui_stop_app")
+  end
+
+  test "the logs of an app that prints a lot fit one answer, are narrowed when asked, and are whole with all", context do
+    server = web("Server", app: %App{start: step("seq -f 'request %0200g' 1 150; echo up; sleep 30"), foreground: true, ready: "true"}, ui: nil)
+    state = new_state(context, [server, web("App", app: %App{needs: ["Server"]})], %{"App" => fixture(context)})
+    {_status, true, state} = call!(state, "ui_start_app", %{"product" => "App"})
+    wait_until(fn -> match?({%{"entries" => [%{"text" => "up"}]}, true, _state}, call!(state, "ui_logs", %{"text" => "up"})) end)
+
+    {%{"entries" => entries, "left_out" => %{"entries" => left_out}}, true, state} = call!(state, "ui_logs")
+    assert hd(entries)["text"] == "fixture ready"
+    assert List.last(entries)["text"] == "up"
+    assert length(entries) + left_out == 152
+
+    {%{"entries" => whole} = answer, true, state} = call!(state, "ui_logs", %{"all" => true})
+    assert length(whole) == 152
+    refute Map.has_key?(answer, "left_out")
+
+    {%{"entries" => [%{"text" => "up"}]}, true, state} = call!(state, "ui_logs", %{"source" => "app:Server", "text" => "UP"})
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_logs", %{"lines" => 5})
+    assert detail =~ "{{tool:ui_logs}} takes no `lines`. It takes `level`"
   end
 
   test "an app whose adapter reads no logs is reused all the same", context do
@@ -2757,6 +2802,12 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_click", %{"target" => %{"text" => "Nowhere"}})
 
+    # A field has a name and no text: its words are its name's.
+    {%{"matched_names" => %{"nam" => "Name"}}, true, state} = call!(state, "ui_click", %{"target" => %{"role" => "textbox", "text" => "nam"}})
+    assert {"click", %{"target" => %{"handle" => "1:name"}}} = clicked.()
+    {%{"elements" => [%{"name" => "Name"}]}, true, state} = call!(state, "ui_find", %{"role" => "textbox", "text" => "nam"})
+    {%{"error" => %{"code" => "timeout"}}, false, state} = call!(state, "ui_wait_for", %{"role" => "textbox", "text" => "nam", "absent" => true, "timeout_ms" => 50})
+
     # A find says every element that contains it, the whole ones first; it takes no way of matching.
     {%{"elements" => [%{"text" => "Line 17"} | _longer], "more" => true}, true, state} = call!(state, "ui_find", %{"text" => "line 17"})
     {%{"error" => %{"code" => "invalid_params"}}, false, _state} = call!(state, "ui_find", %{"text" => "line 17", "whole_text_only" => true})
@@ -2777,7 +2828,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert {"click", %{"target" => %{"handle" => "1:save"}}} = fake |> FakeAdapter.calls() |> List.last()
   end
 
-  test "a find by role alone answers that there is none, and a name nothing has is not found", context do
+  test "a find nothing matches answers an empty list and says so, and fails only when nothing was searched", context do
     {fake, state} = started(context)
 
     {found, true, state} = call!(state, "ui_find", %{"role" => "image"})
@@ -2788,18 +2839,28 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     refute "look" in methods(fake)
 
     # What was never searched holds nobody's none.
-    {%{"error" => %{"code" => "not_found", "detail" => detail}}, false, state} = call!(state, "ui_find", %{"role" => "image", "within" => "nothing"})
-    assert detail == "nothing is not a handle"
+    for named <- [%{}, %{"name" => "Map"}] do
+      {%{"error" => %{"code" => "not_found", "detail" => detail}}, false, _state} = call!(state, "ui_find", Map.merge(%{"role" => "image", "within" => "nothing"}, named))
+      assert detail == "nothing is not a handle"
+    end
 
-    {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_find", %{"role" => "image", "name" => "Map"})
-    {%{"error" => %{"code" => "not_found"}}, false, _state} = call!(state, "ui_click", %{"target" => %{"role" => "image"}})
+    for locator <- [%{"role" => "image", "name" => "Map"}, %{"test_id" => "gone"}, %{"text" => "Nowhere to be seen"}] do
+      {answer, true, _state} = call!(state, "ui_find", locator)
+      assert %{"elements" => [], "none" => none} = answer
+      assert map_size(answer) == 2
+      assert none =~ ~r/\ANothing matches .+\. (No name on the screen is like it|Nearest on the screen: )/, none
+    end
+
+    # Whoever acts on one that is not there, or waits for it, is refused still.
+    {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_click", %{"target" => %{"role" => "image"}})
+    {%{"error" => %{"code" => "timeout"}}, false, _state} = call!(state, "ui_wait_for", %{"test_id" => "gone", "timeout_ms" => 50})
   end
 
   test "a name nothing within an element has is told which element was searched, and the names nearest in it", context do
     {_fake, state} = started(context)
 
     # Save is on the screen, in no list: the answer says where it was looked for.
-    {%{"error" => %{"code" => "not_found", "detail" => detail}}, false, state} = call!(state, "ui_find", %{"role" => "listitem", "name" => "Saved", "within" => "1:items"})
+    {%{"elements" => [], "none" => detail}, true, state} = call!(state, "ui_find", %{"role" => "listitem", "name" => "Saved", "within" => "1:items"})
     assert detail =~ ~s|No name in 1:items is like it. Its listitem elements: "Item 1", |
     assert String.ends_with?(detail, ~s|Only 1:items was searched, which is {"name":"Items","role":"list","test_id":"items"}: leave `within` out to search the whole screen.|)
 
@@ -2850,13 +2911,12 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       refute Map.has_key?(exact, "matched_names")
     end
 
-    test "is refused at once with the names when several hold it, and by its nearest when none does", %{state: state} do
-      for {tool, arguments} <- [{"ui_find", %{"role" => "button", "name" => "expand"}}, {"ui_click", %{"target" => %{"role" => "button", "name" => "expand"}}}] do
-        {%{"error" => %{"code" => "not_found", "detail" => detail}}, false, _state} = call!(state, tool, arguments)
-        assert detail == ~s|No element is named "expand", and 2 names hold it: "Expand 2024", "Expand 2025". Give one of them whole.|
-      end
+    test "is told at once with the names when several hold it, and by its nearest when none does", %{state: state} do
+      several = ~s|No element is named "expand", and 2 names hold it: "Expand 2024", "Expand 2025". Give one of them whole.|
+      {%{"elements" => [], "none" => ^several}, true, state} = call!(state, "ui_find", %{"role" => "button", "name" => "expand"})
+      {%{"error" => %{"code" => "not_found", "detail" => ^several}}, false, state} = call!(state, "ui_click", %{"target" => %{"role" => "button", "name" => "expand"}})
 
-      {%{"error" => %{"code" => "not_found", "detail" => detail}}, false, _state} = call!(state, "ui_find", %{"role" => "button", "name" => "Vila Aurora"})
+      {%{"elements" => [], "none" => detail}, true, _state} = call!(state, "ui_find", %{"role" => "button", "name" => "Vila Aurora"})
       assert detail =~ "Nearest on the screen: "
     end
 
@@ -2905,24 +2965,30 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert String.ends_with?(detail, "was gone within 60 ms")
     end
 
-    test "is not found when it left the screen before it was found by its whole name", context do
+    test "is not there when it left the screen before it was found by its whole name, and a find that fails then fails", context do
       frame = %{"x" => 0, "y" => 0, "width" => 9, "height" => 9}
       tree = labelled_window(["Save a copy"])
       gone = {:error, :not_found, "nothing matches"}
 
-      fake =
-        FakeAdapter.scripted([
-          {"hello", {:result, FakeAdapter.hello()}},
-          {"start", {:result, %{"state" => "running"}}},
-          {"resize", {:result, %{"width" => 1280, "height" => 800}}},
-          {"find", gone},
-          {"look", {:result, %{"picture" => "look.png", "picture_size" => %{"width" => 9, "height" => 9}, "pixel_density" => 1, "frame" => frame, "tree" => tree}}},
-          {"find", gone}
-        ])
+      find_save = fn found_by_whole_name ->
+        fake =
+          FakeAdapter.scripted([
+            {"hello", {:result, FakeAdapter.hello()}},
+            {"start", {:result, %{"state" => "running"}}},
+            {"resize", {:result, %{"width" => 1280, "height" => 800}}},
+            {"find", gone},
+            {"look", {:result, %{"picture" => "look.png", "picture_size" => %{"width" => 9, "height" => 9}, "pixel_density" => 1, "frame" => frame, "tree" => tree}}},
+            {"find", found_by_whole_name}
+          ])
 
-      {_started, true, state} = context |> new_state([web("Web")], %{"Web" => fake}) |> call!("ui_start_app")
-      {%{"error" => %{"code" => "not_found", "detail" => detail}}, false, _state} = call!(state, "ui_find", %{"name" => "Save"})
-      assert detail =~ ~s|nothing matches. Nearest on the screen: {"name":"Save a copy","role":"button"}|
+        {_started, true, state} = context |> new_state([web("Web")], %{"Web" => fake}) |> call!("ui_start_app")
+        {answer, success?, _state} = call!(state, "ui_find", %{"name" => "Save"})
+        {answer, success?}
+      end
+
+      assert {%{"elements" => [], "none" => none}, true} = find_save.(gone)
+      assert none =~ ~s|Nothing matches. Nearest on the screen: {"name":"Save a copy","role":"button"}|
+      assert {%{"error" => %{"code" => "app_crashed"}}, false} = find_save.({:error, :app_crashed, "the app ended"})
     end
   end
 

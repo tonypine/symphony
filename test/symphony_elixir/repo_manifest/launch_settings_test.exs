@@ -94,7 +94,7 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettingsTest do
     end
   end
 
-  test "describe lists each setting with what it takes; values lists a closed one's" do
+  test "describe and list give each setting with what it takes, and list which a start must name; values lists a closed one's" do
     assert LaunchSettings.describe(app()) == [
              "`environment`: Which API (one of `fixture`, `live`)",
              "`fixtures`: The fixtures (the name of a folder under `fixtures`)",
@@ -103,6 +103,16 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettingsTest do
              "`ticket`: A ticket's page (a value matching `[A-Z]+-[0-9]+`)",
              "`url`: Another URL (one of `other`)"
            ]
+
+    appearance = closed("Light or dark", %{"light" => effect(), "dark" => effect()})
+    named = product(%{"appearance" => appearance, "page" => closed("A page", %{"home" => effect(%{route: "/"})})})
+
+    assert LaunchSettings.list(named) == [
+             %{"name" => "appearance", "description" => "Light or dark", "takes" => "one of `dark`, `light`", "required" => true},
+             %{"name" => "page", "description" => "A page", "takes" => "one of `home`", "required" => false}
+           ]
+
+    assert LaunchSettings.list(%Product{name: "Lib", kind: :library}) == []
 
     assert LaunchSettings.values(app(), "page") == ["home", "tickets"]
     assert LaunchSettings.values(app(), "ticket") == []

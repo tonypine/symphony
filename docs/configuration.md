@@ -2198,7 +2198,10 @@ sandbox, the `web-playwright` adapter drives a browser on it, and the agent uses
 `ui_appearance`, `ui_logs`, and for forms and pages that need them `ui_select`, `ui_upload`,
 `ui_dialog`, `ui_tabs` and `ui_open` with `back`). The agent follows the ticket's `## User walkthrough` (or the changed
 pages), keeps a `ui_look` picture per step and reports the console in a last `console output`
-step. A console error from the changed page fails the step.
+step. A console error from the changed page fails the step. `ui_logs` answers at most about 20 KB, the
+errors and warnings first, then the newest entries of each source, and counts what it left out by level
+and source; `level`, `source` and `text` narrow it, and `all: true` answers every entry
+(`SymphonyElixir.Runner.UiLogs`).
 
 A repository with no manifest holds the pass ("No manifest"). The old Playwright MCP server and the
 `auto_review.playbooks.web.browser_mcp` setting are gone; a file that still sets `browser_mcp`
@@ -2237,7 +2240,10 @@ longer side to reach about 400 pixels, at most 16 a px, which `pixel_density` sa
 Whoever starts the app says at what size: `ui_start_app` requires `window`, the name of a size the
 product declares (`ui.<platform>.window_sizes`) or `{width, height}` in px, for a macOS or web app, and
 `settings.appearance` when the product declares one. There is no default: a call without is refused
-before anything starts, with the declared sizes. The answer's `window` is the size the window has, and
+before anything starts, with the declared sizes. An agent is told what a start takes before its first one:
+`ui_places` answers it for each product with no app started (`start`: the window's sizes, the launch settings with
+the values each takes, which of them must be named, and an example call), as the workspace's manifest has it then,
+and a coding run's prompt lists the same for each web product. The answer's `window` is the size the window has, and
 `window_asked` and `window_note` say so when it could not take the one asked.
 
 A picture says what it shows, and there is no default: `ui_look` takes it in `target`, and an action
@@ -2247,6 +2253,15 @@ region that is none, is refused before anything is done, with the choices and a 
 macOS a window's picture grows to hold the sheets, popovers and menus open on it, and the answer's
 `not_shown` names what the app has open outside it. A platform that cannot tell the window from the
 screen says so in its `capabilities.json` (`ui_look.window`, `ui_look.screen`).
+
+A `ui_find` nothing matches is answered, not failed: `elements` is empty and `none` says so, with the names on
+the screen most like the one asked for, so a check that something is gone reads as one. It fails when nothing was
+searched: no app started, a refused argument, a `within` that names no element, or an adapter that failed. A
+click on an element that is not there, and a wait for one that never shows, fail as they did.
+
+A `text` is found in what an element says, as a part of it and in any case, the whole one first. When no element's
+text has it, it is looked for in the names, the whole one first: `{"role": "row", "text": "licen"}` finds the row
+named by its cells, which has no text of its own. A click and a wait take it the same.
 
 The answer of a look, or of an action's `look`, brings its picture with it, so the agent sees it in the same
 call: the adapter's `preview` (the same frame at one pixel a px), else the picture itself when its longer
@@ -3943,8 +3958,8 @@ How each step ends:
   one ends the step `failed` back to itself, with a note on the ticket's history, and ends the run.
 - An `orchestrated` step is one agent turn from its `prompt`. When it has an `answer`, the agent
   writes its answer as a JSON object to the file the prompt names, and Symphony checks it: an answer
-  that is missing, not JSON or misses a field or a type is retried once, then the step ends
-  `failed`. A good answer is a note on the ticket's history and goes into the prompts of the run's
+  that is missing, not JSON or misses a field or a type is retried once, with the refused answer
+  still in the file to correct (it is cleared only as the step starts), then the step ends `failed`. A good answer is a note on the ticket's history and goes into the prompts of the run's
   later turns.
 - A `machine` step is Symphony's (below).
 - Any step pauses on a Question: a delegated or orchestrated step whose agent asks one through the
@@ -4425,7 +4440,7 @@ PID of an app that quit.
 
 A failed machine step goes to its `on_fail`, else the pass ends `blocked` with its output. An agent
 step is a turn with the QA tool scope that ends with its answer file, checked against its `answer`;
-one that misses it is asked once more, then fails on to its `on_fail`, else to the next step, so the
+one that misses it is asked once more, its refused answer still in the file, then fails on to its `on_fail`, else to the next step, so the
 review sees it. Four steps are read by id: `design_check` is given the Gallery step's pictures and
 skipped as above; `plan` must brief every walkthrough step the pass walks
 (a `walk` entry whose `step` is its number), or it is refused and asked again; `review` records the

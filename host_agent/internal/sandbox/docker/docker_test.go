@@ -53,6 +53,9 @@ case "$1 $2" in
   mounts='{"Destination":"/opt/symphony/runners"},{"Destination":"/usr/local/share/mise"}'
   [ -f "$state/no-runners-mount-$last" ] && mounts='{"Destination":"/usr/local/share/mise"}'
   [ -f "$state/no-runtimes-mount-$last" ] && mounts='{"Destination":"/opt/symphony/runners"}'
+  mounts="$mounts,{\"Type\":\"volume\",\"Destination\":\"/work\"}"
+  [ -f "$state/control-src-$last" ] && mounts="$mounts,{\"Type\":\"bind\",\"Source\":\"$(cat "$state/control-src-$last")\",\"Destination\":\"/run/symphony\"}"
+  [ -f "$state/only-workspace-volume-$last" ] || mounts="$mounts,{\"Type\":\"volume\",\"Destination\":\"/home/runner\"},{\"Type\":\"volume\",\"Destination\":\"/tmp\"}"
   image="ghcr.io/tonypine/symphony-run:abc"
   env='"SYMPHONY_PACKAGE_CACHE=http://127.0.0.1:3128/packages"'
   [ -f "$state/no-package-cache-$last" ] && env='"TMPDIR=/tmp"'
@@ -88,7 +91,21 @@ create)
   previous=""
   for argument; do [ "$previous" = "--cgroup-parent" ] && echo "$argument" > "$state/group-of-$name"; previous="$argument"; done
   echo created > "$state/container-$name"; exit 0 ;;
-cp) [ -z "$FAKE_CP_SECONDS" ] || exec sleep "$FAKE_CP_SECONDS"; [ -n "$FAKE_ADAPTER" ] || { echo "Error: No such image" >&2; exit 1; }; cp -R "$FAKE_ADAPTER" "$last"; exit 0 ;;
+kill) echo exited > "$state/container-$last"; exit 0 ;;
+cp)
+  # A kept folder copied out of a sandbox as a tar on stdout, or into another container from stdin: here its text says
+  # where it came from, and each container's copies are kept in copied-<container>. With $FAKE_COPY_FAILS the write fails.
+  # As Docker, it reads no container whose control folder, a bind source, is gone.
+  if [ "$last" = - ]; then
+    from="${2%%:*}"
+    [ ! -f "$state/control-src-$from" ] || [ -d "$(cat "$state/control-src-$from")" ] || { echo "Error response from daemon: Could not find the file ${2#*:} in container $from" >&2; exit 1; }
+    echo "$2"; exit 0
+  fi
+  if [ "$2" = - ]; then
+    [ -n "$FAKE_COPY_FAILS" ] && { echo "Error response from daemon: $FAKE_COPY_FAILS" >&2; exit 1; }
+    echo "$(cat) to $last" >> "$state/copied-${last%%:*}"; exit 0
+  fi
+  [ -z "$FAKE_CP_SECONDS" ] || exec sleep "$FAKE_CP_SECONDS"; [ -n "$FAKE_ADAPTER" ] || { echo "Error: No such image" >&2; exit 1; }; cp -R "$FAKE_ADAPTER" "$last"; exit 0 ;;
 start)
   # As Docker, it refuses a container whose control folder, a bind source, is gone.
   if [ -f "$state/control-src-$last" ] && [ ! -d "$(cat "$state/control-src-$last")" ]; then
@@ -98,7 +115,7 @@ start)
 rm)
   case "$*" in *symphony-svc-*) [ -n "$FAKE_SERVICE_RM_FAILS" ] && { echo "Error response from daemon: $FAKE_SERVICE_RM_FAILS" >&2; exit 1; } ;; esac
   for argument; do
-    rm -f "$state/container-$argument" "$state/group-of-$argument" "$state/health-$argument" "$state/svc-$argument" "$state/image-of-$argument" "$state/no-runners-mount-$argument" "$state/no-runtimes-mount-$argument" "$state/no-package-cache-$argument" "$state/control-src-$argument"
+    rm -f "$state/container-$argument" "$state/group-of-$argument" "$state/health-$argument" "$state/svc-$argument" "$state/image-of-$argument" "$state/no-runners-mount-$argument" "$state/no-runtimes-mount-$argument" "$state/no-package-cache-$argument" "$state/control-src-$argument" "$state/only-workspace-volume-$argument"
     [ -f "$state/services" ] && { grep -vxF -- "$argument" "$state/services" > "$state/services.new"; mv "$state/services.new" "$state/services"; }
   done
   exit 0 ;;
@@ -212,6 +229,7 @@ exec)
     # The end of an adapter's processes prints those that still run.
     cat "$state/adapter-left" 2> /dev/null; exit 0 ;;
   *" kill "*) exit 0 ;;
+  *" rm -rf /home/runner/"*) exit 0 ;;
   *"/memory.current "*"/memory.stat")
     # What the sandbox holds of the host's memory and what it is made of, in $state/memory-use; an app service's, in
     # $state/memory-use-<its container>.
@@ -390,6 +408,8 @@ func TestCreateMakesTheContainerWithItsLimitsNetworkAndVolumeOnce(t *testing.T) 
 		"--shm-size 1g ",
 		"--network symphony-sbx-formbricks-SY-1-net ",
 		"--mount type=volume,src=symphony-sbx-formbricks-SY-1-work,dst=/work ",
+		"--mount type=volume,src=symphony-sbx-formbricks-SY-1-home,dst=/home/runner ",
+		"--mount type=volume,src=symphony-sbx-formbricks-SY-1-tmp,dst=/tmp ",
 		"--mount type=bind,src=" + filepath.Join(f.control, "formbricks-SY-1") + ",dst=/run/symphony ",
 		"--mount type=bind,src=" + f.driver.AdapterRoot + ",dst=/opt/symphony/adapters,readonly ",
 		"--mount type=bind,src=" + f.driver.RunnerRoot + ",dst=/opt/symphony/runners,readonly ",
@@ -744,7 +764,7 @@ func TestRemoveUpdatesNoLimitsAndRemovesTheRestWhenAServiceWillNotGo(t *testing.
 	if updates := f.linesStarting(t, "update "); len(updates) != 0 {
 		t.Fatalf("a removal resized the sandbox: %q", updates)
 	}
-	for _, want := range []string{"rm -f -v symphony-sbx-formbricks-SY-1", "network rm symphony-sbx-formbricks-SY-1-net", "volume rm "} {
+	for _, want := range []string{"rm -f -v symphony-sbx-formbricks-SY-1", "network rm symphony-sbx-formbricks-SY-1-net", "volume rm symphony-sbx-formbricks-SY-1-work"} {
 		if len(f.linesStarting(t, want)) != 1 {
 			t.Fatalf("no %q in %q", want, f.commandLines(t))
 		}
@@ -824,7 +844,7 @@ func TestStartRunnerRefusesARunnerTreeThatIsNotOne(t *testing.T) {
 			t.Errorf("Claude Code %q started", version)
 		}
 	}
-	if runs := f.linesStarting(t, "exec "); len(runs) != 0 {
+	if runs := f.linesStarting(t, "exec -"); len(runs) != 0 {
 		t.Fatalf("exec %v", runs)
 	}
 }
@@ -943,7 +963,7 @@ func TestDeliverWithoutARunnerFailsAndStopIsDone(t *testing.T) {
 	}
 }
 
-func TestRemoveCancelsTheRunnerAndDeletesTheContainerNetworkVolumeAndFolder(t *testing.T) {
+func TestRemoveCancelsTheRunnerAndDeletesTheContainerNetworkVolumesAndFolder(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 	box, err := f.driver.Create(ctx, parsedSpec(t))
@@ -960,7 +980,10 @@ func TestRemoveCancelsTheRunnerAndDeletesTheContainerNetworkVolumeAndFolder(t *t
 	for _, want := range []string{
 		"rm -f -v symphony-sbx-formbricks-SY-1",
 		"network rm symphony-sbx-formbricks-SY-1-net",
+		"rm -f symphony-sbx-formbricks-SY-1-carrier",
 		"volume rm symphony-sbx-formbricks-SY-1-work",
+		"volume rm symphony-sbx-formbricks-SY-1-home",
+		"volume rm symphony-sbx-formbricks-SY-1-tmp",
 	} {
 		if len(f.linesStarting(t, want)) != 1 {
 			t.Errorf("no %q in %v", want, f.commandLines(t))

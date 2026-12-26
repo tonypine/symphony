@@ -71,8 +71,8 @@ func (d *Driver) GiveMemory(ctx context.Context, box sandbox.Sandbox, memory san
 	return services.resize(ctx)
 }
 
-// HasOwnMemory is sandbox.SharedMemory: Docker puts a container in runsSlice only as it makes it, and one made again would
-// lose the sandbox user's home, the agent's session included.
+// HasOwnMemory is sandbox.SharedMemory: Docker puts a container in runsSlice only as it makes it, so one made
+// before is outside it until it is next made.
 func (d *Driver) HasOwnMemory(ctx context.Context, box sandbox.Sandbox, arriving *sandbox.Spec) (bool, error) {
 	container, err := d.inspect(ctx, box.Key)
 	if err != nil || container == nil || container.HostConfig.CgroupParent == runsSlice {
