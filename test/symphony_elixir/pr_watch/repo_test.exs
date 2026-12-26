@@ -720,8 +720,8 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       publish_snapshot(recorder, %{running: [%{issue_id: "1", run_kind: "rework", started_at: @now}]})
       assert situation_kinds() == ["working"]
 
-      # Sent to CI Fix with a run still on the ticket: the head now waits for its checks.
-      issues!([%{issue | state: "CI Fix"}])
+      # Sent to Merging with a run still on the ticket: the head now waits for its checks.
+      issues!([%{issue | state: "Merging"}])
       assert {:ok, _summary} = Repo.poll(pid)
       settle_recorder(recorder)
 
