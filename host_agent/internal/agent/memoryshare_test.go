@@ -13,11 +13,12 @@ import (
 )
 
 // sharingDriver is a driver whose sandboxes share the host's memory (sandbox.MemoryShares): needed is what each one
-// that can be read needs, held each hold it was told, and ended the sandboxes whose runner is gone.
+// that can be read needs, held each hold it was told, sharedBy the runs each was said to share with, and ended the sandboxes whose runner is gone.
 type sharingDriver struct {
 	*sandboxes
 	needed    map[string]int
 	held      []string
+	sharedBy  []int
 	ended     map[string]bool
 	holdFails error
 }
@@ -27,7 +28,8 @@ func (d *sharingDriver) MemoryNeededMB(_ context.Context, box sandbox.Sandbox) (
 	return needed, read
 }
 
-func (d *sharingDriver) HoldMemory(_ context.Context, box sandbox.Sandbox, memoryMB int) error {
+func (d *sharingDriver) HoldMemory(_ context.Context, box sandbox.Sandbox, memoryMB, goingRuns int) error {
+	d.sharedBy = append(d.sharedBy, goingRuns)
 	d.held = append(d.held, fmt.Sprintf("%s %d", box.Key, memoryMB))
 	return d.holdFails
 }
@@ -103,6 +105,12 @@ func TestARunAloneHasTheRoomAndRunsBesideItShareItFairly(t *testing.T) {
 	runs.Reported(ctx, later)
 	runs.Reported(ctx, later)
 	driver.heldAs(t, "formbricks-SY-1 4000", "formbricks-SY-1 3000", "formbricks-SY-1 8000")
+	if want := []int{2, 3, 1}; !reflect.DeepEqual(driver.sharedBy, want) {
+		t.Fatalf("shared by %v, want %v", driver.sharedBy, want)
+	}
+	if first, third := driver.created[0].Limits.GoingRuns, driver.created[2].Limits.GoingRuns; first != 1 || third != 3 {
+		t.Fatalf("made beside %d and %d runs", first, third)
+	}
 }
 
 func TestARunThatUsesMostOfTheRoomKeepsItAndTheNextHasItsReserve(t *testing.T) {

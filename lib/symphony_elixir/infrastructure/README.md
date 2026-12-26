@@ -774,11 +774,23 @@ that compete, and the memory the VM has for its tickets' sandboxes (`HostMemory.
 what its environments are promised, 1 GB for the system, `free_memory_floor_mb` and `place_reserve_mb` for each place
 always kept for GitHub jobs, `kept_for_github`), with no swap; `place_reserve_mb` of it is the run's own whatever the others use. A run alone has all of that
 room. While several run, the VM's agent holds each to its part (`host_agent/internal/agent/memoryshare.go`,
-`capacity.FairShares`): a run that needs little (what it and its services use, 512 MB to grow in, never less than its
-reserve) has an even part, one that already uses more keeps what it needs, and a run that ends gives its part back at the
-agent's next reading of its runs. `place_max_mb` is the most a GitHub job may use, and what a run gets on a VM whose memory
-its agent has not said. A process killed for memory is told on the ticket (`out_of_memory`), with the part its run was held
-to.
+`capacity.FairShares`): a run that needs little (what it uses and 512 MB to grow in, the same of its services together, never
+less than its reserve) has an even part, one that already uses more keeps what it needs, and a run that ends gives its part
+back at the agent's next reading of its runs. Of its part, a run's sandbox leaves its services what they use and 512 MB to
+grow in together, never more than their limits (512 MB each at most) and never leaving out more than 512 MB of those
+limits: they are read when the parts are worked out and when a service starts, so services that grow past that in between
+take it from what the host keeps free. A VM that has 9,932 MB and keeps 1,024 MB free has 7,884 MB for its sandboxes: of
+two runs each has 3,942 MB, and one whose postgres and redis use 85 MB has 3,345 MB of it for its own processes.
+`place_max_mb` is the most a GitHub job may use, and what a run gets on a VM whose memory its agent has not said. A process
+killed for memory is told on the ticket, from the sandbox's own count of such kills and never from an exit status: when it
+ended the run's runner, as why the run ended (`out_of_memory`), with the part its run was held to; when it was a step's
+command, in the step's reason (`SymphonyElixir.Runner.MemoryKills`), with what the sandbox may use and how many runs share
+the VM, which the agent says at `GET /run/memory-share` on the sandbox's socket: "`typecheck` was stopped for memory: this
+run may use 3,345 MB while 2 tickets run on this host".
+
+A ticket with no sandbox to go back to goes to the VM that gives it the most memory, of those with a free place for it
+(`Places.run_memory_mb/2`: an even part of the VM's room with the tickets there, less the reserve of each GitHub job beyond
+the kept places), and of equal ones to the one with the most free places.
 
 A heavy step (the build, tests and end-to-end steps, `run_tests`, `run_e2e_tests`, a failed check run again, an Android
 session) waits for its turn on the agent (`POST /run/heavy-step` on the socket of the run's sandbox,

@@ -12,7 +12,9 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
     * static checks, by box, with the first files named: "1 file not formatted: a.ts", "2 credo issues in
       lib/x.ex", "4 type warnings in a.ts, b.ts, c.ts and 1 more", "1 generated file out of date: a.json", "the
       formatter could not read a.ts:3: Expected a semicolon"; a command whose output named no finding and a
-      check that did not run say so.
+      check that did not run say so;
+    * a command the system killed a process of for memory: "`typecheck` was stopped for memory: this run may use
+      2,918 MB while 2 tickets run on this host", beside the failed tests when there are some.
 
   A test tier that passed and ran no test, or not all it was given, says so ("Passed, no tests to
   run", `tests_passed/1`), and one names the tests that passed only when their runner ran them again. Nil when the outcome says no failure. The step's raw output stays its artifact, and its report
@@ -26,20 +28,30 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
   @files_named 3
   # The characters of a runner's name a sentence keeps, so why it failed is not cut off.
   @runner_max 80
+  # The marks of a finding that is a command's failure, not something it found.
+  @named_none [:silent, :unread, :stopped_for_memory, :not_started]
   @coverage_line ~r/cover\.changed: (\S+) ([\d.]+)%, uncovered/
 
   @doc "The sentence for a test tier's `outcome` (`t:SymphonyElixir.TestRunner.outcome/0`)."
   @spec tests(map()) :: String.t() | nil
-  def tests(%{failures: [_ | _] = failures}) do
+  def tests(%{failures: [_ | _] = failures, errors: errors}) do
     places = failures |> Enum.map(&place/1) |> Enum.uniq()
     alone = if Enum.all?(failures, &Map.get(&1, :unsteady, false)), do: ", passed when run alone", else: ""
-    sentence("#{counted(length(failures), "test")} failed: #{hd(places)}#{more(places)}#{alone}")
+    sentence("#{counted(length(failures), "test")} failed: #{hd(places)}#{more(places)}#{alone}#{stopped_for_memory(errors)}")
   end
 
   def tests(%{errors: errors}) do
     case Enum.find(errors, &(&1.ended == :failed)) || List.first(errors) do
       nil -> nil
       error -> coverage(error) || StepAnswer.reason("#{shortened(error.runner)}: #{error.reason}")
+    end
+  end
+
+  # Tests that failed beside a process killed for memory may have failed for it.
+  defp stopped_for_memory(errors) do
+    case Enum.find(errors, &is_map_key(&1, :stopped_for_memory)) do
+      nil -> ""
+      error -> "; #{shortened(error.runner)}: #{error.reason}"
     end
   end
 
@@ -124,12 +136,13 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
   # A command that failed and named nothing is told in its own words, not counted as what its box finds.
   defp box_sentence(%{box: box, findings: findings} = outcome) do
     counts_files? = box in [:format, :generated]
-    named_none? = &(is_map_key(&1, :silent) or is_map_key(&1, :unread) or is_map_key(&1, :not_started))
+    named_none? = fn finding -> Enum.any?(@named_none, &is_map_key(finding, &1)) end
     names_no_file? = &(counts_files? and &1.file == nil and not is_map_key(&1, :not_printed))
     {failed, found} = Enum.split_with(findings, &(named_none?.(&1) or names_no_file?.(&1)))
     found_sentence(%{outcome | findings: found}) ++ Enum.map(failed, &failed_command/1)
   end
 
+  defp failed_command(%{stopped_for_memory: memory, check: check}), do: "`#{check}` was stopped for memory: #{memory}"
   defp failed_command(%{silent: true, message: message}), do: message
   defp failed_command(%{unread: status, check: check}), do: "`#{check}` ended with status #{status} and named no finding Symphony can read"
   defp failed_command(%{check: check, message: message}), do: "#{check}: #{message}"

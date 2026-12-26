@@ -39,6 +39,22 @@ defmodule SymphonyElixir.RemoteRuns.PlacesTest do
     assert Places.free(host(["run-run-pr"], nil), :ticket) == {1, nil}
   end
 
+  test "one more run gets an even part of the host's room, less the jobs beyond their kept places" do
+    limits = %{places: 5, tickets: 4, github_jobs: 2, kept_for_github: 0, place_reserve_mb: 3072}
+    limits = Map.put(limits, :free_memory_floor_mb, 1024)
+    linux = put_in(host([], limits, %{"places_by_runs" => true}), [:last_report, "ram_gb"], 9.7)
+    held = &%{"hst_1" => MapSet.new(&1)}
+
+    assert Places.run_memory_mb(linux, held.([])) == 7884
+    assert Places.run_memory_mb(linux, held.([{:ticket, "web-issue-1"}])) == 3942
+    assert Places.run_memory_mb(linux, held.([{:github_job, "job-1"}])) == 7884 - 3072
+    assert Places.run_memory_mb(linux, held.([{:ticket, "web-issue-1"}, {:ticket, "web-issue-2"}])) == 3072
+
+    # Not known, or shared by nobody: what one place holds.
+    assert Places.run_memory_mb(host([], Map.put(limits, :place_max_mb, 5000)), held.([])) == 5000
+    assert Places.run_memory_mb(host([], nil), held.([])) == 4096
+  end
+
   test "tickets never take the place kept for GitHub" do
     host = host(["web-issue-1", "web-issue-2"], @three)
     assert Places.free(host, :ticket) == {0, :kept_for_github}

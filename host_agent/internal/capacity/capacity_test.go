@@ -92,6 +92,8 @@ func TestSandboxesShareTheRoomFairlyOverTheirFloors(t *testing.T) {
 		{"floors that fill the room are the shares", 6000, []int{4000, 2000}, []int{4000, 2000}},
 		{"a room the floors do not fit in gives each its floor", 5000, []int{4000, 2000}, []int{4000, 2000}},
 		{"none", 8000, nil, nil},
+		// A VM of 9.7 GB with 2 GB kept free and for the system, two runs that need no more than their 3 GB reserve.
+		{"two runs on a 9,932 MB host", 9932 - 1024 - 1024, []int{3072, 3072}, []int{3942, 3942}},
 	}
 	for _, c := range cases {
 		if got := FairShares(c.room, c.floors); !slices.Equal(got, c.want) {

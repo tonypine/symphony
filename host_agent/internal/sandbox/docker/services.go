@@ -35,7 +35,7 @@ const (
 	serviceShare = 0.5
 	// serviceMostCPUs and serviceMostMemoryMB are the most one service holds of the slot: what a
 	// database or a small app uses under a run's tests. The sandbox, where the run's builds, tests and
-	// browsers are, keeps what the services leave, so one idle database does not cost it half its memory.
+	// browsers are, keeps what the services leave (servicesHeldMB), so one idle database does not cost it half its memory.
 	serviceMostCPUs     = 0.5
 	serviceMostMemoryMB = 512
 	// serviceMinCPUs and serviceMinMemoryMB are the least part of the slot one service is given: a
@@ -232,8 +232,8 @@ func (s appServices) startBeside(ctx context.Context, running []string, fresh, a
 	return nil
 }
 
-// size holds the running services named to their part of the slot, as count services share it, and the sandbox to the
-// rest; it answers a service's part.
+// size holds the running services named to their part of the slot, as count services share it, and the sandbox to what
+// it leaves them (servicesHeldMB); it answers a service's part.
 func (s appServices) size(ctx context.Context, running []string, count int) (sandbox.Limits, error) {
 	share, err := s.serviceLimits(count)
 	if err != nil {
@@ -245,7 +245,7 @@ func (s appServices) size(ctx context.Context, running []string, count int) (san
 		}
 	}
 	return share, s.limitSandbox(ctx, sandbox.Limits{
-		CPUs: s.limits.CPUs - share.CPUs*float64(count), MemoryMB: s.limits.MemoryMB - share.MemoryMB*count,
+		CPUs: s.limits.CPUs - share.CPUs*float64(count), MemoryMB: s.limits.MemoryMB - s.servicesHeldMB(ctx, running, count, share),
 		MemoryReservationMB: s.limits.MemoryReservationMB - share.MemoryReservationMB*count,
 	})
 }
@@ -264,6 +264,26 @@ func (s appServices) resize(ctx context.Context) error {
 	return err
 }
 
+// servicesHeldMB is what of the slot's memory the sandbox leaves its count services together, in MB: what the ones that
+// run (named) use and memoryMarginMB to grow in, never more than their limits (share each). At most memoryMarginMB of
+// those limits is left out, so services that grow to them all the same take little of what the host keeps free. One
+// whose use can't be read counts its limit, and so does every one on a host that shares no memory, which keeps none free.
+func (s appServices) servicesHeldMB(ctx context.Context, running []string, count int, share sandbox.Limits) int {
+	limitsMB := share.MemoryMB * count
+	if s.limits.MemoryReservationMB <= 0 {
+		return limitsMB
+	}
+	usedMB := 0
+	for _, name := range running {
+		used, read := memoryUsedMB(ctx, serviceContainer(s.ticket, name))
+		if !read {
+			used = share.MemoryMB
+		}
+		usedMB += used
+	}
+	return min(limitsMB, max(usedMB+memoryMarginMB, limitsMB-memoryMarginMB))
+}
+
 // servicesMemoryMB is what the services the sandbox runs hold of its slot together, in MB.
 func (s appServices) servicesMemoryMB(ctx context.Context) (int, error) {
 	names, err := s.runningNames(ctx)
@@ -271,7 +291,10 @@ func (s appServices) servicesMemoryMB(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	share, err := s.serviceLimits(len(names))
-	return share.MemoryMB * len(names), err
+	if err != nil {
+		return 0, err
+	}
+	return s.servicesHeldMB(ctx, names, len(names), share), nil
 }
 
 // runningNames are the names of the ticket's service containers, in order.
