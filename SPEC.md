@@ -2949,8 +2949,8 @@ The QA agent:
   A run error or an answer still unreadable after that counts as `blocked`. The session stops at
   `execution.limits.tokens_per_issue`.
 - The QA prompt and the built-in playbooks MUST tell the agent not to run the test suite, `make all`,
-  coverage or static analysis such as Dialyzer: a pass starts only on green CI for the PR head, and
-  the epic review judges a criterion that only asks for tests or CI to pass by CI's runs on the
+  coverage or static analysis such as Dialyzer: CI runs them on the PR head beside the pass and gates
+  the merge, and the epic review judges a criterion that only asks for tests or CI to pass by CI's runs on the
   base branch head. QA exercises the change the way a user would.
 - The epic review MUST NOT start its agent while a workflow run on the base branch head it reviews
   is still unfinished: it records no verdict, leaves the parent in `Epic Review`, and starts again
@@ -3635,7 +3635,7 @@ Important nuance:
   have all passed, MUST end the run and move to the post-PR state, even while the review, CI, QA
   or conflict signal that started the run is still pending. Such a signal is only cleared once the
   run ends, so without this a fix run on an open PR never ends on its own. The PR and CI watcher
-  then owns that head (Section 7.5.1): QA on green, a re-run or a CI-fix run on red. A head with no checks reported yet
+  then owns that head (Section 7.5.1): QA beside its checks, a re-run or a CI-fix run on a failure. A head with no checks reported yet
   or a failed check does not end the run this way.
 - A run on an active issue with an attached PR and no pending review, CI, QA or conflict signal
   (outside `Rework`, `Merging` and `CI Fix`) MUST end after a turn only once its work is on the PR: the
@@ -4180,7 +4180,8 @@ the Needs Decision hold and the self-heal lane, GitHub calls through `AutoMerge`
   next poll decides again from fresh facts.
 - The ticket's state record keeps the facts, the decision (rule, kind, reason, who a wait is on and
   what ends it), the actions applied in the stay, the attempts and what a `CI Fix` run's prompt
-  reads (the red head's failure, the conflict). `/api/v1/state` lists them under each watched
+  reads (the red head's failure, the conflict), with the CI failure of a head QA is on or failed, which
+  the rework run of a QA fail is told. `/api/v1/state` lists them under each watched
   issue's `watch`. The ticket's CI label follows the facts.
 - Each poll also flags a silent wait: a watched ticket with no active run, no hold, no action the
   watcher applied on that poll, no decided run whose situation names a wait (a slot, a provider's
@@ -4367,11 +4368,11 @@ States and owners:
 | `Backlog` | Person | A person's deprioritize | A person's triage to `Todo` |
 | `Todo` | Machine | Triage | The claim → `In Progress` |
 | `In Progress` | Agent | The claim; `Restart`; PR review comments (addressed on the same PR) | The handoff → `Code Review` |
-| `Code Review` | Agent (reviewer) | The handoff (from `In Progress` or `Rework`); a `CI Fix` return | Approve → `QA`, or `Merging` when QA is skipped; an approve whose head misses the QA seed or fixture state a QA check of the plan is walked on → `Rework`; rework → `Rework`; block → `Needs Decision` hold; red head → `CI Fix` |
-| `QA` | Agent (QA) | A Code Review approve; a `Rework` that answered every finding without a code change (after a QA fail, or a blocked QA pass the Conductor routed to `Rework`), which is never parked for no progress | Pass → `Merging`; fail → `Rework`; missing QA seed or fixture state on the head → `Rework` with no QA session; red head → `CI Fix` |
+| `Code Review` | Agent (reviewer) | The handoff (from `In Progress` or `Rework`); a `CI Fix` return | Approve → `QA`, or `Merging` when QA is skipped; an approve whose head misses the QA seed or fixture state a QA check of the plan is walked on → `Rework`; rework → `Rework`; block → `Needs Decision` hold; an approve on a failed head, or a conflict → `CI Fix` |
+| `QA` | Agent (QA) | A Code Review approve; a `Rework` that answered every finding without a code change (after a QA fail, or a blocked QA pass the Conductor routed to `Rework`), which is never parked for no progress | Pass → `Merging`; fail → `Rework`; missing QA seed or fixture state on the head → `Rework` with no QA session; a head that failed before the pass started, or a conflict → `CI Fix` |
 | `Merging` | Machine | QA pass, or an approve that skipped QA (with manual review on, after its confirmation), never while a check of the plan the merge waits on is open | Merged → `Done`, or `Waiting on sub-tickets` while started sub-tickets are open; red head or conflict → `CI Fix`; the plan holds the merge → `Rework` |
 | `Rework` | Agent | A rework verdict; a QA fail; a substantive CI Fix; a plan change | The handoff → `Code Review`; every finding of a QA fail answered on the unchanged head → `QA` |
-| `CI Fix` | Agent (mechanical lane) | A red head or a conflict in `Code Review`, `QA`, `Merging` or `Rework` | A green head → the recorded origin, approvals carried (none once a plan version was written after the code: → `Rework`); substantive → `Rework`; access needed → `Needs Decision` hold |
+| `CI Fix` | Agent (mechanical lane) | A red head or a conflict in `Code Review`, `QA`, `Merging` or `Rework` | A green head → the recorded origin, approvals carried (from `Merging` with a new head under a QA pass: → `QA`, which keeps the pass or walks the head again; none once a plan version was written after the code: → `Rework`); substantive → `Rework`; access needed → `Needs Decision` hold |
 | `Waiting on sub-tickets` | Machine | A split; a merge with started sub-tickets open; a move of a ticket that has sub-tickets | Every sub-ticket terminal → `Epic Review` (a non-plan ticket → `Done`) |
 | `Epic Review` | Machine + QA agent | Every sub-ticket terminal | Resolves the checks of the epic's plan on the record; pass → `Done`; gaps → follow-ups filed in `Todo`, parent → `Waiting on sub-tickets` |
 | `Done` | — | A merge; an epic review pass | — |
@@ -4427,26 +4428,31 @@ Rules:
   `Unblock` or `Restart`, which answer the question with the first or the second option, or answers
   the question, whose option does the same (the third leaves it paused), and the count starts
   again.
-- **Green-head gating.** CI state (`running` / `green` / `red`) is an attribute per PR head, not a
+- **CI gates the merge.** CI state (`running` / `green` / `red`) is an attribute per PR head, not a
   state. A failed check only a person clears (`protected-paths-check`) does not make a head red: with no
   other failure, the head is green once its other checks passed. A green CI gates the merge, not the
-  review: the reviewer run MUST dispatch on a conflict-free PR whatever CI says, and a CI failure
+  review or QA: the reviewer run MUST dispatch on a conflict-free PR whatever CI says, and a CI failure
   during it MUST NOT interrupt it. Its verdict applies CI's state: an approve on a head the PR
-  watcher reads as red MUST stay in `Code Review` with the approval recorded, go through the
-  watcher's rerun and `CI Fix`, and carry on once green with no second review; a rework verdict goes
-  to `Rework` whatever CI says. The QA run MUST dispatch only on a green head, whether the poll, a
+  watcher reads as red on a failure of its own MUST stay in `Code Review` with the approval recorded, go through the
+  watcher's rerun and `CI Fix`, and carry on after it with no second review; a rework verdict goes
+  to `Rework` whatever CI says. The QA run MUST dispatch on a conflict-free PR while its checks run, and
+  on any red but a failure of the head's own: that one is rerun or goes to `CI Fix` first, since QA would
+  walk code about to change. A CI failure that arrives during the pass MUST NOT interrupt it nor start a
+  `CI Fix` run before it ends. This holds whether the poll, a
   retry or the continuation of an earlier run (the reviewer's approve moving the ticket into `QA`)
-  dispatches it; a held-back run records `code_review_head_not_green` or `qa_head_not_green`, with
+  dispatches it; a run the watcher holds back records `code_review_head_not_green` or `qa_head_not_green`, with
   the PR watcher's reason, once per head and reason. A change that does not build on the QA pass's host fails the pass to
 `Rework` with the build's command, status and output (Section 5.4.17). A
-  QA `fail` or block on a head the PR watcher reads as red, missing a required check, or
-  conflicting is recorded `blocked` with the component `ci` and leaves the ticket in `QA` for the
-  watcher to route; it MUST NOT go to `Rework`. A red head in `Code Review` once approved, in
+  QA `fail` goes to `Rework` whatever CI says, but for a head that conflicts with its base; when CI
+  failed on that head too, its rework run MUST be told both and no `CI Fix` run starts beside it. A block
+  or an inconclusive pass on a head red on a failure of its own, and any of the three on a conflicting
+  one, is recorded `blocked` with the component `ci` and leaves the ticket in `QA` for the watcher to
+  route; it MUST NOT go to `Rework`. A red head in `Code Review` once approved, in
   `QA`, `Merging` or `Rework`, or a PR that conflicts with its base, MUST enter `CI Fix` with its
   origin recorded, whether or not the PR also conflicts, once its ticket holds a slot: a ticket
   without one MUST NOT have its branch updated, its checks rerun or a conflict fixed, and MUST keep every hold it has; it does all of that when it takes a slot
   (Section 8.3). The exception is a `Rework` head Code
-  Review's changes verdict stands on: its code is about to change, so the watcher MUST NOT rerun its
+  Review's changes verdict or a QA `fail` stands on: its code is about to change, so the watcher MUST NOT rerun its
   checks, update its branch or send it to `CI Fix` for a red check, and the rework run goes ahead
   whatever CI says. An approval held in `Code Review`, or through `CI Fix` back to it, MUST be carried
   to the head an update of the branch made, with no second review. A `Code Review` or `QA` ticket back from
@@ -4458,8 +4464,14 @@ Rules:
   `Code Review` tickets with `code_review_reviewer_disabled` recorded and never approves without a
   reviewer.
 - **Verdicts bind to a head.** Code Review and QA verdicts are recorded against the head SHA they
-  judged. A mechanical `CI Fix` re-binds the verdict to the repaired head; `Rework` invalidates it,
-  so the new head is reviewed again.
+  judged. A mechanical `CI Fix` re-binds Code Review's approval to the repaired head; `Rework`
+  invalidates it, so the new head is reviewed again. A QA pass that is the ticket's newest QA verdict
+  MUST be kept, with its proofs, on a later head whose pushes since reach no client QA walks (a test or
+  a CI file, say), read by the same decision that skips QA on the pushes' own paths, without the base
+  branch's changes merged in between; QA walks the head again when they do reach one, when they cannot
+  be read, or when the plan has an open check only QA proves. The `QA` state decides it with no session,
+  so a `CI Fix` that left `Merging` and pushed a new head returns to `QA` when a pass is on record. A
+  merge a person confirmed under the kept pass is not asked again.
 - **QA skip.** Code Review's approve carries a recorded run-or-skip decision: a diff that reaches
   no client on the repository's map (docs, tests, `auto_review.skip_globs`, a part no client
   reaches) skips QA; any other diff runs it. A diff with no
@@ -6158,6 +6170,11 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   allow. The wait is recorded on the ticket (`heavy_step.waiting` with what it waits for, such as "SY-12's build", then
   `heavy_step.started`) and MUST NOT count against the step's, the tool's or the turn's time limit. A host whose agent
   gives no turns runs the step at once, and its `heavy_step.started` says why (`without_turn`).
+- When the system kills a process of a step's command because the run used all of its memory, the step's reason MUST say
+  so, with the memory the run may use, decided from the sandbox's own count of such kills and never from an exit status
+  alone.
+- A run with no sandbox to go back to goes, of the hosts that can take it, to the Linux host where it gets the most memory,
+  then to the one with the most free places.
 - An agent's tool whose own code fails MUST record it on the ticket (`tool.crashed`: the tool, the `reference` its
   answer gives the agent, the error with its stack trace, secrets taken out), wherever the tool ran. An argument of
   another shape than the tool's schema gives (text where an object or a list goes) MUST be refused in words that name

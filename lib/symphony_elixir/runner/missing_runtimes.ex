@@ -111,8 +111,8 @@ defmodule SymphonyElixir.Runner.MissingRuntimes do
   def workspace_runner(toolchain, options) do
     workspace = Keyword.get(options, :workspace)
     added = Keyword.get(options, :added_runtimes, &Runtimes.added/0)
-    run = Prepare.command_runner(toolchain, Keyword.get(options, :run_command, &Workspace.run_step_command/5), added)
     socket = Keyword.get(options, :agent_socket)
+    run = Prepare.command_runner(toolchain, Keyword.get(options, :run_command, &Workspace.run_step_command/5), added, socket)
     buffer = Keyword.get(options, :report_buffer)
     install = Keyword.get(options, :install) || (&Runtimes.install(socket, workspace, &1, report_buffer: buffer, timeout_ms: &2))
     runtimes = fn -> Map.merge(Prepare.runtimes_of(toolchain), added.()) end

@@ -489,6 +489,9 @@ defmodule SymphonyElixir.Runner.Prepare do
   def runtimes_of(%Toolchain{runtimes: runtimes}), do: runtimes
   def runtimes_of(_toolchain), do: %{}
 
+  @typedoc "The version of each runtime added during the run, by its name."
+  @type added_runtimes :: %{optional(String.t()) => String.t()}
+
   @typedoc "Runs a shell command as `SymphonyElixir.Workspace.run_step_command/5` does: command, directory, worker host, env, timeout."
   @type step_command :: (String.t(), Path.t(), nil, map(), pos_integer() -> Runtimes.command_result())
 
@@ -499,14 +502,18 @@ defmodule SymphonyElixir.Runner.Prepare do
   runtime added a moment ago is there), as the setup steps run theirs, and with the agent's
   environment plus the command's own `env` (`run`, `SymphonyElixir.Workspace.run_step_command/5`
   by default), so the tool homes (`SymphonyElixir.Runner.ToolHomes`) and the run's services'
-  addresses reach it; one that failed for the sandbox's memory says so (`SymphonyElixir.Runner.MemoryKills`). Answers a runner of the shape `t:SymphonyElixir.TestRunner.command_runner/0`.
-  `added` reads the runtimes added so far (default `SymphonyElixir.Runner.Runtimes.added/1`).
+  addresses reach it; one that failed for the sandbox's memory says so
+  (`SymphonyElixir.Runner.MemoryKills`). Answers a runner of the shape `t:SymphonyElixir.TestRunner.command_runner/0`.
+  `added` reads the runtimes added so far (default `SymphonyElixir.Runner.Runtimes.added/1`), and `agent_socket` is the
+  host agent's, which says how many runs share the host's memory.
   """
-  @spec command_runner(Toolchain.t() | nil, step_command(), (-> %{optional(String.t()) => String.t()})) ::
+  @spec command_runner(Toolchain.t() | nil, step_command(), (-> added_runtimes()), Path.t() | nil) ::
           SymphonyElixir.TestRunner.command_runner()
-  def command_runner(toolchain, run \\ &Workspace.run_step_command/5, added \\ &Runtimes.added/0) do
+  def command_runner(toolchain, run \\ &Workspace.run_step_command/5, added \\ &Runtimes.added/0, agent_socket \\ nil) do
     fn command, directory, env, timeout_ms ->
-      MemoryKills.run(fn -> run.(in_runtimes(command, toolchain, added.()), directory, nil, env, timeout_ms) end)
+      command_in_runtimes = in_runtimes(command, toolchain, added.())
+      run_command = fn -> run.(command_in_runtimes, directory, nil, env, timeout_ms) end
+      MemoryKills.run(run_command, agent_socket: agent_socket)
     end
   end
 

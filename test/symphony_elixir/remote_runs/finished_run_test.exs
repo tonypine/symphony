@@ -1077,6 +1077,19 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       assert_signal("ci fix return", %{to: "Code Review", kind: :ci_fix, head: "sha-new", move: true})
     end
 
+    test "a repair from Merging that pushed a new head under a QA pass returns to QA, which decides whether the pass covers it" do
+      :ok = put_pending_ci_failure(approved: true)
+      :ok = SymphonyElixir.CiFix.record_origin("default", "issue-progress", "Merging")
+      :ok = put_verdict("default", "issue-progress", "qa", "sha-same", "pass")
+      pr_head("sha-new", @green_checks)
+
+      assert finish_remote_run!("CI Fix", start_head: "sha-same", head: "sha-new", repos: designed_repos()) == :decided
+
+      assert_received {:memory_tracker_state_update, "issue-progress", "QA"}
+      assert [%{head_sha: "sha-same", outcome: "pass"}] = Handoff.verdicts("default", "issue-progress", "qa")
+      assert_signal("ci fix return", %{to: "QA", kind: :ci_fix, head: "sha-new", move: true})
+    end
+
     test "a repair that lost its origin goes to the post-PR state rather than guessing" do
       :ok = put_pending_ci_failure(approved: false)
       pr_head("sha-same", @green_checks)

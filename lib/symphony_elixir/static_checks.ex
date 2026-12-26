@@ -42,6 +42,7 @@ defmodule SymphonyElixir.StaticChecks do
   alias SymphonyElixir.{ProjectFiles, TestRunner, Workspace}
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.RepoManifest.{ShellOperators, Toolchain}
+  alias SymphonyElixir.Runner.MemoryKills
   alias SymphonyElixir.StaticChecks.{BiomeJson, Credo, Dialyzer, EslintJson, MixCompile, MixFormat}
   alias SymphonyElixir.StaticChecks.{OutputAdapter, PlainLines, Prettier, Tsc}
 
@@ -61,6 +62,8 @@ defmodule SymphonyElixir.StaticChecks do
   One thing a check found: the `file` (relative to the workspace when the tool named one under it,
   nil when it named none), its `line` (nil when none) and what it says; in an outcome, with the
   `check` that found it. A `silent` one is a command that failed and printed nothing: its message says so.
+  A `stopped_for_memory` one is a command the system killed a process of, with what is known of the run's memory
+  (`SymphonyElixir.Runner.MemoryKills`).
   A `not_started` one is a command with a shell operator (`SymphonyElixir.RepoManifest.ShellOperators`), which did not run.
   An `unread` one is a command that failed (its exit status) and printed nothing its adapter reads: its message has the
   lines. An `unreadable` one is a file the tool itself could not read (a syntax error). One with `not_printed` stands for
@@ -72,6 +75,7 @@ defmodule SymphonyElixir.StaticChecks do
           required(:message) => String.t(),
           optional(:check) => String.t(),
           optional(:silent) => true,
+          optional(:stopped_for_memory) => String.t(),
           optional(:not_started) => true,
           optional(:unread) => integer(),
           optional(:unreadable) => true,
@@ -370,13 +374,25 @@ defmodule SymphonyElixir.StaticChecks do
 
   # What the adapter reads wins: a finding whose text says "command not found" is still a finding.
   # Exit status 127 is the shell's own "no such program", whatever the output says.
+  # A process killed for memory is why the command failed, whatever its tool read before.
   defp ended(output, status, adapter, dirs) do
+    {output, memory} = MemoryKills.split(output)
+
     cond do
+      memory != nil -> {:ran, [stopped_for_memory(output, memory) | read_findings(output, status, adapter, dirs)]}
       status == 127 -> missing_tool(status)
-      (read = adapter.read(output, status)) != [] -> {:ran, read |> Enum.map(&in_workspace(&1, dirs)) |> Enum.uniq()}
+      (findings = read_findings(output, status, adapter, dirs)) != [] -> {:ran, findings}
       ProjectFiles.tool_missing?(output, status) -> missing_tool(status)
       true -> unparsed(TestRunner.last_error_lines(output), status)
     end
+  end
+
+  defp read_findings(output, status, adapter, dirs), do: output |> adapter.read(status) |> Enum.map(&in_workspace(&1, dirs)) |> Enum.uniq()
+
+  defp stopped_for_memory(output, memory) do
+    lines = output |> TestRunner.last_error_lines() |> Enum.take(-@fallback_lines) |> Enum.map_join(&"\n    #{&1}")
+    printed = if lines == "", do: "", else: ". The last lines it printed:" <> lines
+    %{file: nil, line: nil, message: "was stopped for memory: #{memory}#{printed}", stopped_for_memory: memory}
   end
 
   defp unparsed([], status), do: {:silent, status}

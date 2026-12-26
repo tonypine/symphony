@@ -676,7 +676,7 @@ defmodule SymphonyElixir.RunEnd do
   # A run on an issue whose PR is already open (a conflict, CI, QA or review fix) never takes the
   # post-PR stop: the signal that started it stays pending until the run ends. Once it has pushed
   # a new head to that PR and CI on that head is running or green, the PR and CI watcher takes it from
-  # there: in the post-PR state it starts QA on green, and re-runs a flaky failure or dispatches a
+  # there: in the post-PR state it starts the review, and re-runs a flaky failure or dispatches a
   # fix run on red. So the run moves to that state instead of turning while CI runs until the idle
   # check parks it. Gives the CI action (`:pending` or `:success`), or nil for a head with no checks
   # yet, a red head or another PR head. `Rework` and `Merging` keep their own rules (`rework_finished?/3`,
@@ -813,20 +813,21 @@ defmodule SymphonyElixir.RunEnd do
 
     # A return to `Merging` starts a new stay there, in which the PR and CI watcher turns
     # auto-merge on again for the head (rule R30): the approval still covers the PR.
-    label = "returning #{issue_context(issue)} to #{origin} from CI Fix"
-    ctx = %{target: origin, settings: settings, repo_key: run_repo_key(issue, run_context.opts)}
+    repo_key = run_repo_key(issue, run_context.opts)
+    target = CiFix.return_state(repo_key, issue_id, origin, head, settings)
+    label = "returning #{issue_context(issue)} to #{target} from CI Fix"
+    ctx = %{target: target, settings: settings, repo_key: repo_key}
     move = fn -> TransitionGuard.perform(issue_id, :ci_fix_mechanical, ctx) end
 
     case with_linear_retry(move, label, run_context.opts) do
       :ok ->
-        repo_key = run_repo_key(issue, run_context.opts)
-        # A repair that pushed a new head re-binds the origin's verdict to it, so the ticket carries
-        # forward rather than being reviewed or verified a second time; a repair that pushed nothing
-        # leaves the binding as it was.
+        # A repair that pushed a new head re-binds Code Review's approval to it, so the ticket is not
+        # reviewed a second time; QA's pass is the QA state's to carry (`CiFix.return_state/5`).
         CiFix.carry_verdict(repo_key, issue_id, origin, head, settings)
         CiFix.record_origin(repo_key, issue_id, nil, run_context.opts)
-        CiFix.record_verdict(repo_key, issue_id, "mechanical", %{to: origin, carried: true, head: head, reason: reason})
-        record_move_signal(issue, "ci fix return", %{to: origin, kind: :ci_fix, head: head, move: true}, run_context.opts)
+        returned = %{to: target, carried: target == origin, head: head, reason: reason}
+        CiFix.record_verdict(repo_key, issue_id, "mechanical", returned)
+        record_move_signal(issue, "ci fix return", %{to: target, kind: :ci_fix, head: head, move: true}, run_context.opts)
         :ok
 
       error ->

@@ -48,7 +48,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   alias SymphonyElixir.PhaseSteps.StepAnswer
   alias SymphonyElixir.{ProjectFiles, RepoManifest, StepList}
   alias SymphonyElixir.RepoManifest.Scenario
-  alias SymphonyElixir.Runner.SecretRedaction
+  alias SymphonyElixir.Runner.{MemoryKills, SecretRedaction}
   alias SymphonyElixir.TestRunner
   alias SymphonyElixir.TestRunner.XcodeOutput
   alias SymphonyElixir.ToolNames
@@ -332,7 +332,15 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   defp failures(failing) do
     for failure <- Enum.take(failing, @failures_max) do
       %{scenario: String.slice(failure.scenario.id, 0, 200), tool: failure.scenario.tool, exit_status: failure.status}
-      |> put_said(said(failure))
+      |> put_said(failure |> said() |> put_memory(failure.printed))
+    end
+  end
+
+  # A process killed for memory is why the suite failed, before any test it names.
+  defp put_memory({_first, lines} = said, printed) do
+    case MemoryKills.split(printed) do
+      {_output, nil} -> said
+      {_output, memory} -> {"stopped for memory: " <> memory, lines}
     end
   end
 

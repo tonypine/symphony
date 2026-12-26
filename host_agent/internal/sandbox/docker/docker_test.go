@@ -207,7 +207,9 @@ exec)
     cat "$state/adapter-left" 2> /dev/null; exit 0 ;;
   *" kill "*) exit 0 ;;
   *"/memory.current "*"/memory.stat")
-    # What the sandbox holds of the host's memory and what it is made of, in $state/memory-use.
+    # What the sandbox holds of the host's memory and what it is made of, in $state/memory-use; an app service's, in
+    # $state/memory-use-<its container>.
+    case "$2" in symphony-svc-*) cat "$state/memory-use-$2" 2> /dev/null; exit $? ;; esac
     cat "$state/memory-use" 2> /dev/null; exit $? ;;
   *"/memory.events")
     # The sandbox's count of what its memory limit did, in $state/memory-events.

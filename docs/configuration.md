@@ -1648,7 +1648,7 @@ to `code_review` at start.
 
 ### `auto_review`
 
-The QA agent's settings: the agent the `QA` state runs on a green PR head (see
+The QA agent's settings: the agent the `QA` state runs on the PR head, beside its CI (see
 [`design/state-machine.md`](design/state-machine.md)), and its epic review runs on the base branch.
 The block keeps its name from the retired `Auto Review` state, which bundled the CI wait, a QA pass
 and the acceptance gate; that state and the gate are gone.
@@ -1840,8 +1840,8 @@ the documents the repository's manifest declares (`design_documents`, each by it
 covers, as the head's manifest has them). For a repository that declares none, the prompt says so and
 names what stands in: the app's existing screens and, when the map has a catalog, its changed stories.
 
-QA never runs the test suite, `make all`, coverage or Dialyzer: a pass starts only once CI is green
-on the PR head, so the prompt and every built-in playbook tell the agent to rely on CI and to build
+QA never runs the test suite, `make all`, coverage or Dialyzer: CI runs them on the PR head
+beside the pass and gates the merge, so the prompt and every built-in playbook tell the agent to rely on CI and to build
 only what it needs to use the change. The epic review judges a criterion that asks for tests,
 coverage or CI to pass by CI's runs on the base branch head it tests, read with `gh run list` where
 the sandbox allows `gh`, else through GitHub's public API: green runs make the step `pass` with the
@@ -2415,7 +2415,7 @@ variable, and those two answer that they are not available for it. Symphony.app 
 `SYMPHONY_BAR_QA_ROOT`, `elements/{pid}.json` and `api-requests.jsonl`, `api-reads.jsonl`.
 
 QA needs `pull_requests.enabled: true` and `pull_requests.checks.enabled: true`: the `QA` run only
-dispatches on a head the PR and CI watcher reads as green ([rule R27](pr-ci-decisions.md)).
+dispatches on the PR and CI watcher's decision ([rule R27](pr-ci-decisions.md)).
 
 #### Android app QA
 

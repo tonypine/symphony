@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.StaticChecksTest do
   use ExUnit.Case, async: true
 
+  alias SymphonyElixir.PhaseSteps.StepSentence
   alias SymphonyElixir.RepoManifest.Toolchain
   alias SymphonyElixir.StaticChecks
 
@@ -224,6 +225,17 @@ defmodule SymphonyElixir.StaticChecksTest do
     assert unrun.({:error, :enoent}, entry) == "could not run: no such file or directory"
     assert %{ran: ["./lint.sh"], findings: [], unrun: []} = run.({:ok, {"all good", 0}}, entry)
     assert %{ran: ["./lint.sh"], findings: [], unrun: []} = run.({:ok, {"", 0}}, entry)
+
+    # A process killed for memory is why it failed, whatever its tool named before; the exit status alone says nothing.
+    memory = "this run may use 3,345 MB while 2 tickets run on this host"
+    killed = "\n\nThe system stopped a process of this command for memory: #{memory}.\n"
+    assert %{findings: [finding]} = outcome = run.({:ok, {"api:typecheck: Killed" <> killed, 137}}, entry)
+    assert %{file: nil, stopped_for_memory: ^memory} = finding
+    assert StaticChecks.report([outcome]) =~ "  ./lint.sh: was stopped for memory: #{memory}. The last lines it printed:\n    api:typecheck: Killed\n1 finding.\n"
+    assert StepSentence.checks([outcome]) == "`./lint.sh` was stopped for memory: #{memory}"
+    assert %{findings: [%{message: "was stopped for memory: " <> ^memory}]} = run.({:ok, {killed, 137}}, entry)
+    assert %{findings: [%{unread: 137} = unread]} = run.({:ok, {"api:typecheck: Killed", 137}}, entry)
+    refute is_map_key(unread, :stopped_for_memory)
 
     # A failure that says nothing is a failure all the same.
     for nothing <- ["", " \n\e[0m\n"] do

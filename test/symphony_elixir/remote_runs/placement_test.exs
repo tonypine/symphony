@@ -356,6 +356,32 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     assert Placement.pick(@ticket, :linux) == {:ok, roomy}
   end
 
+  test "a second ticket at once goes to the Linux VM where it gets the most memory, though each has one more place for it" do
+    # Linux VM #1, and Linux VM #2 with what its site leaves of it (11,980 MB less 2,560).
+    first = shared_host!("Linux VM #1", 9.7, %{"places" => 3, "tickets" => 2, "github_jobs" => 2, "kept_for_github" => 0})
+    second = shared_host!("Linux VM #2", 9.2, %{"places" => 2, "tickets" => 2, "github_jobs" => 2, "kept_for_github" => 1})
+    order = [{:linux, %{}}]
+    other_ticket = %{@ticket | issue_id: "issue-2"}
+    third_ticket = %{@ticket | issue_id: "issue-3"}
+
+    # Alone it has 7,884 MB on the first and 4,300 on the second; beside the first ticket, 3,942 and 4,300.
+    assert Placement.pick_in_order(@ticket, order, reserve_for: "run-a") == {:ok, first, :linux}
+    assert Placement.pick(other_ticket, :linux) == {:ok, second}
+    assert Placement.pick_in_order(other_ticket, order, reserve_for: "run-b") == {:ok, second, :linux}
+
+    # With the second full, the first is the one that can take it.
+    assert Placement.pick(third_ticket, :linux) == {:ok, first}
+  end
+
+  test "a ticket goes back to its sandbox's host even when it would get more memory on another" do
+    first = shared_host!("Linux VM #1", 9.7, %{"places" => 3, "tickets" => 2, "github_jobs" => 2, "kept_for_github" => 0})
+    _second = shared_host!("Linux VM #2", 9.2, %{"places" => 2, "tickets" => 2, "github_jobs" => 2, "kept_for_github" => 1})
+    assert Placement.pick_in_order(%{@ticket | issue_id: "issue-2"}, [{:linux, %{}}], reserve_for: "run-a") == {:ok, first, :linux}
+    dispatched!(@ticket, "run-0", first)
+
+    assert Placement.pick(@ticket, :linux) == {:ok, first}
+  end
+
   test "a host still to fetch the pinned Claude Code comes after every ready one with room, a later place's too" do
     _fetching_mac = host!("fetching mac", "macos", 8, 0)
     ready = host!("ready", "linux", 1, 0)
@@ -745,6 +771,18 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     claude_code = %{"version" => Release.version(), "state" => "ready"}
     capacity = %{host_kind: "linux", slots_total: slots_total, slots_used: slots_used, claude_code: claude_code}
     {:ok, _host} = Infrastructure.report_host(host_id, %{status: "live", services: %{}, machine: %{}, capacity: capacity})
+  end
+
+  # A Linux VM whose limits a person set while it had 12 GB (3 GB reserved for each place, 1 GB kept free) and that has
+  # `ram_gb` now.
+  defp shared_host!(name, ram_gb, limits) do
+    host_id = host!(name, "linux", 2, 0)
+    capacity = %{host_kind: "linux", slots_total: 2, slots_used: 0, sandboxes: [], places_by_runs: true}
+    report = %{status: "live", services: %{}, machine: %{ram_gb: 12}, capacity: capacity}
+    {:ok, _host} = Infrastructure.report_host(host_id, report)
+    limits!(host_id, Map.merge(%{"heavy_steps" => 2, "place_reserve_mb" => 3072, "place_max_mb" => 4096, "free_memory_floor_mb" => 1024}, limits))
+    {:ok, _host} = Infrastructure.report_host(host_id, %{report | machine: %{ram_gb: ram_gb}})
+    host_id
   end
 
   # A report of an agent that counts its places by the runs that are going.

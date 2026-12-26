@@ -558,7 +558,7 @@ defmodule SymphonyElixir.QaAgent do
     """
     You are the QA agent in Symphony's QA state.
 
-    The executor agent opened a PR for this Linear issue and CI is green. Test the change the way a
+    The executor agent opened a PR for this Linear issue. Test the change the way a
     user would and report what happened.#{pull_request_line(job)} You are in the run's fresh, disposable checkout in a sandbox on a host, checked out at the PR head
     `#{job.sha}`. Do not edit tracked files, commit, push, open PRs, move the issue, or post
     comments: Symphony moves the issue and writes the QA report from your verdict.\
@@ -585,7 +585,7 @@ defmodule SymphonyElixir.QaAgent do
 
   defp pull_request_section(_job), do: ""
 
-  # QA tests behaviour, not the code: CI already ran the full suite (QA starts only on green CI),
+  # QA tests behaviour, not the code: CI runs the full suite on the PR head beside this pass and gates the merge,
   # and re-running it in the sandbox takes many times longer and loads the shared host. A run with
   # no PR checks to lean on — the epic review of a plan parent
   # (`SymphonyElixir.EpicReview`) — cites CI's runs on the head of the base branch instead: a red
@@ -594,8 +594,8 @@ defmodule SymphonyElixir.QaAgent do
 
   defp test_suite_rule(_job) do
     """
-    Do not run the test suite, `make all`, coverage or static analysis such as Dialyzer: CI already
-    ran them green on this PR head. Build only what you need to use the change, and judge it by what
+    Do not run the test suite, `make all`, coverage or static analysis such as Dialyzer: CI
+    runs them on this PR head beside you and gates the merge. Build only what you need to use the change, and judge it by what
     a user sees.\
     """
   end

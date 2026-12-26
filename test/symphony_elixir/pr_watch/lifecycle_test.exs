@@ -569,6 +569,7 @@ defmodule SymphonyElixir.PrWatch.LifecycleTest do
       conflict = ticket!("42", "QA", mergeable: :dirty)
       green = ticket!("43", "QA")
       running = ticket!("49", "QA", ci: :pending)
+      merging = ticket!("51", "Merging", ci: :pending, auto_merge: :armed)
       no_pr = bare_ticket!("50", "Code Review")
       pid = start_by_record!()
       tick!(pid)
@@ -592,8 +593,12 @@ defmodule SymphonyElixir.PrWatch.LifecycleTest do
       assert withheld(no_pr) == :decision
       assert %{rule: "R6", reason: "Waits for a slot before R6 acts (" <> _rest} = decision(no_pr)
       refute deciding(no_pr)
-      assert %{rule: "R24", kind: :wait, owner: :ci} = decision(running)
-      for issue_id <- [behind, red, conflict, green, running, no_pr], do: accounted!(issue_id)
+      # Checks still running hold QA back in nothing: only the slot does.
+      assert withheld(running) == :dispatch
+      # The merge waits for them, slot or not.
+      assert %{kind: :wait} = decision(merging)
+      assert withheld(merging) == nil
+      for issue_id <- [behind, red, conflict, green, running, merging, no_pr], do: accounted!(issue_id)
       assert World.calls(:update_branch) == []
       assert World.calls(:rerun) == []
       assert World.calls(:move) == []

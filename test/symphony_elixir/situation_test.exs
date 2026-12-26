@@ -42,7 +42,7 @@ defmodule SymphonyElixir.SituationTest do
   end
 
   defp watch(facts, overrides \\ %{}) do
-    Map.merge(%{facts: struct(Facts, Map.merge(%{phase: :qa, ci: :pending, pr: :open, pr_number: 741}, facts)), head_sha: "abc1234", read_at: @later}, overrides)
+    Map.merge(%{facts: struct(Facts, Map.merge(%{phase: :merging, ci: :pending, pr: :open, pr_number: 741}, facts)), head_sha: "abc1234", read_at: @later}, overrides)
   end
 
   defp event(type, payload, overrides \\ %{}), do: struct(Event, Map.merge(%{type: type, payload: payload, at: @at}, overrides))
@@ -1004,7 +1004,7 @@ defmodule SymphonyElixir.SituationTest do
       decided = %{kind: :dispatch, rule: "R27", args: %{phase: :qa}, reason: "The head is green", since: @at}
       paused = %{gate_skip(:watch, "the PR watcher (R27): x") | symphony_pause: %{reason: "Deploy freeze"}}
 
-      held = record(%{phase: "QA", pr_watch: watch(%{ci: :green}, %{decision: decided})})
+      held = record(%{phase: "QA", pr_watch: watch(%{phase: :qa, ci: :green}, %{decision: decided})})
 
       assert %{kind: "paused_by_rule", word: "Paused"} = compute(held, [], paused)
     end
@@ -1069,16 +1069,16 @@ defmodule SymphonyElixir.SituationTest do
       assert %{
                word: "Waiting for CI",
                cause: "Checks are running on PR #741.",
-               next: "Code Review starts when they pass.",
+               next: "Merging starts when they pass.",
                since: @later,
                waits_on: %{pr: 741, check: "Tests"}
-             } = compute(record(%{phase: "Code Review", pr_watch: watch(%{missing_checks: ["Tests"]})}), [pushed])
+             } = compute(record(%{phase: "Merging", pr_watch: watch(%{missing_checks: ["Tests"]})}), [pushed])
     end
 
     test "TP-1196: a failed check in a run still going reads as waiting for CI" do
       still_going = watch(%{ci: :red, red_kind: :run_in_progress, failing_check: "coverage (4/4)", running_checks: ["coverage (1/4)"]})
 
-      assert %{kind: "waiting_for_ci", waits_on: %{pr: 741, check: "coverage (1/4)"}} = compute(record(%{phase: "Code Review", pr_watch: still_going}))
+      assert %{kind: "waiting_for_ci", waits_on: %{pr: 741, check: "coverage (1/4)"}} = compute(record(%{phase: "Merging", pr_watch: still_going}))
     end
 
     test "a check that failed for Symphony's runner says that it is run again" do
@@ -1086,7 +1086,7 @@ defmodule SymphonyElixir.SituationTest do
       failure = %{checks: ["images"], reason: "The job's Docker disk was full: 17.0 of 17.0 GB.", no_rerun: nil}
       decision = %{since: @at, owner: :ci, reason: reason}
       awaited = watch(%{runner_failure: failure, running_checks: ["images"]}, %{decision: decision})
-      situation = compute(record(%{phase: "QA", pr_watch: awaited}))
+      situation = compute(record(%{phase: "Merging", pr_watch: awaited}))
       assert %{kind: "waiting_for_ci", cause: ^reason, waits_on: %{pr: 741, check: "images"}} = situation
     end
 
@@ -1097,8 +1097,23 @@ defmodule SymphonyElixir.SituationTest do
       assert compute(record(%{pr_watch: watch(%{})})).since == @later
     end
 
+    test "a fix run at work is working, whatever the checks of the head it replaces or just pushed" do
+      fixing = live(%{running: %{@id => %{run_kind: "ci_fix", started_at: @at}}})
+
+      for ci <- [%{ci: :pending}, %{ci: :red, red_kind: :run_in_progress}] do
+        record = record(%{phase: "CI Fix", ci_fix_origin: "QA", pr_watch: watch(Map.merge(%{phase: :ci_fix}, ci))})
+
+        assert compute(record, [], fixing).kind == "working"
+        assert compute(record).kind == "waiting_for_ci"
+      end
+
+      # A head on its way to the merge still waits for its checks beside whatever runs.
+      landing = live(%{running: %{@id => %{run_kind: "land", started_at: @at}}})
+      assert compute(record(%{phase: "Merging", pr_watch: watch(%{phase: :merging})}), [], landing).kind == "waiting_for_ci"
+    end
+
     test "the phase that starts follows the ticket" do
-      assert compute(record(%{phase: "QA", pr_watch: watch(%{phase: :qa})})).next == "QA starts when they pass."
+      assert compute(record(%{phase: "Merging", pr_watch: watch(%{phase: :merging})})).next == "Merging starts when they pass."
       assert compute(record(%{phase: "CI Fix", ci_fix_origin: "Merging", pr_watch: watch(%{phase: :ci_fix})})).next == "Merging starts when they pass."
       assert compute(record(%{phase: "CI Fix", pr_watch: watch(%{phase: :ci_fix})})).next == "Code Review starts when they pass."
       assert compute(record(%{pr_watch: watch(%{phase: :in_progress})})).next == "Code Review starts when they pass."
@@ -1134,17 +1149,30 @@ defmodule SymphonyElixir.SituationTest do
       facts = live(arrange("working"))
 
       assert compute(record(%{pr_watch: watch(%{phase: :in_progress})}), [], facts).kind == "working"
-      assert compute(record(%{pr_watch: watch(%{phase: :qa})}), [], facts).kind == "waiting_for_ci"
+      assert compute(record(%{pr_watch: watch(%{phase: :merging})}), [], facts).kind == "waiting_for_ci"
     end
 
-    test "TP-1204: a head Code Review has yet to judge waits for no check; an approved one waits, and QA comes next" do
-      refute compute(record(%{pr_watch: watch(%{phase: :code_review})})).kind == "waiting_for_ci"
-      red_in_a_run = watch(%{phase: :code_review, ci: :red, red_kind: :run_in_progress})
-      refute compute(record(%{pr_watch: red_in_a_run})).kind == "waiting_for_ci"
+    test "a ticket in Code Review or QA waits for no check: the reviewer and QA work beside CI" do
+      working = live(%{running: %{@id => %{run_kind: "qa", started_at: @at}}})
 
-      approved = compute(record(%{pr_watch: watch(%{phase: :code_review, review: :approved})}))
-      assert approved.kind == "waiting_for_ci"
-      assert approved.next == "QA starts when they pass."
+      for facts <- [%{phase: :code_review}, %{phase: :code_review, review: :approved}, %{phase: :qa}],
+          ci <- [%{ci: :pending}, %{ci: :red, red_kind: :run_in_progress}] do
+        phase = if facts.phase == :qa, do: "QA", else: "Code Review"
+        decision = %{kind: :dispatch, rule: "R27", args: %{phase: facts.phase}, reason: "CI runs beside it", since: @at}
+        beside_ci = record(%{phase: phase, pr_watch: watch(Map.merge(facts, ci), %{decision: decision})})
+        assert compute(beside_ci).kind == "waiting_for_slot"
+        assert compute(beside_ci, [], working).kind == "working"
+      end
+    end
+
+    test "a ticket that passed QA and waits only for CI says so; one whose newest QA verdict is no pass does not" do
+      merging = record(%{phase: "Merging", pr_watch: watch(%{phase: :merging})})
+      by_machine = %{actor: %{kind: :machine}, head_sha: "abc1234"}
+      qa = fn outcome -> event("verdict.recorded", %{kind: "qa", outcome: outcome, head: "abc1234"}, by_machine) end
+
+      assert %{kind: "waiting_for_ci", cause: "QA passed. Checks are still running on PR #741.", next: "Merging starts when they pass."} = compute(merging, [qa.("pass")])
+      assert compute(merging, [qa.("pass"), qa.("skip")]).cause == "Checks are running on PR #741."
+      assert compute(merging).cause == "Checks are running on PR #741."
     end
 
     test "TP-1204: a Rework head a changes verdict stands on waits for no check; one with none still waits" do
@@ -1280,7 +1308,7 @@ defmodule SymphonyElixir.SituationTest do
                compute(record())
 
       dispatch = %{kind: :dispatch, rule: "R27", args: %{phase: :qa}, reason: "The head is green", since: @later}
-      decided = record(%{phase: "QA", pr_watch: watch(%{ci: :green}, %{decision: dispatch})})
+      decided = record(%{phase: "QA", pr_watch: watch(%{phase: :qa, ci: :green}, %{decision: dispatch})})
       assert %{word: "Starting", cause: "The QA run is next and a slot is free: The head is green.", since: @later} = compute(decided)
     end
   end

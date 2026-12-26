@@ -1977,6 +1977,8 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert PhaseSteps.failure_reason("$ make test\nboom\n") == "`make test`: boom"
       assert PhaseSteps.failure_reason("qa_build_failed: no app\n") == "qa_build_failed: no app"
       assert PhaseSteps.failure_reason("(exit status 3)\n") == "exited 3"
+      killed = "The system stopped a process of this command for memory: this run may use 3,345 MB."
+      assert PhaseSteps.failure_reason("$ make app\n#{killed}\n1 test(s) failed: a\n(exit status 137)\n") == "`make app` exited 137: #{killed}"
       assert PhaseSteps.failure_reason("") == "none"
       assert String.length(PhaseSteps.failure_reason("$ " <> String.duplicate("x", 200) <> "\n" <> String.duplicate("y", 400))) == 300
     end

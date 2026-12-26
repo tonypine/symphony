@@ -116,7 +116,7 @@ defmodule SymphonyElixir.PhaseSteps do
   alias SymphonyElixir.{ProjectFiles, QaPreCheck, RepoManifest, StaticChecks, StepList}
   alias SymphonyElixir.{PromptSafety, Questions}
   alias SymphonyElixir.RemoteRuns.{Control, TicketContext}
-  alias SymphonyElixir.Runner.SecretRedaction
+  alias SymphonyElixir.Runner.{MemoryKills, SecretRedaction}
   alias SymphonyElixir.StepList.Inputs
   alias SymphonyElixir.StepList.Step, as: ListStep
   alias SymphonyElixir.{TestRunner, TicketEvents, TicketJourney, ToolNames, WaiverRequests, Workspace}
@@ -1209,8 +1209,9 @@ defmodule SymphonyElixir.PhaseSteps do
   @doc """
   Why a machine step failed, in the one line its `step.completed` carries (`reason`): the command
   that ended it, how it ended (its exit status, or that it gave no result or could not run) and the
-  last line it printed. Read from `output` as `run_commands/5` writes it, never guessed from what a
-  tool prints: the whole output stays the step's artifact.
+  last line it printed, or the one that says a process of it was killed for memory. Read from
+  `output` as `run_commands/5` writes it, never guessed from what a tool prints: the whole output
+  stays the step's artifact.
   """
   @spec failure_reason(String.t()) :: String.t()
   def failure_reason(output) when is_binary(output) do
@@ -1218,7 +1219,7 @@ defmodule SymphonyElixir.PhaseSteps do
     {last_command, after_it} = last_command(lines)
     {ends, printed} = Enum.split_with(after_it, &Regex.match?(@end_line, &1))
 
-    [command_part(last_command, List.last(ends)), List.last(printed)]
+    [command_part(last_command, List.last(ends)), Enum.find(printed, &MemoryKills.memory_line?/1) || List.last(printed)]
     |> Enum.reject(&is_nil/1)
     |> Enum.join(": ")
     |> StepAnswer.reason()

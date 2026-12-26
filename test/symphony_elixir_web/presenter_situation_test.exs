@@ -34,8 +34,8 @@ defmodule SymphonyElixirWeb.PresenterSituationTest do
   end
 
   defp waiting_for_ci(issue_id \\ "ci", identifier \\ "MT-1") do
-    :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: issue_id, issue_identifier: identifier, phase: "Code Review"})
-    facts = %Facts{phase: :qa, ci: :pending, pr: :open, pr_number: 741}
+    :ok = RunStore.put_ticket_state(%{repo_key: "default", issue_id: issue_id, issue_identifier: identifier, phase: "Merging"})
+    facts = %Facts{phase: :merging, ci: :pending, pr: :open, pr_number: 741}
     :ok = RunStore.put_ticket_pr_watch("default", issue_id, identifier, %{facts: facts, head_sha: "abc1234"})
     {:ok, _event} = TicketEvents.record("default", issue_id, "attempt.pushed", %{head: "abc1234"}, at: @pushed)
   end
@@ -49,7 +49,7 @@ defmodule SymphonyElixirWeb.PresenterSituationTest do
              kind: "waiting_for_ci",
              word: "Waiting for CI",
              cause: "Checks are running on PR #741.",
-             next: "Code Review starts when they pass.",
+             next: "Merging starts when they pass.",
              since: "2026-10-30T09:00:00Z",
              waits_on: %{pr: 741, check: nil},
              and_more: 0,
@@ -63,7 +63,7 @@ defmodule SymphonyElixirWeb.PresenterSituationTest do
 
   test "a ticket the watcher holds back, listed as skipped, still reads as waiting for CI" do
     waiting_for_ci()
-    skipped = %{issue_id: "ci", identifier: "MT-1", title: "MT-1", state: "Code Review", repo_key: "default", reason: "the PR watcher (R5): checks are running", rule: nil, since: @pushed}
+    skipped = %{issue_id: "ci", identifier: "MT-1", title: "MT-1", state: "Merging", repo_key: "default", reason: "the PR watcher (R5): checks are running", rule: nil, since: @pushed}
 
     assert {:ok, payload} = Presenter.issue_payload("MT-1", orchestrator(%{dispatch_skipped: [skipped]}), 1_000)
     assert %{kind: "waiting_for_ci", cause: "Checks are running on PR #741."} = payload.situation
