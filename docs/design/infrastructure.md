@@ -350,7 +350,11 @@ system each second (CPU, memory less the file cache, swap, disk) and its process
 is the work's (a run's, a GitHub job's or a site's own), what serves it (the agent, the runner, the build tools: the list in
 `attribution.go`) or everything else, of which the five that use most CPU and the five that hold most memory are named. Processes
 are read with `powermetrics` in a macOS VM, whose agent is root, with `top` on a physical Mac, whose agent is not, and from
-`/proc` and the cgroups on Linux; Windows gives the machine's figures alone. A Mac's agent reads each VM it made with its own
+`/proc` and the cgroups on Linux; Windows gives the machine's figures alone. On Linux each run's and each GitHub job's use is
+read apart (`work_items`), from the same cgroups the work's sum is: the agent knows whose a container is by its labels
+(`symphony.ticket`, a run's sandbox and its app services, and `symphony.github-runner`), and asks Docker only when a container is
+new. All the work of a ticket's VM is its run's, and that of a job VM its GitHub job's while it has one; two in one job VM, and
+the runs of a macOS host VM, are not told apart. What the items leave of the work is a site's, or a sandbox's kept with no run. A Mac's agent reads each VM it made with its own
 program inside it (`symphony-agent read-usage`, through `tart exec`), so a ticket's and a job's VM need no agent. A report every
 30 s carries the minutes that are over, and the agent keeps two hours of them while Symphony is away. The limits are fixed: a
 warning begins at 5 minutes of over a core of everything else, or with no work, or of swapping, and at 10 of a full CPU, and

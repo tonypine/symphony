@@ -320,6 +320,7 @@ func TestAMacsReportEncodesAsTheContractMacReport(t *testing.T) {
 			Processes: []ProcessReading{{
 				Second: 5, Work: Use{CPUCores: 3.5, MemoryMB: 2900}, Serving: Use{CPUCores: 0.5, MemoryMB: 640}, Other: Use{CPUCores: 1.5, MemoryMB: 510},
 				OtherMost: []ProcessUse{{Name: "mds_stores", Use: Use{CPUCores: 1.25, MemoryMB: 180}}},
+				WorkItems: &[]WorkItemUse{{WorkItem: WorkItem{ID: "rnr_1", Kind: WorkItemGitHubJob}, Use: Use{CPUCores: 3.5, MemoryMB: 2900}}},
 			}},
 		}},
 		VMDiagnostics: []VMDiagnostic{{VM: "symphony-job-greet", Name: "mds_stores_2026-12-24-024500_job.diag", Text: "Event: cpu usage"}},

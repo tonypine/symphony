@@ -45,6 +45,12 @@ type minute struct {
 	said  manifest.UsageMinute
 }
 
+func (m *minute) addWorkID(id string) {
+	if !slices.Contains(m.said.WorkIDs, id) {
+		m.said.WorkIDs = append(m.said.WorkIDs, id)
+	}
+}
+
 // Now is the time by the recorder's clock.
 func (r *Recorder) Now() time.Time {
 	if r.Clock != nil {
@@ -69,9 +75,7 @@ func (r *Recorder) Take(vm VM, reading Reading, now time.Time) {
 	running := r.minuteAt(vm, now)
 	running.said.Cores, running.said.MemoryMB = reading.Cores, reading.MemoryMB
 	for _, id := range workIDs {
-		if !slices.Contains(running.said.WorkIDs, id) {
-			running.said.WorkIDs = append(running.said.WorkIDs, id)
-		}
+		running.addWorkID(id)
 	}
 	second := int(now.Sub(running.start).Seconds())
 	if reading.Whole != nil && len(running.said.Whole) < maxWhole {
@@ -82,8 +86,33 @@ func (r *Recorder) Take(vm VM, reading Reading, now time.Time) {
 	if reading.Processes != nil && len(running.said.Processes) < maxProcesses {
 		processes := *reading.Processes
 		processes.Second = second
+		if vm.Name != "" {
+			processes.WorkItems = onlyItem(vm, workIDs, processes.Work)
+		}
+		if processes.WorkItems != nil {
+			for _, item := range *processes.WorkItems {
+				running.addWorkID(item.ID)
+			}
+		}
 		running.said.Processes = append(running.said.Processes, processes)
 	}
+}
+
+// onlyItem are the work items of a reading of vm, a VM a Mac made, which is made for one kind of work: all of used is the one
+// run's or GitHub job's at work in it, and of several nobody can say whose it is (nil).
+func onlyItem(vm VM, workIDs []string, used manifest.Use) *[]manifest.WorkItemUse {
+	if len(workIDs) > 1 {
+		return nil
+	}
+	kind := manifest.WorkItemRun
+	if vm.Kind == manifest.MacosVMForJobs {
+		kind = manifest.WorkItemGitHubJob
+	}
+	items := []manifest.WorkItemUse{}
+	for _, id := range workIDs {
+		items = append(items, manifest.WorkItemUse{WorkItem: manifest.WorkItem{ID: id, Kind: kind}, Use: used})
+	}
+	return &items
 }
 
 // asksWork is whether who is at work is asked with this reading: with each of the processes, and as a minute begins, for a

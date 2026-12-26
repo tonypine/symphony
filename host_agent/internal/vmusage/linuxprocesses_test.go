@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -101,9 +102,80 @@ func TestTheUnitOfAProcess(t *testing.T) {
 			t.Errorf("%q is %s's, not %s's", cgroup, got, want)
 		}
 	}
-	for unit, want := range map[string]owner{"/docker/0a1b": work, "/system.slice/docker.service": serving, "/system.slice/containerd.service": serving, "/system.slice/docker.socket": other} {
+	for unit, want := range map[string]owner{"/docker/0a1b": work, "/system.slice/docker-0a1b.scope": work, "/system.slice/docker.service": serving, "/system.slice/containerd.service": serving, "/system.slice/docker.socket": other} {
+		if got := containerOf(unit); want == work && got != "0a1b" {
+			t.Errorf("%s is container %s", unit, got)
+		}
 		if got := ownerOfUnit(unit); got != want {
 			t.Errorf("%s is %d, not %d", unit, got, want)
 		}
+	}
+}
+
+// A host with a run and its database, two GitHub jobs, a site and a sandbox kept with no run: each item's use is read from
+// the cgroups Work is, one that starts between two readings from its start, and one that ended is in no reading more.
+func TestALinuxHostsWorkIsToldApartByItsRunsAndGitHubJobs(t *testing.T) {
+	host := newLinuxHost(t)
+	known := true
+	var asked []string
+	reader := linuxProcesses{proc: host.proc, cgroups: host.cgroups, pageBytes: 1 << 20, itemsOf: func(containers []string) (map[string]manifest.WorkItem, bool) {
+		asked = containers
+		run, one, two := manifest.WorkItem{ID: "run-1", Kind: manifest.WorkItemRun}, manifest.WorkItem{ID: "rnr_1", Kind: manifest.WorkItemGitHubJob}, manifest.WorkItem{ID: "rnr_2", Kind: manifest.WorkItemGitHubJob}
+		whose := map[string]manifest.WorkItem{"5b0c": run, "db01": run, "9a01": one, "9a02": two}
+		items := map[string]manifest.WorkItem{}
+		for _, container := range containers {
+			if item, is := whose[container]; is {
+				items[container] = item
+			}
+		}
+		return items, known
+	}}
+	unit := func(container string) string { return "/system.slice/docker-" + container + ".scope" }
+	pids := map[string]int{"5b0c": 10, "db01": 11, "9a01": 12, "9a02": 13, "517e": 14, "4e97": 15}
+	uses := func(container string, seconds float64, memoryMB int) {
+		host.process(pids[container], "main", unit(container), 1, 1)
+		host.unit(unit(container), seconds, memoryMB, 0)
+	}
+	uses("5b0c", 10, 900)
+	uses("db01", 1, 100)
+	uses("9a01", 20, 2000)
+	uses("517e", 5, 300)
+	uses("4e97", 0, 40)
+	now := time.Now()
+	if _, ok := reader.read(now); ok || asked != nil {
+		t.Fatal("the first reading says what was used since nothing")
+	}
+	uses("5b0c", 15, 1000)
+	uses("db01", 2, 110)
+	uses("9a01", 25, 2500)
+	uses("9a02", 2.5, 400)
+	uses("517e", 6, 300)
+	reading, _ := reader.read(now.Add(5 * time.Second))
+	want := []manifest.WorkItemUse{
+		{WorkItem: manifest.WorkItem{ID: "rnr_1", Kind: "github_job"}, Use: manifest.Use{CPUCores: 1, MemoryMB: 2500}},
+		{WorkItem: manifest.WorkItem{ID: "rnr_2", Kind: "github_job"}, Use: manifest.Use{CPUCores: 0.5, MemoryMB: 400}},
+		{WorkItem: manifest.WorkItem{ID: "run-1", Kind: "run"}, Use: manifest.Use{CPUCores: 1.2, MemoryMB: 1110}},
+	}
+	if reading.WorkItems == nil || !slices.Equal(*reading.WorkItems, want) {
+		t.Fatalf("items %+v", reading.WorkItems)
+	}
+	// They add up to the work, less the site (0.2 cores, 300 MB) and the kept sandbox (40 MB).
+	if reading.Work != (manifest.Use{CPUCores: 2.9, MemoryMB: 4350}) {
+		t.Fatalf("work %+v", reading.Work)
+	}
+	if fmt.Sprint(asked) != "[4e97 517e 5b0c 9a01 9a02 db01]" {
+		t.Fatalf("asked of %v", asked)
+	}
+	for _, container := range []string{"5b0c", "db01", "9a01", "9a02"} {
+		if err := os.RemoveAll(filepath.Join(host.proc, fmt.Sprint(pids[container]))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if reading, _ = reader.read(now.Add(10 * time.Second)); reading.WorkItems == nil || len(*reading.WorkItems) != 0 {
+		t.Fatalf("items %+v with none at work", reading.WorkItems)
+	}
+	known = false
+	if reading, _ = reader.read(now.Add(15 * time.Second)); reading.WorkItems != nil {
+		t.Fatalf("items %+v of containers nobody knows", reading.WorkItems)
 	}
 }
