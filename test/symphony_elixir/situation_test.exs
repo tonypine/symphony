@@ -1097,6 +1097,21 @@ defmodule SymphonyElixir.SituationTest do
       assert compute(record(%{pr_watch: watch(%{})})).since == @later
     end
 
+    test "a fix run at work is working, whatever the checks of the head it replaces or just pushed" do
+      fixing = live(%{running: %{@id => %{run_kind: "ci_fix", started_at: @at}}})
+
+      for ci <- [%{ci: :pending}, %{ci: :red, red_kind: :run_in_progress}] do
+        record = record(%{phase: "CI Fix", ci_fix_origin: "QA", pr_watch: watch(Map.merge(%{phase: :ci_fix}, ci))})
+
+        assert compute(record, [], fixing).kind == "working"
+        assert compute(record).kind == "waiting_for_ci"
+      end
+
+      # A head on its way to the merge still waits for its checks beside whatever runs.
+      landing = live(%{running: %{@id => %{run_kind: "land", started_at: @at}}})
+      assert compute(record(%{phase: "Merging", pr_watch: watch(%{phase: :merging})}), [], landing).kind == "waiting_for_ci"
+    end
+
     test "the phase that starts follows the ticket" do
       assert compute(record(%{phase: "Merging", pr_watch: watch(%{phase: :merging})})).next == "Merging starts when they pass."
       assert compute(record(%{phase: "CI Fix", ci_fix_origin: "Merging", pr_watch: watch(%{phase: :ci_fix})})).next == "Merging starts when they pass."

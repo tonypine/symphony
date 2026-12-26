@@ -730,7 +730,8 @@ defmodule SymphonyElixir.Situation do
   defp listed(tickets), do: tickets
 
   # A head on its way to the merge waits for its checks whatever else runs on the ticket; a run still
-  # writing the next head is working, not waiting.
+  # writing the next head is working, not waiting, and so is a fix run: the checks of the head it
+  # pushed a moment ago, or of the one it replaces, are not what the ticket waits for while it works.
   defp waiting_for_ci?(%{slot: %{ci_wait: true}}), do: true
 
   # A ticket in Code Review or QA waits for no check: the reviewer and the QA agent work whatever CI says.
@@ -740,12 +741,15 @@ defmodule SymphonyElixir.Situation do
   defp waiting_for_ci?(%{facts: %{phase: :rework, review: :changes_requested}}), do: false
 
   defp waiting_for_ci?(%{facts: %{pr: pr, ci: :pending} = facts} = ctx) when pr in [:open, :draft],
-    do: facts.phase in @ci_gated or ctx.running == nil
+    do: ci_gated?(facts.phase, ctx) or ctx.running == nil
 
   defp waiting_for_ci?(%{facts: %{pr: pr, ci: :red, red_kind: :run_in_progress} = facts} = ctx) when pr in [:open, :draft],
-    do: facts.phase in @ci_gated or ctx.running == nil
+    do: ci_gated?(facts.phase, ctx) or ctx.running == nil
 
   defp waiting_for_ci?(_ctx), do: false
+
+  defp ci_gated?(:ci_fix, %{running: %{}}), do: false
+  defp ci_gated?(phase, _ctx), do: phase in @ci_gated
 
   defp situation("waiting_on_you", ctx) do
     case open_questions(ctx) do

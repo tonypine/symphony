@@ -1326,7 +1326,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
       links: entry.links
     }
 
-    qa_head_failure = qa_head_failure(Map.put(ctx, :attempts, attempts), entry, known_failure)
+    qa_head_failure = qa_head_failure(Map.merge(ctx, %{attempts: attempts, applied: applied}), entry, known_failure)
     {upkept, upkeep_failure, attempts, applied} = upkeep(ctx, attempts, applied, entry, state)
 
     case decide(facts, entry) do
