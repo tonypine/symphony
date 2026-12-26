@@ -69,7 +69,8 @@ defmodule SymphonyElixir.PhaseSteps do
   as the step's output and, when a failure came back, ends the step `paused` on a Question before
   any code is written. A step that runs only that holds on to the run's slot. The failed-check
   command of a CI Fix run (`Phases.failed_check_command/0`, `SymphonyElixir.PhaseSteps.FailedCheck`)
-  runs again what failed on GitHub, read from the check's own result, running its shell lines
+  runs again what failed on GitHub: the test runners the repository's manifest names for the check
+  (`ci[].test_runners`), else what the check's own result names, its shell lines
   through the step's runner; a run sent for no failed check skips it. The End-to-end tests command
   (`Phases.e2e_tests_command/0`, `SymphonyElixir.PhaseSteps.EndToEndTests`) runs the end-to-end
   suites of the products the change touches, those that need the desktop as the host's desktop
@@ -669,9 +670,9 @@ defmodule SymphonyElixir.PhaseSteps do
   defp clean_head(%{changes: %{head: head, clean: true}}) when is_binary(head), do: head
   defp clean_head(_context), do: nil
 
-  # A step of the central list skips as the repository's manifest says (`StepList.skip_reason/4`)
-  # when none of its box's entries applies to the changed files. With no manifest, a step that runs
-  # the manifest's commands has none to run.
+  # A step of the central list skips when the run kind's list says so or, as the repository's manifest
+  # says, when none of its box's entries applies to the changed files (`StepList.skip_reason/4`).
+  # With no manifest, a step that runs the manifest's commands has none to run.
   defp skip_reason(step, context) do
     cond do
       reason = manifest_skip_reason(step, context) -> reason
@@ -828,11 +829,12 @@ defmodule SymphonyElixir.PhaseSteps do
   # still in the output the step returns (`@output_max_bytes`).
   defp kept(text), do: text |> IO.iodata_to_binary() |> String.replace_invalid() |> CommandOutput.keep_head_and_tail(@failed_command_max_bytes)
 
-  # What Symphony's own commands say is short, and all of it in the prompt.
+  # What Symphony's own commands say is short, and all of it in the prompt. One that kept a test runner's
+  # whole output says so itself (`FailedCheck`).
   defp put_whole_output(details, output, command, context) do
     if command in [Phases.findings_command(), Phases.checks_command()] or is_map_key(Map.get(context, :builtins, %{}), command),
       do: details,
-      else: Map.put(details, :whole_output, output)
+      else: Map.put_new(details, :whole_output, output)
   end
 
   # A command of Symphony's own may say more of how it ended than its output (the End-to-end tests
@@ -846,9 +848,30 @@ defmodule SymphonyElixir.PhaseSteps do
       command == Phases.findings_command() -> read_findings(context)
       command == Phases.checks_command() -> read_checks(context)
       command == Phases.e2e_tests_command() -> Map.get(context, :e2e_tests, &EndToEndTests.run/3).(context, timeout_ms, &runner(context).(&1, env, &2))
-      command == Phases.failed_check_command() -> FailedCheck.run(context, timeout_ms, &runner(context).(&1, env, &2))
+      command == Phases.failed_check_command() -> FailedCheck.run(context, timeout_ms, &runner(context).(&1, env, &2), &run_test_runner(&1, context, env, &2))
       builtin = Map.get(Map.get(context, :builtins, %{}), command) -> builtin.(context)
       true -> runner(context).(command, env, timeout_ms)
+    end
+  end
+
+  # All the tests of the manifest's test runner `name` that the workspace holds, for the failed-check step
+  # (`t:FailedCheck.run_test_runner/0`).
+  defp run_test_runner(name, context, env, timeout_ms) do
+    toolchain = toolchain(context)
+    only_runner = %{toolchain | tests: Enum.filter(toolchain.tests, &(&1["name"] == name))}
+    deadline_ms = System.monotonic_time(:millisecond) + timeout_ms
+    opts = [start_services: Map.get(context, :start_test_services)] ++ box_opts(nil, context, env, deadline_ms)
+
+    with {:ok, listed} <- git(~w(ls-files --cached --others --exclude-standard -z), context),
+         {:ok, outcome} <- TestRunner.run(only_runner, :changed, String.split(listed, <<0>>, trim: true), opts) do
+      case tests_result(outcome) do
+        {:passed, report, details} -> {:passed, report <> Map.get(details, :reason, "")}
+        {:failed, report, details} -> {:failed, report, details}
+        {:no_result, report, _whole} -> {:no_result, report, StepSentence.tests(outcome)}
+      end
+    else
+      {:empty, _tier} -> {:no_result, "", "no test of it runs on this host"}
+      {:error, said} -> {:no_result, "", "git could not list the test files: #{said}"}
     end
   end
 
