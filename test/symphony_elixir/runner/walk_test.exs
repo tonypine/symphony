@@ -3382,6 +3382,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     test "walks Symphony's steps with the run's tools, its app put on the place a check starts from, and its end rides on run.finished", context do
       verdict = %{"verdict" => "pass", "summary" => "Saved.", "steps" => [%{"name" => "Open it", "status" => "pass", "details" => "shown"}]}
       test = self()
+      folder = QaEvidence.folder(context.workspace, context.spec["ticket"]["issue_id"])
 
       script = fn step, prompt, session, turn_options ->
         %{call: call} = session.options[:runner_tools]
@@ -3397,7 +3398,14 @@ defmodule SymphonyElixir.Runner.WalkTest do
           "walk_1" ->
             %{"success" => true, "output" => places} = call.("ui_places", %{})
             send(test, {:walked, prompt, Jason.decode!(places)})
-            answer.("walk_1", %{status: "pass", expected: "It shows", actual: "It shows", details: "shown", evidence: []})
+            %{"picture" => picture} = tool!(call, "ui_look", %{"target" => "window"})
+            send(test, {:picture, picture})
+            File.write!(Path.join(folder, "transcript.md"), "$ bin/x\n")
+            # Each file named by its path and what it shows, as an agent does unasked.
+            evidence =
+              for {name, shows} <- [{picture, "c1 open page, with its two rows"}, {"transcript.md", "c1 what it printed"}, {"gone.png", "c1 dialog"}], do: "#{Path.join(folder, name)} (#{shows})"
+
+            answer.("walk_1", %{status: "pass", expected: "It shows", actual: "It shows", details: "shown", evidence: evidence})
 
           "review" ->
             send(test, {:stepped_turn, prompt, session.options})
@@ -3419,7 +3427,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       site = %{"id" => "web", "kind" => "client", "platforms" => ["web"], "paths" => ["**"], "delivery" => "deploy", "source" => "package.json", "ui" => %{"web" => ui}}
       manifest = %{"version" => 7, "status" => "mapped", "facts_hash" => "0123456789abcdef", "parts" => [site], "toolchain" => spec["manifest"]["toolchain"]}
       spec = %{spec | "manifest" => manifest}
-      {_folder, options} = evidence_options(context, script)
+      {^folder, options} = evidence_options(context, script)
 
       assert Walk.run(spec, options) == {:done, :handed_off}
 
@@ -3444,6 +3452,15 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert prompt =~ "Give the verdict."
       assert prompt =~ "Files: `#{ticket_files}/`."
       assert options[:sandbox] == :host_provided
+
+      # The files the walk named with what they show are on the ticket once; only the one not there is told as missing.
+      assert_received {:picture, picture}
+      assert prompt =~ "Named as evidence but not written:\n- gone.png (c1 dialog)\nEvidence under #{folder}/"
+      notes = notes(context)
+      assert Enum.count(notes, &(&1 == {"QA picture: #{picture}", true})) == 1
+      assert Enum.count(notes, &(&1 == {"QA report: transcript.md", true})) == 1
+      assert [{lost, false}] = Enum.filter(notes, fn {text, _file?} -> text =~ "named as evidence" end)
+      assert lost =~ "QA pass: gone.png (c1 dialog), named as evidence, could not be kept"
 
       journal = ReportBuffer.journal(context.names.buffer)
       assert %{"type" => "run.finished", "payload" => %{"outcome" => "passed", "qa" => %{"stepped" => stepped}}} = List.last(journal)

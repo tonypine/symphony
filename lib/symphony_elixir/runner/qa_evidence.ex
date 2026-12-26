@@ -76,12 +76,29 @@ defmodule SymphonyElixir.Runner.QaEvidence do
     :ok
   end
 
-  @doc "The path in the folder of the file `entry` names, an absolute path or one in the folder; `entry` trimmed when it names none."
+  @doc """
+  The path an evidence `entry` names. An agent may say after it what the file shows
+  (`look-1.png (the open list)`), so it is the longest beginning of the entry that is a file `file?` knows,
+  cut where a file's name can end; the entry, trimmed, when it begins with none.
+  """
+  @spec named_path(String.t(), (String.t() -> boolean())) :: String.t()
+  def named_path(entry, file?) do
+    entry = String.trim(entry)
+    ends = for [{position, _length}] <- Regex.scan(~r/[^\w.\/-]/u, entry, return: :index), position > 0, do: binary_part(entry, 0, position)
+    Enum.find([entry | Enum.reverse(ends)], entry, file?)
+  end
+
+  @doc "The path in the folder of the file `entry` names (`named_path/2`), an absolute path or one in the folder; `entry` trimmed when it names none."
   @spec path_in(Path.t(), String.t()) :: String.t()
   def path_in(folder, entry) do
-    entry = String.trim(entry)
+    entry = named_path(entry, &file_in?(folder, &1))
     path = Path.expand(entry, folder)
     if String.starts_with?(path, folder <> "/") and (Path.type(entry) == :absolute or File.exists?(path)), do: Path.relative_to(path, folder), else: entry
+  end
+
+  defp file_in?(folder, entry) do
+    path = Path.expand(entry, folder)
+    String.starts_with?(path, folder <> "/") and File.regular?(path)
   end
 
   @doc "The paths in the folder of the files the evidence `entries` name, the ones that are not there included when an entry names them by the folder."

@@ -505,6 +505,14 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     assert %{verdict: %{"steps" => [%{"evidence" => ["notes.md", ^label]}]}} = UiSessions.pass_result(pass)
     assert UiSessions.keep_files(pass, [gone, temporary, label, "other.md"]) == %{kept: [gone, temporary, label], refused: []}
 
+    # Nor is one told as lost for the words that follow its path.
+    described = Enum.map([gone, temporary, label], &"#{&1} (c1, what it printed)")
+    assert UiSessions.keep_files(pass, described) == %{kept: described, refused: []}
+    verdict = put_in(verdict, ["steps", Access.at(0), "evidence"], described)
+    assert %{"success" => true} = UiSessions.call_tool(pass, "qa_verdict", verdict)
+    refute_received {:kept, _told_as_lost}
+    assert %{verdict: %{"steps" => [%{"evidence" => ["notes.md", ^label, ^label]}]}} = UiSessions.pass_result(pass)
+
     # One whose file is there and cannot be read is not the one the ticket has.
     File.mkdir_p!(gone)
     assert %{kept: [], refused: [{"notes.md", _why}]} = UiSessions.keep_files(pass, [gone])

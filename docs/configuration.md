@@ -4350,7 +4350,7 @@ is asked for and the product does not declare is refused, and the step ends as a
   and no session starts for it;
 - `symphony:qa_quit`: `qa_quit_app` for every app the pass launched;
 - `symphony:qa_attach`: the files in the pass's evidence folder (beside the clone, never in it),
-  with those the steps named kept on the ticket, and any named but missing or that could not be kept, with why.
+  with those the steps named (by the path, whatever an entry says after it) kept on the ticket, and any named but missing or that could not be kept, with why.
   The folder is removed when the pass ends.
 
 Before each agent step that drives the app, Symphony readies the app for that session. An app that runs

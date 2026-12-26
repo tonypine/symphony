@@ -1188,7 +1188,8 @@ the values taken out by the host's agent.
 
 A QA pass keeps its files and records what it found. The picture, tree and report of each QA tool are
 put in the artifact store as they are made, and every file an answer or the verdict names as evidence
-before the folder goes, with each file it uploaded with `linear_attach_file` (the upload's URL kept as
+before the folder goes (an entry that says after the file's path what it shows names that file),
+with each file it uploaded with `linear_attach_file` (the upload's URL kept as
 the artifact's `linear_url` projection) and, for a Claude Code session, its transcript, located as for
 a `run.ended` with the clone as the working directory. A file that could not be kept (gone, a symlink,
 one over the size cap, one that did not come back from the host) is named on the ticket with why. A

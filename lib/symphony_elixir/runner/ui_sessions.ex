@@ -429,8 +429,17 @@ defmodule SymphonyElixir.Runner.UiSessions do
   # What the ticket calls the file an evidence entry names: the label it was kept by, wherever it was
   # kept from, else its path in the evidence folder; an entry that names no file, as it is.
   defp label(state, entry) do
-    path = Path.expand(String.trim(entry), state.tools.workspace)
+    entry = named_path(state, entry)
+    path = Path.expand(entry, state.tools.workspace)
     Map.get_lazy(state.kept_sources, path, fn -> QaEvidence.path_in(state.tools.evidence_directory, entry) end)
+  end
+
+  # The path `entry` names when the ticket has that file, wherever it was kept from and though it may be gone.
+  defp named_path(state, entry) do
+    QaEvidence.named_path(entry, fn path ->
+      is_map_key(state.kept_sources, Path.expand(path, state.tools.workspace)) or
+        is_map_key(state.kept_files, QaEvidence.path_in(state.tools.evidence_directory, path))
+    end)
   end
 
   # An adapter writes each file once, under a name of its own; an agent's may be written again after it was kept.
@@ -439,6 +448,8 @@ defmodule SymphonyElixir.Runner.UiSessions do
   defp contents(%{bytes: bytes}), do: :erlang.md5(bytes)
 
   defp keep_named_files(state, entries) do
+    entries = for entry <- entries, is_binary(entry), do: named_path(state, entry)
+
     state.tools.evidence_directory
     |> QaEvidence.named_files(entries)
     |> Enum.reject(&kept?(state, &1))
