@@ -85,8 +85,15 @@ type Cache struct {
 	Transport http.RoundTripper
 	Log       *log.Logger
 
+	// reading ends, by stopReading, as the cache is closed; the fetches go on under it.
+	reading     context.Context
+	stopReading context.CancelFunc
+
 	mu      sync.Mutex
 	fetches map[string]*fetch
+	closed  bool
+	// running counts the fetches that have not ended; none is added once closed is set.
+	running sync.WaitGroup
 
 	sizeMu sync.Mutex
 	// keptBytes is at least what the copies take; it is read from the folder when measured is false.
@@ -100,7 +107,8 @@ func New(root string, logger *log.Logger) *Cache {
 	for _, path := range unfinished {
 		_ = os.Remove(path)
 	}
-	return &Cache{Root: root, Log: logger, Transport: &http.Transport{
+	reading, stopReading := context.WithCancel(context.Background())
+	return &Cache{Root: root, Log: logger, reading: reading, stopReading: stopReading, Transport: &http.Transport{
 		Proxy:       http.ProxyFromEnvironment,
 		DialContext: (&net.Dialer{Timeout: 10 * time.Second}).DialContext, TLSHandshakeTimeout: 10 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 90 * time.Second,
@@ -108,6 +116,16 @@ func New(root string, logger *log.Logger) *Cache {
 		// The registry's bytes, as they are.
 		DisableCompression: true,
 	}}
+}
+
+// Close breaks off the reads that go on and returns once nothing of the cache writes to its folder: a file not whole yet
+// goes. What it is asked for afterwards comes from the copies, or is refused.
+func (c *Cache) Close() {
+	c.mu.Lock()
+	c.closed = true
+	c.mu.Unlock()
+	c.stopReading()
+	c.running.Wait()
 }
 
 // RegistryHost is the host of the registry a request's path names, false when it names none.
@@ -274,7 +292,7 @@ type fetch struct {
 }
 
 // join is the read of wanted that goes on, or a new one. It is tied to no request, so a client that reads slowly, or goes,
-// holds up no other.
+// holds up no other; it ends with the cache (Close). A closed cache reads nothing more: its answer is a refusal.
 func (c *Cache) join(wanted file) *fetch {
 	key := wanted.key()
 	c.mu.Lock()
@@ -283,11 +301,19 @@ func (c *Cache) join(wanted file) *fetch {
 		return going
 	}
 	going := &fetch{begun: make(chan struct{}), done: make(chan struct{})}
+	if c.closed {
+		going.answer = answer{refusal: &refusal{status: http.StatusBadGateway}}
+		close(going.begun)
+		close(going.done)
+		return going
+	}
 	if c.fetches == nil {
 		c.fetches = map[string]*fetch{}
 	}
 	c.fetches[key] = going
+	c.running.Add(1)
 	go func() {
+		defer c.running.Done()
 		var once sync.Once
 		going.answer = c.fetch(wanted, func(coming *comingCopy) {
 			once.Do(func() { going.coming = coming; close(going.begun) })
@@ -406,7 +432,7 @@ func (c *Cache) fetch(wanted file, comes func(*comingCopy)) answer {
 		}
 	}
 	var got answer
-	err := download.Guarded(context.Background(), 0, wanted.url(), func(ctx context.Context, moved func()) error {
+	err := download.Guarded(c.reading, 0, wanted.url(), func(ctx context.Context, moved func()) error {
 		response, err := c.ask(ctx, wanted, etag)
 		if err != nil {
 			return err

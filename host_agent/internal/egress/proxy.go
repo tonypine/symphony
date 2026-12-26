@@ -116,6 +116,8 @@ type Packages interface {
 	// RegistryHost is the host of the registry a request's path names, false when it names none: a sandbox gets the
 	// packages of the registries it may reach.
 	RegistryHost(path string) (string, bool)
+	// Close ends what it still reads, and returns once it writes nothing more.
+	Close()
 }
 
 // Proxy tunnels each source's CONNECTs to its allowlist.
@@ -337,8 +339,15 @@ func (p *Proxy) CloseListener(address string) {
 	}
 }
 
-// Close stops every listener Listen and ListenAllowing opened.
+// Close stops every listener Listen and ListenAllowing opened, and closes Packages.
 func (p *Proxy) Close() {
+	p.closeListeners()
+	if p.Packages != nil {
+		p.Packages.Close()
+	}
+}
+
+func (p *Proxy) closeListeners() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for address, listener := range p.listeners {
