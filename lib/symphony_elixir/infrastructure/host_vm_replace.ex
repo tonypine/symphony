@@ -25,6 +25,11 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
   sandboxes (`SymphonyElixir.Infrastructure.HostVm.erasure/1`), or a site's move left its old copy there. The same is
   asked again before `delete`: what came since stops the replace there, with why. From `save` on, a person's Stop of the
   VM is refused (`past_its_work?/1`).
+
+  A replace that stopped says why on the host (`stopped`) with what it stopped over (`stopped_over`), and is kept only
+  while that holds, asked at each report like a stage: the ticket whose work could not be saved still has its sandbox
+  on the VM, or a site or its data is still on it. A recreate that failed goes with the VM's next recreate
+  (`SymphonyElixir.Infrastructure.HostVm`).
   """
 
   require Logger
@@ -184,6 +189,9 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
       %{vm_replace: %{"stage" => stage} = replace} = host when not is_map_key(replace, "stopped") ->
         stage |> step(host, replace, now) |> carry_out(host, replace, now)
 
+      %{vm_replace: %{"stopped" => _why} = replace} = host ->
+        if stop_holds?(replace, host), do: {:ok, host}, else: store(host, nil, now, [])
+
       %{} = host ->
         {:ok, host}
 
@@ -197,8 +205,23 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
   end
 
   defp carry_out({:wait, waiting}, host, replace, now), do: wait(host, replace, waiting, now)
-  defp carry_out({:stop, why}, host, replace, now), do: move_to(host, Map.put(replace, "stopped", why), now, :stopped)
+
+  defp carry_out({:stop, why, over}, host, replace, now) do
+    move_to(host, Map.merge(replace, %{"stopped" => why, "stopped_over" => over}), now, :stopped)
+  end
+
   defp carry_out(:done, host, replace, now), do: finish(host, replace, now)
+
+  # What stopped a replace holds while the ticket whose work could not be saved has its sandbox on the VM, or while a
+  # site or its data is on it. A recreate that failed left the VM as it is: that stop goes with the VM's next
+  # recreate. A stop at `save` that names no ticket is an older build's: nothing says what it waits on, so it is
+  # dropped.
+  defp stop_holds?(%{"stopped_over" => %{"ticket" => [repo_key, issue_id]}}, host), do: Places.ticket_sandbox(repo_key, issue_id) in sandboxes(host)
+  defp stop_holds?(%{"stopped_over" => "site"}, host), do: refusal(host) != nil
+  defp stop_holds?(%{"stopped_over" => "recreate"}, _host), do: true
+  defp stop_holds?(%{"stage" => stage}, _host), do: stage != "save"
+
+  defp sandboxes(host), do: MapSet.new(get_in(host, [:last_report, "capacity", "sandboxes"]) || [])
 
   defp next(%{"stage" => stage} = replace, changes, now) do
     following = Enum.at(@stages, Enum.find_index(@stages, &(&1 == stage)) + 1)
@@ -226,7 +249,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
   defp step("delete", host, replace, now) do
     case refusal(host) do
       nil -> recreate(host, replace, now)
-      why -> {:stop, why}
+      why -> {:stop, why, "site"}
     end
   end
 
@@ -234,7 +257,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
     cond do
       made_since?(host, replace["recreate_at"]) -> {:next, %{}}
       recreating?(host, replace["recreate_id"]) -> {:wait, nil}
-      true -> {:stop, "its recreate ended before the machine made the new VM"}
+      true -> {:stop, "its recreate ended before the machine made the new VM", "recreate"}
     end
   end
 
@@ -256,10 +279,10 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
   # The tickets whose sandbox is on the VM and has no save newer than its last change: its last run, or the last
   # run sent to save it.
   defp unsaved(host) do
-    sandboxes = MapSet.new(get_in(host, [:last_report, "capacity", "sandboxes"]) || [])
+    on_host = sandboxes(host)
 
     for %{repo_key: repo_key, issue_id: issue_id} = record <- List.wrap(RunStore.list_all_ticket_states()),
-        Places.ticket_sandbox(repo_key, issue_id) in sandboxes,
+        Places.ticket_sandbox(repo_key, issue_id) in on_host,
         not saved_since_last_change?(repo_key, issue_id),
         do: %{repo_key: repo_key, issue_id: issue_id, identifier: Map.get(record, :issue_identifier) || issue_id}
   end
@@ -278,14 +301,18 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
   # are asked as those end: each report of the VM advances the stage. A save that failed stops the replace with the
   # ticket and why; a run the VM declined for want of a place failed nothing, and is asked again.
   defp save_each(tickets, host, %{"stage_at" => since}) do
-    case Enum.find_value(tickets, &failed_save(&1, host, since)) do
+    case Enum.find_value(tickets, &stopping_save(&1, host, since)) do
       nil -> {:wait, saving(length(tickets))}
-      why -> {:stop, why}
+      stop -> stop
     end
   end
 
   defp saving(1), do: "saving 1 ticket's work"
   defp saving(count), do: "saving #{count} tickets' work"
+
+  defp stopping_save(ticket, host, since) do
+    if why = failed_save(ticket, host, since), do: {:stop, why, %{"ticket" => [ticket.repo_key, ticket.issue_id]}}
+  end
 
   defp failed_save(ticket, host, since) do
     case save_asked_since(ticket.issue_id, host.id, since) do
@@ -337,7 +364,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
   defp ask_recreate(host, replace, now) do
     case HostVm.recover(host.id, :recreate, "symphony", now, [], nil, replace_id: replace["id"]) do
       {:ok, %{recovery: %{"id" => step_id, "at" => at}}} -> {:next, %{"recreate_id" => step_id, "recreate_at" => at}}
-      {:error, reason} -> {:stop, refused(host, "its recreate was refused: ", reason)}
+      {:error, reason} -> {:stop, refused(host, "its recreate was refused: ", reason), "recreate"}
     end
   end
 
