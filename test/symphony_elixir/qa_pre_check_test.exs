@@ -2,6 +2,8 @@ defmodule SymphonyElixir.QaPreCheckTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.QaPreCheck
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.RepoManifest.Toolchain
   alias SymphonyElixir.TestSupport.ProofSteps
   alias SymphonyElixir.Walkthrough
 
@@ -265,6 +267,43 @@ defmodule SymphonyElixir.QaPreCheckTest do
       assert gone.(file, "the hook > nothing") =~ "is not in `#{file}`"
       assert gone.("apps/api/test", "/entrar") == "`apps/api/test` is not in the checkout"
       assert gone.("test/symphony_elixir/check_test.exs", "/entrar") =~ "is not in"
+    end
+
+    # MA-86: the runner prints a parameterized test with its values in; the file holds its title's template.
+    test "a parameterized test is found by the name Vitest prints, only in the file the proof names", context do
+      file = "packages/images/test/manifest.test.ts"
+      File.mkdir_p!(Path.join(context.workspace, Path.dirname(file)))
+
+      File.write!(Path.join(context.workspace, file), """
+      describe("the manifest's wider test entries", () => {
+        it.each([
+          ["@mayor-profile/api exec vitest run test/env.test.ts", ["pnpm --filter @mayor-profile/core build"]],
+          ["@mayor-profile/site exec vitest run", ["pnpm --filter @mayor-profile/core build"]],
+        ])("builds what %s imports first, in its `before` steps", (testFile, builds) => {});
+
+        it.each([["test/manifest.test.ts", ".symphony/manifest.yml"]])("runs %s when %s changes", (testFile, path) => {});
+      });
+      """)
+
+      File.write!(Path.join(context.workspace, "packages/images/test/latin1.test.ts"), <<"it.each([1])(\"runs %s when it changes ", 0xE9, "\", () => {})">>)
+
+      vitest = %{"tool" => "vitest", "test_files" => ["**/*.test.ts"], "run" => "vitest run {files}"}
+      manifest = %RepoManifest{version: 7, toolchains: [%Toolchain{host: :any, tests: [vitest]}]}
+      builds = "builds what @mayor-profile/api exec vitest run test/env.test.ts imports first, in its `before` steps"
+      runs = "runs test/manifest.test.ts when .symphony/manifest.yml changes"
+
+      for opts <- [[], [manifest: manifest]], name <- [builds, runs, "the manifest's wider test entries > " <> builds, "the manifest's wider test entries › " <> runs, ~s("#{runs}")] do
+        assert QaPreCheck.missing_test(%{file: file, name: name}, context.workspace, opts) == nil, name
+        assert QaPreCheck.missing_test("#{file}: #{name}", context.workspace, opts) == nil, name
+      end
+
+      gone = &QaPreCheck.missing_test(%{file: &1, name: &2}, context.workspace, manifest: manifest)
+      assert gone.(file, "tests what @mayor-profile/api imports") == "`tests what @mayor-profile/api imports` is not in `#{file}` (#{@tried})"
+      assert gone.(file, "another describe > " <> runs) =~ "is not in `#{file}`"
+      for other <- ["packages/images/test/latin1.test.ts", "test/symphony_elixir/check_test.exs"], do: assert(gone.(other, runs) =~ "is not in `#{other}`")
+      assert QaPreCheck.missing_test("test/symphony_elixir/check_test.exs: #{runs}", context.workspace) =~ "is not in `test/symphony_elixir/check_test.exs`"
+      # With no file named, no title of the checkout is read as a template.
+      assert QaPreCheck.missing_test(runs, context.workspace) =~ "is not in"
     end
 
     test "test_fault/3 judges what a proof names alone where there is no checkout to search", context do

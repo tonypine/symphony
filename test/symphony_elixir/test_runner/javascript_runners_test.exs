@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.TestRunner.JavaScriptRunnersTest do
   use ExUnit.Case, async: true
 
-  alias SymphonyElixir.TestRunner.{Jest, Vitest}
+  alias SymphonyElixir.TestRunner.{JavaScriptTests, Jest, Vitest}
 
   @vitest_report ~s(<testsuites><testsuite><testcase classname="src/sum.test.ts" name="adds" time="0.002"/></testsuite></testsuites>)
 
@@ -44,6 +44,71 @@ defmodule SymphonyElixir.TestRunner.JavaScriptRunnersTest do
     ]
 
     for adapter <- [Vitest, Jest], do: assert(adapter.tests_in("src/sum.test.ts", source) == {:ok, %{select: ["src/sum.test.ts"], tests: tests}})
+  end
+
+  test "a parameterized test is listed whatever its type arguments and values hold" do
+    source = """
+    it.each<[string, Record<string, () => void>]>([["a", {}]])("answers %s", () => {})
+    it.each([["a smile :)", "it's (open"]])("shows %s", () => {})
+    it.each([f(/"/)])("quotes %s", () => {})
+    """
+
+    assert Enum.map(JavaScriptTests.read(source), & &1.name) == ["answers %s", "shows %s", "quotes %s"]
+    # A describe is no test, in any of the lists.
+    for read <- [&JavaScriptTests.read/1, &JavaScriptTests.read_playwright/1], do: assert(read.(~s|describe("sum", () => {})|) == [])
+  end
+
+  describe "declares_test?/2" do
+    test "each placeholder of a parameterized title stands for any text" do
+      for {title, name} <- [
+            {"adds %s", "adds a > b"},
+            {"adds %d", "adds 1"},
+            {"adds %i", "adds -1"},
+            {"adds %f", "adds 1.5"},
+            {"adds %j", ~s(adds {"a":1})},
+            {"adds %o", "adds { a: 1 }"},
+            {"adds %p", ~s(adds "a")},
+            {"case %#: adds", "case 0: adds"},
+            {"case %$: adds", "case 1: adds"},
+            {"adds 10%% of %s", "adds 10% of 5"},
+            {"adds $name", "adds one"},
+            {"adds $a.b, once", "adds one, once"},
+            {"adds (%s) [a+b]", "adds (1) [a+b]"}
+          ] do
+        source = "it.each(values)(#{inspect(title)}, () => {})"
+        assert JavaScriptTests.declares_test?(source, name), title
+        assert JavaScriptTests.declares_test?(source, title), title
+        refute JavaScriptTests.declares_test?(source, "removes one"), title
+      end
+
+      refute JavaScriptTests.declares_test?(~s|it.each(v)("adds 10%% of %s", () => {})|, "adds 10 kg of 5")
+      refute JavaScriptTests.declares_test?(~s|it.each(v)("adds (%s) [a+b]", () => {})|, "adds 1 aab")
+    end
+
+    test "a title of placeholders alone, or one that is no string, names no test" do
+      for title <- [~s("%s"), ~s("%s: $name"), "title"], do: refute(JavaScriptTests.declares_test?("it.each(v)(#{title}, () => {})", "title: any"), title)
+    end
+
+    test "only a parameterized title or a template string has placeholders" do
+      refute JavaScriptTests.declares_test?(~s|it("adds %s", () => {})|, "adds one")
+      refute JavaScriptTests.declares_test?(~S|it("adds ${name}", () => {})|, "adds one")
+      assert JavaScriptTests.declares_test?("it(`adds ${name}`, () => {})", "adds one")
+    end
+
+    test "a test is named after the describes it is in, parameterized ones too" do
+      source = """
+      describe.each(apps)("the %s Dockerfile", (app) => {
+        describe("when a > b", () => {
+          it("builds", () => {})
+        })
+      })
+      """
+
+      for name <- ["the api Dockerfile", "the api Dockerfile > builds", "the api Dockerfile > when a > b > builds", "the api Dockerfile › builds"],
+          do: assert(JavaScriptTests.declares_test?(source, name), name)
+
+      for name <- ["the api image > builds", "builds > the api Dockerfile", "the api Dockerfile > fails"], do: refute(JavaScriptTests.declares_test?(source, name), name)
+    end
   end
 
   test "Vitest writes a JUnit report", %{workspace: workspace} do

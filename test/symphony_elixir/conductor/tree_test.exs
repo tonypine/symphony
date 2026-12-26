@@ -199,6 +199,9 @@ defmodule SymphonyElixir.Conductor.TreeTest do
 
   defp status_notes(issue_id), do: for(%{type: "note", payload: %{status: true, text: text}} <- Facts.events(issue_id), do: text)
 
+  # What a turn said on the ticket, but for the sub-tickets that ended, which it records as it starts.
+  defp check_notes(issue_id), do: Enum.reject(status_notes(issue_id), &String.starts_with?(&1, "Sub-ticket "))
+
   describe "split/3" do
     test "creates each sub-ticket in the record, in Todo, the one that waits with its dependency stored, then parks the parent", ctx do
       write!(ctx)
@@ -693,8 +696,10 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       # The ticket ended: its sandbox on its host and its saved work go with the move.
       assert sandbox_and_saved_work(held) == :removed
       refute RunStore.merged_wait?(ctx.issue_id)
-      assert [note] = status_notes(ctx.issue_id)
+      assert [note] = check_notes(ctx.issue_id)
       assert note =~ "The final check passed"
+      # The check is the look at what ended, which is recorded before it reads the tree.
+      assert ["Sub-ticket MT-1 ended: Done.", "Sub-ticket MT-2 ended: Canceled.", ^note] = status_notes(ctx.issue_id)
       assert [%{payload: %{junction: "final_check"}}] = Enum.filter(Facts.events(ctx.issue_id), &(&1.type == "conductor.update"))
 
       # It finished through its sub-tickets: its open check is proved by the one that ended Done, named.
@@ -709,7 +714,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert final(ctx, answered(%{"done" => true, "tree" => []})) == :ok
 
       assert_received {:memory_tracker_state_update, _parent, "Done"}
-      assert status_notes(ctx.issue_id) == ["The final check passed: every sub-ticket ended and the plan's outcomes hold. This ticket is Done."]
+      assert check_notes(ctx.issue_id) == ["The final check passed: every sub-ticket ended and the plan's outcomes hold. This ticket is Done."]
     end
 
     test "done closes the ticket when the sub-tickets left were removed or are no longer found in Linear: they are counted, and hold nothing", ctx do
@@ -747,7 +752,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
 
       refute_received {:memory_tracker_state_update, _parent, "Done"}
       assert %{phase: @waiting} = RunStore.get_ticket_state(ctx.issue_id)
-      assert ["The final check passed, but MT-9 was added meanwhile and has not ended. This ticket waits for it."] = status_notes(ctx.issue_id)
+      assert ["The final check passed, but MT-9 was added meanwhile and has not ended. This ticket waits for it."] = check_notes(ctx.issue_id)
       assert Questions.open({:ticket, "default", ctx.issue_id}) == []
 
       # A read that fails closes nothing either: the person is asked.
@@ -796,7 +801,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert [%{source: "parent", text: "Build The docs."}] = TicketPlan.ask(docs_id)
       sub_issues = sub_tickets(ctx)
       assert [_c1, _c2, %{identifier: ^docs}, %{identifier: ^export}] = sub_issues
-      assert status_notes(ctx.issue_id) == []
+      assert check_notes(ctx.issue_id) == []
     end
 
     test "a 4th round is refused, and Symphony asks the person, whose answer lets one more through", ctx do
@@ -812,7 +817,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       events = Facts.events(ctx.issue_id)
       assert Tree.rounds(events) == 3
       assert Tree.round_limit(events, @on) == 4
-      assert [asked] = status_notes(ctx.issue_id)
+      assert [asked] = check_notes(ctx.issue_id)
       assert asked =~ "After 3 rounds the final check still wanted to add sub-tickets"
 
       # The person let it go on: the next final check may add once more.
@@ -827,11 +832,11 @@ defmodule SymphonyElixir.Conductor.TreeTest do
 
       log = capture_log(fn -> assert final(ctx, {:error, :boom, 3}) == :ok end)
       assert log =~ "Conductor turn wrote nothing"
-      assert ["The final check did not finish (failed). Symphony tries once more."] = status_notes(ctx.issue_id)
+      assert ["The final check did not finish (failed). Symphony tries once more."] = check_notes(ctx.issue_id)
       assert Questions.open({:ticket, "default", ctx.issue_id}) == []
 
       capture_log(fn -> assert final(ctx, {:ok, ["not json"], 3}) == :ok end)
-      assert [_first, second, asked] = status_notes(ctx.issue_id)
+      assert [_first, second, asked] = check_notes(ctx.issue_id)
       assert second =~ "The final check did not finish, 2 times in a row (unreadable answer"
       assert asked == "The final check could not close this ticket, so Symphony asked the person."
 
@@ -864,9 +869,48 @@ defmodule SymphonyElixir.Conductor.TreeTest do
 
       assert [%{question: question}] = Questions.open({:ticket, "default", ctx.issue_id})
       assert question =~ "it answered that the ticket is not done, and added no sub-ticket"
-      assert ["The final check could not close this ticket, so Symphony asked the person."] = status_notes(ctx.issue_id)
+      assert ["The final check could not close this ticket, so Symphony asked the person."] = check_notes(ctx.issue_id)
       refute_received {:memory_tracker_state_update, _parent, "Done"}
       assert %{phase: @waiting} = RunStore.get_ticket_state(ctx.issue_id)
+    end
+
+    test "not done with a move to a working stage sends the ticket on, asks nothing, and is the only turn its last sub-ticket owes (MA-64)", ctx do
+      filed = %{identifier: "MT-1", kind: "split_off", by: "conductor", title: "The fault on main"}
+      {:ok, _filed} = TicketEvents.record("default", ctx.issue_id, "ticket.filed", filed, phase: "In Progress")
+      in_progress = %{ctx.parent | state: "In Progress"}
+      assert Tree.due(ctx.parent, @terminal, conductor: @on) == :final_check
+      assert Tree.blocker_ended?(in_progress, @terminal, conductor: @on)
+
+      move = %{"stage" => "In Progress", "reason" => "MT-1 fixed the fault; the ticket's own work goes on."}
+      answer = %{"done" => false, "tree" => [], "move" => move, "instructions" => "Merge main, then run the tests."}
+      assert final(ctx, answered(answer)) == :ok
+
+      assert %{phase: "In Progress"} = RunStore.get_ticket_state(ctx.issue_id)
+      assert events(ctx.issue_id, "question.asked") == []
+      assert Pauses.why({:ticket, "default", ctx.issue_id}) == []
+      assert check_notes(ctx.issue_id) == []
+      assert Conductor.prompt_section(ctx.issue_id, settings: @on) =~ "Merge main, then run the tests."
+      refute Tree.blocker_ended?(in_progress, @terminal, conductor: @on)
+    end
+
+    for stage <- ["No such stage", @waiting] do
+      test "not done with a move to #{stage}, which leaves the ticket where it is, asks the person", ctx do
+        move = %{"stage" => unquote(stage), "reason" => "Go on."}
+        capture_log(fn -> assert final(ctx, answered(%{"done" => false, "tree" => [], "move" => move})) == :ok end)
+
+        assert [%{question: question}] = Questions.open({:ticket, "default", ctx.issue_id})
+        assert question =~ "it answered that the ticket is not done, and its move to #{unquote(stage)} moved nothing"
+        assert %{phase: @waiting} = RunStore.get_ticket_state(ctx.issue_id)
+        refute_received {:memory_tracker_state_update, _parent, "Done"}
+      end
+    end
+
+    test "apply/3 leaves a check that is not done to its move, and asks when the answer holds none", ctx do
+      apply_ctx = %{junction: "final_check", issue: ctx.parent, repo_key: "default", run_id: "run-1", conductor: @on}
+      answer = %{done: false, tree: [], move: nil}
+      assert {:ask, :stuck, %{question: question}} = Tree.apply(answer, apply_ctx, [])
+      assert question =~ "it answered that the ticket is not done, and added no sub-ticket"
+      assert Tree.apply(%{answer | move: %{stage: "In Progress", reason: "Go on."}}, apply_ctx, []) == :ok
     end
 
     # A turn that answers each prompt it is given in turn, and tells the test each prompt and run id.
@@ -1061,7 +1105,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert [%{title: "Is the export needed?"}] = Questions.open({:ticket, "default", ctx.issue_id})
       refute_received {:memory_tracker_issue_created, _id, _attrs}
       refute_received {:memory_tracker_state_update, _parent, "Done"}
-      assert status_notes(ctx.issue_id) == []
+      assert check_notes(ctx.issue_id) == []
 
       no_turn = fn _plan, _issue, _run_id, _prompt -> flunk("no turn runs") end
       assert Conductor.tend(ctx.parent, "final_check", "default", settings: @off, turn: no_turn) == :ok
@@ -1082,7 +1126,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert sandbox_and_saved_work(held) == :kept
       assert [%{question: question}] = Questions.open({:ticket, "default", ctx.issue_id})
       assert question =~ "it passed, but the ticket could not be moved to Done"
-      assert [_asked] = status_notes(ctx.issue_id)
+      assert [_asked] = check_notes(ctx.issue_id)
     end
 
     test "what can't be recorded is logged, and the sub-ticket stays added", ctx do
@@ -1361,7 +1405,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert {:error, "already got 20 sub-tickets, the most one ticket may get"} = Tree.room(ctx.issue_id)
       refused = ~s(Symphony did not create the sub-ticket "The export": this ticket already got 20 sub-tickets, the most one ticket may get.)
       # The turn is told too, in the note the next turn reads.
-      assert [^refused, not_done, "Symphony refused a sub-ticket this ticket may not get, and asked the person."] = status_notes(ctx.issue_id)
+      assert [^refused, not_done, "Symphony refused a sub-ticket this ticket may not get, and asked the person."] = check_notes(ctx.issue_id)
       assert not_done =~ "Symphony did not carry out part of the Conductor's answer: its add of The export ("
 
       assert [%{title: "This ticket may get no more sub-tickets", question: question, options: [%{label: "Go on without it"}, %{label: "Cancel the ticket"}]}] =
@@ -1380,6 +1424,8 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       capture_log(fn ->
         assert {:ask, :stuck, %{question: stuck}} = Tree.apply(again, apply_ctx, [])
         assert stuck =~ "none of the sub-tickets it wanted to add could be created (The export)"
+        # Its move settles it in place of the question.
+        assert Tree.apply(Map.put(again, :move, %{stage: "In Progress", reason: "Go on."}), apply_ctx, []) == :ok
       end)
     end
 

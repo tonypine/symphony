@@ -4845,7 +4845,10 @@ An issue is dispatch-eligible only if all are true:
     nothing to add or change, no question) is given back to the Conductor once in the same turn,
     with that reason, and the service acts on the second answer. A final check that ran and did not
     conclude MUST NOT close the issue: the service asks the person and the issue stays in the
-    waiting state until they answer. A groomed issue whose pull request merges
+    waiting state until they answer. A final check that is not done and whose own move sent the issue on to
+    another state has concluded: the service MUST NOT ask the person. It asks when that move was
+    refused and the check changed nothing else. The last sub-issue's end owes one Conductor turn: a
+    final check that ran is the look at every sub-issue that ended. A groomed issue whose pull request merges
     waits there on every sub-issue it has. The move that closes it updates Symphony's record of the
     issue with Linear, for a groomed issue and any other, under the issue's repo key; an issue read
     with no repo key MUST NOT be moved, and its close is tried again on the next poll.
