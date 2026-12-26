@@ -361,7 +361,7 @@ private struct ServiceMetrics: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityValue(row.health ?? "health not known")
                     if let storage = row.storage {
-                        CellText("\(storage) stored", quiet: true).padding(.leading, DesignTokens.StatusDot.Size.regular.diameter + tokens.dotGap)
+                        CellText(storage, quiet: true).padding(.leading, DesignTokens.StatusDot.Size.regular.diameter + tokens.dotGap)
                     }
                 }
                 .frame(width: tokens.metricsNameWidth, alignment: .leading)

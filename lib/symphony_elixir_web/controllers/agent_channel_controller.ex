@@ -7,13 +7,13 @@ defmodule SymphonyElixirWeb.AgentChannelController do
       POST /agent/pairing        {code, name, agent_version?, cpu_cores, memory_gb, disk_free_gb}
                                                                  -> {"host_id", "agent_credential", "vm_settings"}
       PUT  /agent/vm_settings    {cpu_cores, memory_gb, disk_gb, host_id?} (a machine) -> {"vm_settings"}
-      GET  /agent/manifest                                       -> {"id", "projects": [{name, files, secrets, services}], "deploys", "adopted",
+      GET  /agent/manifest                                       -> {"id", "projects": [{name, files, secrets, services, volumes?}], "deploys", "adopted",
                                                                      "networks", "removals", "reserved_memory_mb"} (`SymphonyElixir.Infrastructure.HostProjects`)
       GET  /agent/secrets?name=  (a secret a project names)      -> {"name", "value"}
       POST /agent/report         {status, host_manifest_id, services, machine, error?, agent_version?, agent_digest?, agent_arch?,
                                   agent_started_at?, host_vm?, host_vms?, vm_check?, carries_deploys?, deploys?, adopted?,
                                   carries_undo?, carries_removals?, removals?, stopping?, usage?,
-                                  usage_minutes?, vm_diagnostics?}
+                                  usage_minutes?, vm_diagnostics?, file_storage?}
                                                                  -> {"host_id", "reported_at", "host_vm"?, "host_vms"?, "vm_settings"?, "claude_code"?, "vm_limits"?}
       POST /agent/host_vm/enrolment {agent_url?, platform?, making?, step_id?, host_id?, name?} (a machine) -> {"host_id", "set_up", "user_data"}, its yes to make the VM; 409 `keep_host_vm`
       GET  /agent/binary/:arch   (amd64, arm64, darwin-arm64, windows-amd64) -> the agent's binary

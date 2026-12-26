@@ -36,11 +36,15 @@ const (
 	redisCopyMark = "/data/symphony-copy"
 )
 
+// dataService is the container of a service a site's data is in.
+type dataService struct{ project, name, container string }
+
 // SiteData brings the data of each site that is being moved, or was, to the state Symphony wants it in, and says how
 // each one is.
 //
 // A postgres that is read-only is so by the setting of its role, which outlives a restart; a Redis is so until it is
-// restarted, so each pass sets it again. Neither makes a container anew. Data whose app (one of deploys) has a service
+// restarted, so each pass sets it again. A file storage is so by a mark in its volume, which its server reads as it starts,
+// so it is restarted once. None makes a container anew. Data whose app (one of deploys) has a service
 // that is to be idle and still runs keeps its writes: that service could not keep what it is doing.
 func (a Applier) SiteData(ctx context.Context, wanted []manifest.SiteData, deploys []manifest.Deploy) []manifest.SiteDataReport {
 	reports := make([]manifest.SiteDataReport, 0, len(wanted))
@@ -100,7 +104,7 @@ func serviceNames(containers []listedContainer) []string {
 	return names
 }
 
-func (a Applier) eachDataService(ctx context.Context, data manifest.SiteData, do func(ctx context.Context, service, container string) error) error {
+func (a Applier) eachDataService(ctx context.Context, data manifest.SiteData, do func(ctx context.Context, of dataService) error) error {
 	for _, service := range data.Services {
 		container, err := a.containerOf(ctx, data.Project, service)
 		if err != nil {
@@ -109,25 +113,28 @@ func (a Applier) eachDataService(ctx context.Context, data manifest.SiteData, do
 		if container.state != "running" {
 			return fmt.Errorf("%s of %s does not run", service, data.Project)
 		}
-		if err := do(ctx, service, container.id); err != nil {
+		if err := do(ctx, dataService{data.Project, service, container.id}); err != nil {
 			return fmt.Errorf("%s: %w", service, err)
 		}
 	}
 	return nil
 }
 
-func (a Applier) refuseWrites(ctx context.Context, service, container string) error {
-	switch service {
+func (a Applier) refuseWrites(ctx context.Context, of dataService) error {
+	switch of.name {
 	case postgresService:
-		return a.setRole(ctx, container, "ALTER ROLE app SET default_transaction_read_only = on", readOnlyDone)
+		return a.setRole(ctx, of.container, "ALTER ROLE app SET default_transaction_read_only = on", readOnlyDone)
 	case redisService:
-		return a.redisWrites(ctx, container, refusingWrites)
+		return a.redisWrites(ctx, of.container, refusingWrites)
+	case fileStorageService:
+		return a.refuseFileWrites(ctx, of.project, of.container)
 	}
 	return errors.New("Symphony can't stop its writes")
 }
 
-func (a Applier) allowWrites(ctx context.Context, service, container string) error {
-	switch service {
+func (a Applier) allowWrites(ctx context.Context, of dataService) error {
+	container := of.container
+	switch of.name {
 	case postgresService:
 		if err := a.restoreAccount(ctx, container); err != nil {
 			return err
@@ -150,6 +157,8 @@ func (a Applier) allowWrites(ctx context.Context, service, container string) err
 			return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(output)))
 		}
 		return a.redisWrites(ctx, container, "0")
+	case fileStorageService:
+		return a.allowFileWrites(ctx, of.project, container)
 	}
 	return errors.New("Symphony can't allow its writes")
 }
@@ -183,10 +192,12 @@ const giveAccountBack = "DROP ROLE IF EXISTS " + readerRole + "; ALTER ROLE app 
 
 // enforceReadOnly has a read-only Postgres refuse every write of the site's account, whatever it asks for. A Redis
 // refuses them by refuseWrites already: only a change of its configuration, or a restart until the next pass, lets one by.
-func (a Applier) enforceReadOnly(ctx context.Context, service, container string) error {
-	if service != postgresService {
+// So does a file storage, whatever its keys ask for.
+func (a Applier) enforceReadOnly(ctx context.Context, of dataService) error {
+	if of.name != postgresService {
 		return nil
 	}
+	container := of.container
 	roles, err := a.switchRoles(ctx, container)
 	if err != nil {
 		return err
@@ -324,8 +335,8 @@ func (a Applier) redis(ctx context.Context, container, command string) (string, 
 // redisLogin gives redis-cli the password of the service's file, which is then in no command.
 const redisLogin = `export REDISCLI_AUTH="$(cat /run/secrets/redis_password)"; `
 
-// removeData removes the containers, the volumes and the networks of data a site left behind, as a person asked; the only
-// place where the agent removes a volume. It stops for a container that still runs: such data is not left behind.
+// removeData removes the containers, the volumes and the networks of data a site left behind, as a person asked, with
+// the images of the volumes. Only it and Remove take a volume away. It stops for a container that still runs: such data is not left behind.
 func (a Applier) removeData(ctx context.Context, data manifest.SiteData) error {
 	if err := checkName(data.Project); err != nil {
 		return err
@@ -355,11 +366,17 @@ func (a Applier) removeData(ctx context.Context, data manifest.SiteData) error {
 			}
 		}
 	}
-	return nil
+	return a.removeVolumeImages(ctx, data.Project)
 }
 
 // stopData stops the containers of data that a site no longer uses. They, their volumes and their files stay.
 func (a Applier) stopData(ctx context.Context, data manifest.SiteData) error {
+	if err := checkName(data.Project); err != nil {
+		return err
+	}
+	if err := a.markStopped(data.Project); err != nil {
+		return err
+	}
 	containers, err := a.listed(ctx, data.Project)
 	if err != nil {
 		return err

@@ -219,6 +219,17 @@ type Project struct {
 	Secrets  []Secret          `json:"secrets"`
 	// KeepUntilHealthy keeps the containers the project no longer names until those it names are healthy.
 	KeepUntilHealthy bool `json:"keep_until_healthy"`
+	// Volumes are the volumes with a size limit, which the agent makes before the project starts; none for a project
+	// without one.
+	Volumes []Volume `json:"volumes,omitempty"`
+}
+
+// Volume is a Docker volume the agent makes for one service of a project, by its whole name, and the most it may hold.
+// The project's Compose file names it as external.
+type Volume struct {
+	Name        string `json:"name"`
+	Service     string `json:"service"`
+	SizeLimitMB int    `json:"size_limit_mb"`
 }
 
 // Secret names a secret of the vault and the file, relative to the project's folder, it is
@@ -324,6 +335,8 @@ type Report struct {
 	// Stopping are the projects under the agent's root that the manifest HostManifestID does not name and that are still
 	// there: empty for none, nil when that is not known.
 	Stopping *[]string `json:"stopping,omitempty"`
+	// FileStorage is whether the host can hold a site's file storage; nil from an agent before it.
+	FileStorage *FileStorageReadiness `json:"file_storage,omitempty"`
 	// Usage is nil when it could not be read, and on a host that runs no environments.
 	Usage *Usage `json:"usage,omitempty"`
 	// UsageMinutes are the minutes no accepted report held yet of the host or machine itself and of the VMs a Mac made, and
@@ -333,6 +346,14 @@ type Report struct {
 	// MissedReports are the reports right before this one that Symphony did not take; nil for none.
 	MissedReports *MissedReports `json:"missed_reports,omitempty"`
 	Error         string         `json:"error,omitempty"`
+}
+
+// FileStorageReadiness is whether the host can make volumes with a size limit, why not (Reason), and how much disk it has
+// to give them. RoomGB is always said: a zero is a host with no room left.
+type FileStorageReadiness struct {
+	Ready  bool   `json:"ready"`
+	Reason string `json:"reason,omitempty"`
+	RoomGB int    `json:"room_gb"`
 }
 
 // MissedReports are reports of an agent that got no answer, or a refusal: how many, when the first was sent (RFC 3339)

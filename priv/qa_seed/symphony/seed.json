@@ -185,6 +185,10 @@
           },
           "postgres": {
             "memory_mb": 1024
+          },
+          "file-storage": {
+            "memory_mb": 256,
+            "storage_limit_mb": 5120
           }
         },
         "addresses": {

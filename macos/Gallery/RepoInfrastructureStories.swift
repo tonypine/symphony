@@ -59,15 +59,16 @@ private func infrastructureCards(_ environments: String) -> RepoInfrastructureCo
 
 /// The page that makes an environment, or edits production, as Symphony answers `check` about what `write` writes.
 private func infrastructureForm(
-    _ setup: String, check: String, edits: Bool = false, _ write: (inout EnvironmentForm) -> Void = { _ in }
+    _ setup: String, check: String, edits: Bool = false, environments: String = "one", _ write: (inout EnvironmentForm) -> Void = { _ in }
 ) -> RepoInfrastructureContent {
+    var content = infrastructureContent(environments)
     var form = EnvironmentForm(
         repositoryID: "shop", environmentID: edits ? "env_01M8X6R" : nil, environmentName: edits ? "production" : nil,
+        appliedStorageLimitsMB: edits ? content.section?.environment("env_01M8X6R")?.appliedStorageLimitsMB ?? [:] : [:],
         setup: infrastructureAnswer("setup/\(setup)", EnvironmentSetup.decode)
     )
     write(&form)
     if let draft = form.draft { form.answered(infrastructureAnswer("check/\(check)", EnvironmentCheck.decode), about: draft) }
-    var content = infrastructureContent("one")
     content.form = form
     return content
 }
@@ -188,6 +189,7 @@ let repoInfrastructureStories: [RepoInfrastructureStory] = {
         form.choose(memoryMB: 1024, of: "api")
     }
     let newForm = infrastructureForm("new", check: "new")
+    let fileStorageForm = infrastructureForm("file-storage", check: "file-storage", edits: true, environments: "file-storage")
     var unread = infrastructureContent("behind", detail: "behind")
     (unread.detail, unread.detailError) = (nil, .failed("The versions could not be read: the repository's clone is missing."))
     var unreachable = infrastructureContent("behind")
@@ -261,6 +263,7 @@ let repoInfrastructureStories: [RepoInfrastructureStory] = {
         .init("variables-replace-refused", set.on(.variables, variableSheet: replace(refused))),
         .init("metrics", set.on(.metrics)),
         .init("metrics-hover", set.on(.metrics), still: .init(hoveredChart: .init("api memory", at: 0.68))),
+        .init("metrics-file-storage", infrastructureContent("file-storage").on(.metrics), height: CGFloat(DesignTokens.Layout.minWindowHeight)),
         .init("metrics-not-deployed", infrastructureContent("created").on(.metrics)),
         .init("deploy-variable-missing", infrastructureDeploy("variable-missing", plan: "deploy-latest") {
             $0.phase = .refused([InfrastructureProblem("SETUP_SECRET is not set.", fix: .variables)])
@@ -298,6 +301,8 @@ let repoInfrastructureStories: [RepoInfrastructureStory] = {
         .init("one-web-app-off", infrastructureForm("two-web-apps", check: "one-web-app-off") { $0.toggle(webApp: "admin") }),
         .init("data-of-one-web-app-off", infrastructureForm("data-of-one-web-app", check: "data-of-one-web-app") { $0.toggle(webApp: "admin") }),
         .init("edit", infrastructureForm("edit", check: "edit", edits: true)),
+        .init("edit-file-storage", fileStorageForm, height: CGFloat(DesignTokens.Layout.minWindowHeight)),
+        .init("size-limit-menu", fileStorageForm, still: .init(openMenu: .storageLimit("file-storage")), height: CGFloat(DesignTokens.Layout.minWindowHeight)),
         .init("no-host", infrastructureForm("new", check: "no-host")),
         .init("setup-failed", setupFailed),
         .init("check-unanswered", checkFailed),
@@ -384,7 +389,9 @@ func repoInfrastructureWindow(_ story: RepoInfrastructureStory, window: CGFloat)
                         infrastructure: content
                     )
                 }
-                .frame(maxHeight: .infinity, alignment: .top)
+                // A page longer than the window is cut at its bottom, as it is before anyone scrolls it.
+                .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
+                .clipped()
             }
             StatusLine(line) { DispatchStatusControl(dispatch) {} }
         }

@@ -204,6 +204,47 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
     assert refused(world) == ["No web app is on: turn one on."]
   end
 
+  defp says_of_files!(world, file_storage), do: set_host!(world, %{last_report: Map.put(DeployWorld.host(world).last_report, "file_storage", file_storage)})
+  defp storage_limited(gigabytes), do: %{services: %{"site" => %{}, "file-storage" => %{"memory_mb" => 256, "storage_limit_mb" => gigabytes * 1024}}}
+
+  test "a host that can't hold the site's file storage is refused, with why; one that needs none is not asked", world do
+    set_host!(world, %{last_report: Map.delete(DeployWorld.host(world).last_report, "file_storage")})
+    assert {:ok, _plan} = plan(world)
+    DeployWorld.commit!(world.upstream, DeployWorld.file_storage_manifest(), "With files")
+    assert problems(world) == [%{message: "The agent on pc is too old to run file storage: it updates itself within minutes, so check again then.", fix: nil}]
+
+    says_of_files!(world, %{"ready" => false, "reason" => "it has no loop devices."})
+    assert problems(world) == [%{message: "pc can't run file storage: it has no loop devices.", fix: nil}]
+
+    says_of_files!(world, %{"ready" => true, "room_gb" => 4})
+    assert problems(world) == [%{message: "pc has 4 GB of disk to give, and the file storage needs 5 GB: lower its size limit or choose another host.", fix: "environment"}]
+    says_of_files!(world, %{"ready" => true, "room_gb" => 5})
+    assert {:ok, _plan} = plan(world)
+  end
+
+  test "file storage added to a live site is the only data that starts; later only what its limit grows by has to fit", world do
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    DeployWorld.commit!(world.upstream, DeployWorld.file_storage_manifest(), "With files")
+    assert {:ok, plan} = plan(world)
+    assert for(%{"to" => "started"} = change <- plan["changes"], do: change) == [%{"what" => "file-storage", "from" => nil, "to" => "started"}]
+    failed = DeployWorld.start!(world)
+    DeployWorld.advance(failed)
+    DeployWorld.report!(world.host, %{"file_storage" => %{"ready" => true, "room_gb" => 0}, "deploys" => [DeployWorld.said(failed, "failed", %{"error" => "no"})]})
+    assert DeployWorld.advance(failed) == :ended
+    # The failed deploy left its volume there, which the next one goes on with.
+    assert {:ok, _plan} = plan(world)
+    says_of_files!(world, %{"ready" => true, "room_gb" => 5})
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+
+    DeployWorld.save_unchecked!(world, storage_limited(20))
+    says_of_files!(world, %{"ready" => true, "room_gb" => 14})
+    assert ["pc has 14 GB of disk to give, and the file storage needs 15 GB: " <> _rest] = refused(world)
+    says_of_files!(world, %{"ready" => true, "room_gb" => 15})
+    assert {:ok, plan} = plan(world)
+    assert %{"what" => "file-storage size limit", "from" => "5 GB", "to" => "20 GB"} in plan["changes"]
+    assert [%{size_limit_mb: 20_480}] = plan["data_project"].volumes
+  end
+
   test "an app with no migration, address or data is planned without them", world do
     DeployWorld.commit!(world.upstream, deploy_block([{"  public: site\n", ""}, {~r/  migrate: .*\n/, ""}, {"needs: [postgres, redis]", "needs: []"}]), "Bare")
     DeployWorld.save_unchecked!(world, %{services: ["site", "api"], addresses: %{}})

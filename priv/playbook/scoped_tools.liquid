@@ -49,9 +49,9 @@ walkthrough, in a person's words. `artifacts` are files in the workspace or your
 questions are Symphony's: `{{ "ticket_record" | tool_name }}` refuses them, with the list of what the run
 may record.
 
-A run on a host has its services (a database, a cache, a queue) through two tools:
+A run on a host has its services (a database, a cache, a queue, file storage) through two tools:
 `{{ "services" | tool_name }}(service?)` reads them, each with whether it is running and its host, port and
-variables such as `REDIS_URL` and `DATABASE_URL`, and `{{ "start_service" | tool_name }}(service, version?, env?, port?)`
+variables such as `REDIS_URL`, `DATABASE_URL` and `FILE_STORAGE_ENDPOINT`, and `{{ "start_service" | tool_name }}(service, version?, env?, port?)`
 starts one your work needs. A ticket that introduces a service declares it in
 `.symphony/manifest.yml` in the same change.
 

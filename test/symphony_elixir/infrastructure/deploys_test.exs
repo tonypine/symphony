@@ -1261,6 +1261,44 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     end
   end
 
+  test "file storage added to a live site starts beside its data, with keys made once and given to its host alone", world do
+    first = DeployWorld.finish!(world, DeployWorld.start!(world))
+    refute "Start postgres and redis" in for({title, _state} <- states(DeployWorld.start!(world)), do: title)
+    [running] = Deploys.unfinished()
+    DeployWorld.finish!(world, running)
+    keys = ["shop/production/FILE_STORAGE_ACCESS_KEY_ID", "shop/production/FILE_STORAGE_SECRET_ACCESS_KEY"]
+    value = fn name -> Infrastructure.agent_secret(world.host.id, name) end
+    assert Enum.map(keys, value) == [{:error, :not_found}, {:error, :not_found}]
+    {:ok, password} = value.("shop/production/POSTGRES_PASSWORD")
+    data = fn -> Enum.find(manifest(world).projects, &(&1["name"] == "shop-production")) end
+    compose = fn -> Jason.decode!(data.()["files"]["compose.yml"]) end
+    before = compose.()
+    refute Map.has_key?(data.(), "volumes")
+
+    DeployWorld.commit!(world.upstream, DeployWorld.file_storage_manifest(), "With files")
+    added = DeployWorld.start!(world)
+    assert {"Start file-storage", "pending"} in states(added)
+    assert DeployWorld.advance(added) == :wait
+    assert data.()["volumes"] == [%{"name" => "shop-production_file-storage_data", "service" => "file-storage", "size_limit_mb" => 5120}]
+    # The database's container stays as it is.
+    assert Map.take(compose.()["services"], ["postgres", "redis"]) == before["services"]
+    assert [{:ok, key_id}, {:ok, secret_key}] = made = Enum.map(keys, value)
+    assert key_id =~ ~r/^[A-Z2-7]{32}$/ and byte_size(secret_key) >= 32
+    assert value.("shop/production/POSTGRES_PASSWORD") == {:ok, password}
+    other = DeployWorld.host!("other")
+    assert Infrastructure.agent_secret(other.id, hd(keys)) == {:error, :not_found}
+    for given <- [manifest(world), DeployWorld.deploy(added.id), Infrastructure.events()], do: refute(inspect(given, limit: :infinity, printable_limit: :infinity) =~ secret_key)
+    DeployWorld.finish!(world, added)
+
+    again = DeployWorld.finish!(world, DeployWorld.start!(world))
+    assert Enum.map(keys, value) == made
+    refute Enum.any?(states(again), fn {title, _state} -> title =~ "file-storage" end)
+    # One that failed at its data says so, though it adds none.
+    failed = %{again | state: "failed", steps: [%{"name" => "data", "state" => "failed", "seconds" => 3}]}
+    assert %{"title" => "Start file-storage, postgres and redis", "state" => "failed"} = Enum.find(Deploys.steps(failed), &(&1["state"] == "failed"))
+    assert first.id != again.id
+  end
+
   test "a host with too little memory for a version that may use more than the live one refuses it", world do
     small = fn ram -> DeployWorld.report!(world.host, %{"machine" => %{"ram_gb" => ram}}) end
     small.(2)

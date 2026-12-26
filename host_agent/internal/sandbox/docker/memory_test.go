@@ -289,7 +289,7 @@ func TestASandboxOutsideTheGroupIsKeptWithMemoryOfItsOwnUntilItIsNextMade(t *tes
 		t.Fatal("a sandbox in the group is taken to have memory of its own")
 	}
 	services, _ = f.driver.heldServices(box.Key)
-	if args := strings.Join(services.runArgs(uisession.Service{Name: "redis", Image: "redis:7"}, spec.Limits), " "); !strings.Contains(args, "--cgroup-parent symphonyruns.slice") {
+	if args := strings.Join(services.runArgs(uisession.Service{Name: "file-storage", Image: "versity/versitygw:v1.12.0"}, spec.Limits), " "); !strings.Contains(args, "--cgroup-parent symphonyruns.slice") {
 		t.Fatalf("its service is not in the group: %s", args)
 	}
 }

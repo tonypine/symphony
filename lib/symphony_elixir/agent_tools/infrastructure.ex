@@ -58,7 +58,8 @@ defmodule SymphonyElixir.AgentTools.Infrastructure do
             "host_id" => %{"type" => "string", "description" => "The host it runs on (`hst_…`), from {{tool:infrastructure_list_hosts}} or the Director."},
             "services" => %{
               "type" => "object",
-              "description" => "Each service of the manifest that is on, with the most memory it may use: `{\"site\": {\"memory_mb\": 512}, \"postgres\": {\"memory_mb\": 1024}}`."
+              "description" =>
+                "Each service of the manifest that is on, with the most memory it may use: `{\"site\": {\"memory_mb\": 512}, \"postgres\": {\"memory_mb\": 1024}}`. `file-storage` also takes `storage_limit_mb`, the most its files may take (5120 when left out); it can only go up."
             },
             "addresses" => %{
               "type" => "object",

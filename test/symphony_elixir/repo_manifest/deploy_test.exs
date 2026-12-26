@@ -63,7 +63,26 @@ defmodule SymphonyElixir.RepoManifest.DeployTest do
 
   test "an environment never sets what Symphony gives as a file" do
     secret = %{"services" => %{"api" => Map.put(@api, "env", %{"DATABASE_URL" => "postgres://x", "LOG" => "info"})}}
-    assert ["#/deploy/services/api/env/DATABASE_URL: Symphony gives it, as a file" <> _] = problems(secret)
+    assert ["#/deploy/services/api/env/DATABASE_URL: Symphony gives it to a service that needs postgres; leave it out"] = problems(secret)
+  end
+
+  test "file storage is needed by its name, and each variable it gives is Symphony's own" do
+    needs = %{@api | "needs" => ["postgres", "file-storage"]}
+    assert {:ok, %RepoManifest{deploy: deploy}} = RepoManifest.from_document(document(put_in(@deploy, ["services", "api"], needs)))
+    assert deploy.services["api"].needs == ["postgres", "file-storage"]
+
+    for variable <-
+          ~w(FILE_STORAGE_ENDPOINT FILE_STORAGE_REGION FILE_STORAGE_BUCKET FILE_STORAGE_ACCESS_KEY_ID FILE_STORAGE_ACCESS_KEY_ID_FILE FILE_STORAGE_SECRET_ACCESS_KEY FILE_STORAGE_SECRET_ACCESS_KEY_FILE) do
+      assert problems(put_in(@deploy, ["services", "api"], Map.put(needs, "env", %{variable => "x"}))) ==
+               ["#/deploy/services/api/env/#{variable}: Symphony gives it to a service that needs file-storage; leave it out"]
+    end
+  end
+
+  test "a v6 manifest that needs file storage is told to upgrade" do
+    needs = put_in(@deploy, ["services", "api", "needs"], ["postgres", "file-storage"])
+
+    assert RepoManifest.from_document(document(needs, 6)) ==
+             {:error, {:invalid, ["#/deploy/services/api/needs: file-storage needs a version 7 manifest: upgrade it"]}}
   end
 
   test "a service names the secrets a person sets and what it is told of a web app's address" do
@@ -82,7 +101,7 @@ defmodule SymphonyElixir.RepoManifest.DeployTest do
     assert api.(%{"env" => %{"HOST" => "x"}, "address_env" => %{"HOST" => from}}) == ["#/deploy/services/api/address_env/HOST: api is given HOST twice; name it in one place"]
     assert api.(%{"env" => %{"KEY_FILE" => "x"}, "secrets" => %{"KEY" => %{}}}) == ["#/deploy/services/api/secrets/KEY: api is given KEY twice; name it in one place"]
     assert api.(%{"address_env" => %{"KEY" => from}, "secrets" => %{"KEY" => %{}}}) == ["#/deploy/services/api/secrets/KEY: api is given KEY twice; name it in one place"]
-    assert ["#/deploy/services/api/secrets/REDIS_URL: Symphony gives it, as a file" <> _] = api.(%{"secrets" => %{"REDIS_URL" => %{}}})
+    assert ["#/deploy/services/api/secrets/REDIS_URL: Symphony gives it to a service that needs redis" <> _] = api.(%{"secrets" => %{"REDIS_URL" => %{}}})
     assert api.(%{"address_env" => %{"HOST" => %{from | "service" => "api"}}}) == ["#/deploy/services/api/address_env/HOST: api is no web app of this deploy, so it has no address"]
 
     assert api.(%{"secrets" => %{"key" => %{}}}) != []
@@ -106,12 +125,12 @@ defmodule SymphonyElixir.RepoManifest.DeployTest do
   end
 
   test "a service has neither a name Symphony gives its own nor one that is no host name" do
-    for name <- ~w(postgres redis migrate undo) do
+    for name <- ~w(file-storage postgres redis migrate undo) do
       assert ["#/deploy/services/#{name}: Symphony runs its own #{name}; name the service something else"] == problems(%{"services" => %{name => %{@api | "needs" => []}}})
     end
 
     for name <- ["Back", "back_office", "-back", "back-", String.duplicate("a", 41)], do: assert(problems(%{"services" => %{name => @api}}) != [])
-    assert Deploy.data_services() == ~w(postgres redis)
+    assert Deploy.data_services() == ~w(file-storage postgres redis)
   end
 
   test "the schema refuses a tagged image and a service with no image" do

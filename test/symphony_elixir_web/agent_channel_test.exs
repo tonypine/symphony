@@ -134,7 +134,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert %{"host_id" => ^host_id, "reported_at" => reported_at, "claude_code" => pin} = post_json("/agent/report", report, credential) |> json_response(200)
       {:ok, reported, _offset} = DateTime.from_iso8601(reported_at)
       read_at = reported |> DateTime.add(-2) |> DateTime.to_iso8601()
-      assert %{"services_read_at" => ^read_at} = Store.read(fn -> Store.get(Host, host_id) end).last_report
+      assert %{"services_read_at" => ^read_at, "file_storage" => %{"ready" => true, "room_gb" => 42}} = Store.read(fn -> Store.get(Host, host_id) end).last_report
       # The answer names the Claude Code Symphony pins for the platform the host reported.
       {:ok, pinned} = Release.for_platform("linux-amd64")
       assert pin == %{"version" => pinned.version, "platform" => "linux-amd64", "sha256" => pinned.sha256}
