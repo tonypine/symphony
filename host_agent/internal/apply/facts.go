@@ -84,7 +84,7 @@ func (a Applier) ReadProjects(ctx context.Context, names []string) ([]manifest.P
 	return facts, nil
 }
 
-// dataSizes print how many bytes each data service holds.
+// dataSizes print how many bytes each data service holds; a file storage's are read on the host.
 var dataSizes = map[string]string{
 	postgresService: `psql -X -U app -d app -tAc "SELECT pg_database_size('app')"`,
 	redisService:    `echo $(($(du -sk /data | cut -f1) * 1024))`,
@@ -97,7 +97,7 @@ func (a Applier) PutDataSizes(ctx context.Context, projects []manifest.ProjectFa
 			if container.State != "running" {
 				continue
 			}
-			if bytes, said := a.dataBytes(ctx, container.ID, container.Service); said {
+			if bytes, said := a.dataBytes(ctx, dataService{project.Name, container.Service, container.ID}); said {
 				project.Containers[i].DataBytes = &bytes
 			}
 		}
@@ -118,20 +118,28 @@ func (a Applier) DataBytes(ctx context.Context) map[string]int64 {
 		if len(fields) != 4 || fields[3] != "" {
 			continue
 		}
-		if bytes, said := a.dataBytes(ctx, fields[0], fields[2]); said {
+		if bytes, said := a.dataBytes(ctx, dataService{fields[1], fields[2], fields[0]}); said {
 			held[fields[1]] += bytes
 		}
 	}
 	return held
 }
 
-// dataBytes is how much the data service of container id holds; false for another service and for one that can't say.
-func (a Applier) dataBytes(ctx context.Context, id, service string) (int64, bool) {
-	size, known := dataSizes[service]
+// dataBytes is how much the data service holds; false for another service and for one that can't say.
+func (a Applier) dataBytes(ctx context.Context, of dataService) (int64, bool) {
+	if of.name == fileStorageService {
+		data, err := a.fileStorageData(of.project)
+		if err != nil {
+			return 0, false
+		}
+		bytes, err := measureFiles(ctx, filepath.Join(data, bucketsFolder))
+		return bytes, err == nil
+	}
+	size, known := dataSizes[of.name]
 	if !known {
 		return 0, false
 	}
-	output, err := a.Run(ctx, "", "exec", id, "sh", "-c", size)
+	output, err := a.Run(ctx, "", "exec", of.container, "sh", "-c", size)
 	if err != nil {
 		return 0, false
 	}

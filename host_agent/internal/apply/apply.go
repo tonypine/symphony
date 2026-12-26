@@ -56,6 +56,12 @@ type Applier struct {
 	Secret SecretSource
 	// Keep are projects Apply leaves as they are, though the manifest has none of them.
 	Keep []string
+	// RunProgram runs the host's programs that make, mount and grow the volumes with a size limit (RunHostProgram).
+	RunProgram ProgramRunner
+	// DiskRoomMB is the host's disk that volumes may still take, and MountInfo the file that says what is mounted: the
+	// machine's own when nil and empty.
+	DiskRoomMB func() int
+	MountInfo  string
 }
 
 // Apply makes the networks, writes every project and brings it up, then takes down the projects the
@@ -135,10 +141,17 @@ func (a Applier) applyProject(ctx context.Context, project manifest.Project, fet
 	if len(others) > 0 {
 		return fmt.Errorf("containers the agent did not start have this project's name, and are kept: %s", strings.Join(others, ", "))
 	}
+	if err := a.ensureVolumes(ctx, project); err != nil {
+		return err
+	}
 	if err := a.up(ctx, project); err != nil {
 		return err
 	}
-	return removeDroppedFiles(filepath.Join(a.Root, project.Name), project)
+	if err := removeDroppedFiles(filepath.Join(a.Root, project.Name), project); err != nil {
+		return err
+	}
+	// Last: a volume that can't grow keeps the project running as it is.
+	return a.growVolumes(ctx, project)
 }
 
 // ProjectsError is why some projects of a manifest could not be kept, by project; the others were.

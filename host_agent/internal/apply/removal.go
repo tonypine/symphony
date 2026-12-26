@@ -30,8 +30,8 @@ var projectThings = []projectThing{
 	{"volumes", []string{"volume", "ls", "--format", `{{.Name}}|{{.Label "` + projectLabel + `"}}`}, []string{"volume", "rm"}},
 }
 
-// Remove takes the environments of m's removals off the host, each with what Docker holds of its projects and then
-// their folders under Root, never another folder. A project of Projects goes only when Symphony started it; one a
+// Remove takes the environments of m's removals off the host, each with what Docker holds of its projects, then
+// the images of their volumes and their folders under Root, never another folder. A project of Projects goes only when Symphony started it; one a
 // person started under its name is said and kept, volumes and all. One of TakenOver goes whoever started it. What is gone already is done. A project that
 // fails keeps what is left of it, and the others go on; one m also keeps is refused.
 func (a Applier) Remove(ctx context.Context, m manifest.Manifest) []manifest.RemovalReport {
@@ -87,6 +87,7 @@ func (a Applier) removeProjects(ctx context.Context, removal manifest.Removal, k
 	for _, thing := range projectThings {
 		each(func(project string) error { return a.removeThings(ctx, project, thing) })
 	}
+	each(func(project string) error { return a.removeVolumeImages(ctx, project) })
 	each(func(project string) error { return os.RemoveAll(filepath.Join(a.Root, project)) })
 	each(func(project string) error {
 		if err := os.Remove(a.startedRecord(project)); err != nil && !os.IsNotExist(err) {
