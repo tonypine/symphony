@@ -348,7 +348,7 @@ func TestATicketsVMReachesItsRunsAllowlistThroughTheProxyAndNothingElse(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, flag := range []string{"--net-softnet-block=out 0.0.0.0/0", fmt.Sprintf("--net-softnet-allow=out proto tcp @host port %d,out proto udp @host port 67", d.ProxyPort)} {
+	for _, flag := range []string{"--no-graphics", "--no-audio", "--net-softnet-block=out 0.0.0.0/0", fmt.Sprintf("--net-softnet-allow=out proto tcp @host port %d,out proto udp @host port 67", d.ProxyPort)} {
 		if !strings.Contains(string(job), "<string>"+flag+"</string>") {
 			t.Fatalf("no %q in\n%s", flag, job)
 		}

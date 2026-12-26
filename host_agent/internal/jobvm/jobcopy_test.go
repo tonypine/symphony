@@ -176,7 +176,7 @@ func TestTheJobCopysVMRunsFenced(t *testing.T) {
 		t.Fatal(err)
 	}
 	job, _ := os.ReadFile(m.jobPath(copyMakingName))
-	want := append(append([]string{"/opt/homebrew/bin/tart", "run", "--no-graphics"}, fenceFlags...), copyMakingName)
+	want := append(append([]string{"/opt/homebrew/bin/tart", "run", "--no-graphics", "--no-audio"}, fenceFlags...), copyMakingName)
 	if got := argumentsOf(t, string(job)); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("%q", got)
 	}

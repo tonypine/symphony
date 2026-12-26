@@ -106,7 +106,7 @@ func TestTheFirstStartMakesTheRepositorysJobVMBehindTheFenceWithItsCacheDisk(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"/opt/homebrew/bin/tart", "run", "--no-graphics", "--net-softnet", "--net-softnet-block=out @host",
+	want := []string{"/opt/homebrew/bin/tart", "run", "--no-graphics", "--no-audio", "--net-softnet", "--net-softnet-block=out @host",
 		"--net-softnet-allow=out proto udp @host port 53,out proto tcp @host port 53,out proto udp @host port 67", "--disk", disk, name}
 	if got := argumentsOf(t, string(job)); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("tart run is\n%q, not\n%q", got, want)

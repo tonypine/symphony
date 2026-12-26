@@ -29,6 +29,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+	"github.com/tonypine/symphony/host_agent/internal/tart"
 	"github.com/tonypine/symphony/host_agent/internal/vmsession"
 	"github.com/tonypine/symphony/host_agent/internal/vmusage"
 )
@@ -745,7 +746,7 @@ func (d *Driver) writeJob(name string) error {
 	if err := os.Remove(d.logPath(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	command := append(append([]string{d.Tart, "run", "--no-graphics"}, d.fenceFlags()...), name)
+	command := append(append(tart.RunCommand(d.Tart), d.fenceFlags()...), name)
 	path := jobvm.FenceFolder
 	if d.Path != "" {
 		path += ":" + d.Path
