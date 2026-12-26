@@ -5,7 +5,7 @@ FROM ${PG} AS postgres
 
 FROM scratch AS app
 COPY --from=postgres / /
-COPY serve answer migrate undo /app/
+COPY serve answer migrate undo storage /app/
 ARG VERSION
 ARG MIGRATION="select 1"
 ENV PATH=/usr/local/bin:/usr/bin:/bin VERSION=${VERSION} MIGRATION=${MIGRATION}

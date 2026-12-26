@@ -1,0 +1,51 @@
+#!/bin/sh
+# An S3 client of the fixture app's own, by the settings a service that needs `file-storage` is given:
+#   storage put <key> <content type>   stores standard input
+#   storage get <key>                  prints what is stored
+# Both print the answer's status first, and a get its content type too. What is stored is text, with no carriage return.
+# Only the app's image is there to do it with: a request is signed (AWS Signature Version 4) with sha256sum and sent with nc.
+set -eu
+method="$(printf '%s' "$1" | tr a-z A-Z)" path="/$FILE_STORAGE_BUCKET/$2" type="${3:-}"
+address="${FILE_STORAGE_ENDPOINT#http://}"
+kept="$(mktemp -d)"
+trap 'rm -rf "$kept"' EXIT
+if [ "$method" = PUT ]; then cat >"$kept/content"; else : >"$kept/content"; fi
+
+digest() { sha256sum "$@" | cut -d ' ' -f 1; }
+hex() { od -An -v -tx1 | tr -d ' \n'; }
+bytes() { printf "$(printf '%s' "$1" | sed 's/../\\x&/g')"; }
+
+# The HMAC-SHA256 of standard input by the key $1, both it and the answer in hexadecimal.
+hmac() {
+  key="$1"
+  [ "${#key}" -le 128 ] || key="$(bytes "$key" | digest)"
+  inner="" outer=""
+  for at in $(seq 1 2 127); do
+    byte="$(printf '%s' "$key" | cut -c "$at-$((at + 1))")"
+    inner="$inner$(printf '%02x' $((0x${byte:-0} ^ 0x36)))" outer="$outer$(printf '%02x' $((0x${byte:-0} ^ 0x5c)))"
+  done
+  within="$({ bytes "$inner"; cat; } | digest)"
+  { bytes "$outer"; bytes "$within"; } | digest
+}
+
+at="$(date -u +%Y%m%dT%H%M%SZ)"
+content="$(digest "$kept/content")"
+scope="${at%T*}/$FILE_STORAGE_REGION/s3/aws4_request"
+request="$(printf '%s\n%s\n\nhost:%s\nx-amz-content-sha256:%s\nx-amz-date:%s\n\nhost;x-amz-content-sha256;x-amz-date\n%s' \
+  "$method" "$path" "$address" "$content" "$at" "$content" | digest)"
+signature="$({ printf AWS4; cat "$FILE_STORAGE_SECRET_ACCESS_KEY_FILE"; } | hex)"
+for part in "${at%T*}" "$FILE_STORAGE_REGION" s3 aws4_request "$(printf 'AWS4-HMAC-SHA256\n%s\n%s\n%s' "$at" "$scope" "$request")"; do
+  signature="$(printf '%s' "$part" | hmac "$signature")"
+done
+
+{
+  printf '%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nContent-Length: %s\r\n' "$method" "$path" "$address" "$(wc -c <"$kept/content")"
+  [ -z "$type" ] || printf 'Content-Type: %s\r\n' "$type"
+  printf 'X-Amz-Date: %s\r\nX-Amz-Content-Sha256: %s\r\n' "$at" "$content"
+  printf 'Authorization: AWS4-HMAC-SHA256 Credential=%s/%s, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=%s\r\n\r\n' \
+    "$(cat "$FILE_STORAGE_ACCESS_KEY_ID_FILE")" "$scope" "$signature"
+  cat "$kept/content"
+} | nc -w 30 "${address%:*}" "${address##*:}" | tr -d '\r' >"$kept/answer"
+sed -n '1s/^[^ ]* \([0-9]*\).*/\1/p' "$kept/answer"
+[ "$method" != GET ] || sed -n '/^$/q; s/^[Cc]ontent-[Tt]ype: //p' "$kept/answer"
+[ "$method" != GET ] || sed '1,/^$/d' "$kept/answer"
