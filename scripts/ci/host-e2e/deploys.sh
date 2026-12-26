@@ -395,7 +395,9 @@ secrets_kept() {
 what_held() {
   [ "$(shop_container shop-production postgres)" = "$database" ] || shop_failed "the database's container was made again"
   for volume in $volumes; do sudo docker volume inspect "$volume" >/dev/null || shop_failed "the volume $volume is gone"; done
-  [ "$(curl -fsS "$cloudflare/_stub/state" | jq '.tunnels | length')" = "$tunnels" ] || shop_failed "a tunnel was made"
+  # A second host that took a site has a tunnel of its own, which goes with the host: it is none of the deploys'.
+  [ "$(curl -fsS "$cloudflare/_stub/state" | jq --arg second "symphony-host-${second:-}" '[.tunnels[] | select(.name != $second)] | length')" = "$tunnels" ] \
+    || shop_failed "a tunnel was made"
   curl -fsS "$cloudflare/_stub/state" | jq -e "[.records[] | select(.name == \"$shop_host\")] | length == 1 and .[0].content == \"$tunnel.cfargotunnel.com\"" >/dev/null \
     || shop_failed "the DNS record moved"
   nothing_published
