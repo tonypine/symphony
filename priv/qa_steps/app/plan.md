@@ -19,7 +19,7 @@ in the code. Then answer:
   launches and health-checks the app either way (a pass with nothing on screen to judge rests on the
   app starting); false skips the design check, and the pass is a {{status:pass}} with
   `scope: none` once the app checked healthy.
-- `walk`: one brief for every walkthrough step QA walks (listed below), never fewer. Each step in
+- `walk`: one brief for every walkthrough step QA walks (listed below), never fewer, but for those the facts let you leave standing. Each step in
   the facts comes with its `Setting`: how its ticket's plan opens the app for it (the place or the
   page it starts on, the window size, and a value for each launch setting it names). Use that
   setting as given and never work it out: the brief's `where` starts on that place or page (Symphony
@@ -71,7 +71,8 @@ in the code. Then answer:
   its setting, gets no brief.
 - `screens`: the app's own windows, sheets, panels and menus the change adds or changes, for the
   design check to judge in the running app, each an object with `screen` (its name), `where` (how
-  to reach it from launch) and `why` (the changed file, or the ticket's deliverable). Empty when the
+  to reach it from launch), `design` (the design's screen in that same state, and how to reach it there: the
+  same dialog open, the same row selected) and `why` (the changed file, or the ticket's deliverable). Empty when the
   change shows on none of them. Name no Component Gallery entry: Symphony draws the gallery of the
   change and of its base, and hands the design check every picture that changed. When the pictures
   did not change and `screens` is empty, the design check does not run.
@@ -94,7 +95,7 @@ How to group the briefs:
   still gets its own result ({{statuses}}) and its own evidence, so a
   failure names one step, not the group.
 
-Symphony refuses a plan whose `walk` misses a walkthrough step QA walks, and asks you again.
+Symphony refuses a plan whose `walk` misses a walkthrough step QA walks and `stands` does not name, and asks you again.
 
 Later in this session you review every step's answer and give the verdict, so keep in mind what
 you expected each step to show.

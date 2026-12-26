@@ -513,7 +513,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
 
       assert_receive {:host_dispatched, run_id, _ticket, :qa, opts}, 10_000
       assert {:ok, %{steps: [%{id: "review"}], job: job}} = SteppedQa.read_pass(opts[:qa].stepped)
-      assert %{earlier_passes: nil} = job
+      assert %{earlier_passes: nil, approved: %{walk: nil, design: nil}} = job
       refute opts[:prompt] =~ "had QA passes before"
 
       :ok = HostRun.notify_end(run_id, :decided)
@@ -543,13 +543,17 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       second = commit!(clone, "shell.css")
       answer = %{finding_id: finding_id, how: "The footer's margin is 16px."}
       {:ok, _resolved} = TicketEvents.record(@repo_key, @issue_id, "finding.resolved", answer, actor: {:agent, "run-rework", "rework"}, head_sha: second)
-      apply_pass(pass_end(failed_on("The Pressed story shows a stray outline.", "a stray outline")), second, "run-qa-2")
+      ran = %{"name" => "Step 1: Run symphony check", "status" => "pass", "details" => "It printed ok."}
+      failed = Map.update!(failed_on("The Pressed story shows a stray outline.", "a stray outline"), "steps", &(&1 ++ [ran]))
+      apply_pass(pass_end(failed), second, "run-qa-2")
       HostDispatchDouble.qa_head_at({:ok, %{clone: clone, head: commit!(clone, "header.css")}})
 
       review = %Step{id: "review", title: "Review", mode: "orchestrated", prompt: "Give the verdict."}
       task = Task.async(fn -> run_on_host(run_profile: @profile, qa_steps: [], qa_step_list: [review]) end)
       assert_receive {:host_dispatched, run_id, _ticket, :qa, opts}, 10_000
-      assert {:ok, %{job: %{earlier_passes: earlier}}} = SteppedQa.read_pass(opts[:qa].stepped)
+      assert {:ok, %{job: %{earlier_passes: earlier, approved: approved}}} = SteppedQa.read_pass(opts[:qa].stepped)
+      # The step the last verdict passed is what this pass may leave standing.
+      assert approved == %{walk: %{head: second, numbers: [1]}, design: nil}
 
       for text <- [earlier, opts[:prompt]] do
         assert text =~ "The last verdict: fail, on head #{String.slice(second, 0, 12)}. Files changed since, by a rework or a merge of the base branch (1): header.css."

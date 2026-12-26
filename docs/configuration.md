@@ -4484,8 +4484,17 @@ answered each. The plan puts each step's share in its brief (`earlier`), which i
 it; the design check and the review read it whole. A difference an earlier verdict ruled not a failure stays
 a remark while it measures the same, a finding a rework answered is rechecked first, and an earlier
 ruling stands unless this pass measured something different or a file changed since touches it: the review
-says which when it reverses one, and says so when a defect is new in something that did not change. A
-pass that is one agent session gets the same, and a ticket's first pass gets none of it.
+says which when it reverses one. A pass that is one agent session gets the same, and a ticket's first pass
+gets none of it.
+
+What an earlier pass approved is judged again only when something changed it. The plan reads what changed since the
+head of the last verdict and lists in `stands`, with why, each walkthrough step that verdict passed and nothing
+changed since. Symphony takes it only for such a step whose check is still proved, starts no walk session for it, and
+puts it in the verdict as passed on that head, unless the review saw it fail. The plan's `screens` name only those with
+an open finding, changed since or never judged. Of the Component Gallery, the design check is handed the pictures that
+differ from the ones the last design check judged, which Symphony keeps; when they can't be read, it is handed every
+one. A difference seen in something approved and unchanged is a remark, unless it keeps a person from doing what the
+ticket asks.
 
 The plan groups the walk. A walk session costs minutes before it checks anything (reading its
 brief, finding the window, reaching the screen), so the plan gives the same `group` to the briefs

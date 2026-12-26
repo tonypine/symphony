@@ -27,6 +27,37 @@ defmodule SymphonyElixir.QaAgent.EarlierPassesTest do
     assert EarlierPasses.section(nil, :plan) == ""
   end
 
+  describe "approved/4" do
+    defp approved(events, steps, open_checks \\ [], attrs \\ %{}, pass_name \\ "the other playbooks"),
+      do: EarlierPasses.approved(events, Map.merge(%{sha: "head", workspace_path: @no_clone, journey: %{steps: steps}}, attrs), pass_name, open_checks)
+
+    defp design(status, run_id), do: event("step.completed", %{step_id: "design_check", result: %{status: status}}, %{run_id: run_id})
+
+    test "is the walked steps the last verdict passed, but one it also failed, did not judge or whose check is open" do
+      judged = [step("Step 1 [c1]: Open", "pass"), step("Step 2 [c2]: Save", "pass"), step("Step 2 [c2]: Its look", "fail"), step("Step 3 [c3]: Undo", "blocked"), step("Step 5 [c5]: Phone", "pass")]
+      targets = for n <- 1..5, do: %{number: n, check_id: "c#{n}"}
+      events = [verdict("pass", "old", [step("Step 3 [c3]", "pass")]), verdict("fail", "head", judged)]
+      assert approved(events, targets, ["c5"]).walk == %{head: "head", numbers: [1]}
+    end
+
+    test "is none without a verdict, with nothing passed, or when git cannot compare the heads" do
+      assert approved([], [%{number: 1}]) == %{walk: nil, design: nil}
+      assert approved([verdict("fail", "head", [step("Step 1", "fail")])], [%{number: 1}]).walk == nil
+      assert approved([verdict("fail", "gone", [step("Step 1", "pass")])], [%{number: 1}]).walk == nil
+    end
+
+    test "names the last head whose design check judged all it was given, and how it ended" do
+      events = [design("fail", "r1"), verdict("fail", "one", [], %{}) |> Map.put(:run_id, "r1"), design("blocked", "r2"), verdict("fail", "two", []) |> Map.put(:run_id, "r2")]
+      assert approved(events, []).design == %{head: "one", status: "fail"}
+    end
+
+    test "of a verdict on several clients, reads the design check of this client's own run" do
+      ran = fn part, run_id -> event("qa_pass.judged", %{head: "one", part: part, platform: "web", run_id: run_id}) end
+      events = [design("pass", "r-site-web"), design("fail", "r-admin-web"), ran.("site", "r-site-web"), ran.("admin", "r-admin-web"), verdict("fail", "one", []) |> Map.put(:run_id, "r")]
+      assert approved(events, [], [], %{}, "site on web").design == %{head: "one", status: "pass"}
+    end
+  end
+
   test "holds the last verdict whole, and of an older one only what passed or failed in words not said already" do
     events = [
       verdict("fail", "head", [step("Step 1", "pass", "24px, not 22.4px: a remark."), step("Step 2", "pass", "Same words."), step("Step 3", "blocked", "no server")]),

@@ -9,7 +9,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   alias SymphonyElixir.Runner.AppEnvironment.Keeper
   alias SymphonyElixir.Runner.{QaSteps, UiTools}
   alias SymphonyElixir.TicketEvents.Types
-  alias SymphonyElixir.UiDriver.{Capabilities, FakeAdapter, Protocol, Session}
+  alias SymphonyElixir.UiDriver.{Capabilities, FakeAdapter, NearestNames, Protocol, Session}
   alias SymphonyElixir.UiDriver.FakeAdapter.FixtureApp
 
   @tool_names ~w(ui_start_app ui_stop_app ui_app_status ui_open ui_places ui_look ui_find ui_click ui_type ui_key ui_scroll ui_read
@@ -3105,9 +3105,26 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert detail =~ ~s(For example {{tool:ui_wait_for}} {"test_id":"save","state":"enabled"})
     end
 
-    {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_find", %{"within" => "1:items"})
+    {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_find", %{"within" => "1:items", "name" => ""})
     assert detail =~ "{{tool:ui_find}} was not told which element." and detail =~ ~s({{tool:ui_find}} {"test_id":"save"})
     assert methods(fake) == before
+  end
+
+  test "ui_find with within alone tells what the element holds, and keeps no picture of it", context do
+    {_fake, state} = started(context)
+    {%{"tree" => list}, true, state} = call!(state, "ui_look", %{"target" => "window", "within" => "1:items", "full" => true})
+    pictures = File.ls!(context.evidence)
+
+    {%{"elements" => inside} = told, true, state} = call!(state, "ui_find", %{"within" => "1:items"})
+    held = list |> NearestNames.every_element() |> tl() |> Enum.map(& &1["handle"])
+    assert Enum.map(inside, & &1["handle"]) == Enum.take(held, Protocol.find_limit())
+    assert told["more"] == true and length(held) > Protocol.find_limit()
+    refute Enum.any?(inside, &is_map_key(&1, "children")) or is_map_key(told, "none")
+    assert File.ls!(context.evidence) == pictures
+
+    assert {%{"elements" => [], "none" => none}, true, state} = call!(state, "ui_find", %{"within" => List.last(inside)["handle"]})
+    assert none =~ "holds no element."
+    assert {%{"error" => _gone}, false, _state} = call!(state, "ui_find", %{"within" => "1:nothing"})
   end
 
   test "a picture the adapter wrote on the host is brought into the evidence directory before it is kept", context do

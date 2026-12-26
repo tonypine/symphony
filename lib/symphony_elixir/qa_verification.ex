@@ -110,6 +110,7 @@ defmodule SymphonyElixir.QaVerification do
     Questions,
     RunStore,
     SelfHeal,
+    TicketChecks,
     TicketEvents,
     TicketItems,
     TicketJourney,
@@ -556,8 +557,12 @@ defmodule SymphonyElixir.QaVerification do
   defp with_earlier_passes(job, pass) do
     events = with {:error, _unreadable} <- TicketEvents.query(job.issue.id, limit: :all), do: []
 
+    open_checks = for check <- TicketChecks.open(events), do: check.id
+    pass_name = Selection.pass_name(pass)
+
     job
-    |> Map.put(:earlier_passes, EarlierPasses.fact(events, job, Selection.pass_name(pass)))
+    |> Map.put(:earlier_passes, EarlierPasses.fact(events, job, pass_name))
+    |> Map.put(:approved, EarlierPasses.approved(events, job, pass_name, open_checks))
     |> Map.put(:open_items, TicketItems.open_ids(job.issue.id, "qa"))
   end
 

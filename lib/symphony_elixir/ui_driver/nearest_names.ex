@@ -63,7 +63,9 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
 
   defp elements(element), do: Enum.filter(every_element(element), &Element.shown?/1)
 
-  defp every_element(element), do: [element | Enum.flat_map(element["children"] || [], &every_element/1)]
+  @doc "`element` of a look's tree and every one in it, in the tree's order."
+  @spec every_element(map()) :: [map()]
+  def every_element(element), do: [element | Enum.flat_map(element["children"] || [], &every_element/1)]
 
   @doc "What the screen names of `locator`'s role, at most eight, in the screen's order: each one's name, else its text, shortened."
   @spec of_role(Places.locator(), element()) :: [String.t()]

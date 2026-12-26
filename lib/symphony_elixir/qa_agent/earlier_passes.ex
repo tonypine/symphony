@@ -19,12 +19,16 @@ defmodule SymphonyElixir.QaAgent.EarlierPasses do
   several clients has one verdict for all its passes, each step named after its pass: a pass is given
   its own steps (`qa_pass.judged` says which passes there were).
 
+  `approved/4` is the same record as data: what this pass need not judge again when nothing changed it. The plan
+  leaves such a step standing (`SymphonyElixir.QaAgent.Steps`), and the design check is given no picture that is
+  the one it judged then (`SymphonyElixir.Runner.QaStepDriver`).
+
   `section/2` is the fact as one of the pass's sessions reads it, with how to use it. Both are nothing
   on a ticket's first pass.
   """
 
   alias SymphonyElixir.PromptSafety
-  alias SymphonyElixir.QaAgent.Selection
+  alias SymphonyElixir.QaAgent.{Selection, Steps}
   alias SymphonyElixir.TicketEvents
   alias SymphonyElixir.TicketEvents.{Event, VerdictFacts}
   alias SymphonyElixir.TicketJourney
@@ -41,6 +45,63 @@ defmodule SymphonyElixir.QaAgent.EarlierPasses do
 
   @typedoc "Who reads the fact: a step of a stepped pass, or the one session of any other (`:pass`)."
   @type reader :: :plan | :walk | :design_check | :review | :pass
+
+  @typedoc """
+  What earlier passes approved: `walk`, the head of the last verdict and the numbers of the walked steps it passed,
+  and `design`, the last head whose design check judged all it was given, with how it ended. Each is nil without one.
+  """
+  @type approved :: %{
+          walk: %{head: String.t(), numbers: [integer()]} | nil,
+          design: %{head: String.t(), status: String.t()} | nil
+        }
+
+  @doc """
+  What the earlier QA passes in `events` approved, for the pass of `job` named `pass_name`. A step whose check is
+  among `open_checks` (the ids of the plan's checks still open) is not approved: its check was rewritten, or a
+  finding reopened it. Neither is any step when git cannot compare the head it passed on with this one.
+  """
+  @spec approved([Event.t()], map(), String.t(), [String.t()]) :: approved()
+  def approved(events, job, pass_name, open_checks) do
+    recorded = events |> Enum.filter(&qa_verdict?/1) |> Enum.reverse()
+    last = recorded |> Enum.map(&verdict(&1, events, job, pass_name)) |> Enum.find(&judged_something?/1)
+    design = Enum.find_value(recorded, &judged_design(&1, events, pass_name))
+    %{walk: approved_walk(last, job, open_checks), design: design}
+  end
+
+  defp approved_walk(%{head: head, steps: steps}, %{sha: sha} = job, open_checks) when is_binary(head) do
+    numbers =
+      for %{number: number} = target <- job |> Map.get(:journey, %{}) |> Map.get(:steps, []),
+          Map.get(target, :check_id) not in open_checks,
+          [_ | _] = named <- [Enum.filter(steps, &TicketJourney.names_step?(&1.name, target))],
+          Enum.all?(named, &(&1.status == "pass")),
+          do: number
+
+    comparable? = head == sha or match?({:ok, _files}, changed_files(head, job))
+    if numbers != [] and comparable?, do: %{head: head, numbers: numbers}
+  end
+
+  defp approved_walk(_none, _job, _open_checks), do: nil
+
+  # A design check that passed or failed judged every picture and screen it was given; any other left one out.
+  defp judged_design(%Event{payload: payload} = verdict, events, pass_name) do
+    head = Map.get(payload, :head)
+    run_id = pass_run_id(events, head, pass_name) || verdict.run_id
+
+    judged =
+      for %Event{type: "step.completed", run_id: ^run_id, payload: %{step_id: id, result: %{status: status}}} <- events,
+          id in Steps.design_check_ids(),
+          do: status
+
+    status = List.last(judged)
+    if is_binary(head) and status in @judged, do: %{head: head, status: status}
+  end
+
+  defp pass_run_id(events, head, pass_name) do
+    Enum.find_value(events, fn
+      %Event{type: "qa_pass.judged", payload: %{head: ^head} = payload} -> if judged_pass_name(payload) == pass_name, do: Map.get(payload, :run_id)
+      _other -> nil
+    end)
+  end
 
   @doc """
   What the earlier QA passes in `events` (the ticket's, oldest first) decided, for the pass of `job`
@@ -83,10 +144,10 @@ defmodule SymphonyElixir.QaAgent.EarlierPasses do
 
   # The names of the passes the verdict on `head` combined, which open its steps' names.
   defp judged_passes(events, head) do
-    for %Event{type: "qa_pass.judged", payload: %{head: ^head} = payload} <- events, uniq: true do
-      Selection.pass_name(if(payload.part != "other", do: %{part: payload.part, platform: Map.get(payload, :platform)}))
-    end
+    for %Event{type: "qa_pass.judged", payload: %{head: ^head} = payload} <- events, uniq: true, do: judged_pass_name(payload)
   end
+
+  defp judged_pass_name(payload), do: Selection.pass_name(if(payload.part != "other", do: %{part: payload.part, platform: Map.get(payload, :platform)}))
 
   # A pass the verdict did not combine (the ticket's only one, or a client the change reaches since) takes
   # every step as it is named.
@@ -137,10 +198,17 @@ defmodule SymphonyElixir.QaAgent.EarlierPasses do
   # Read in Symphony's clone, which fetched each head it sent to QA; the clone a host makes may lack one.
   defp changed_since(head, %{sha: head}), do: "This pass is on the same head: nothing changed since."
 
-  defp changed_since(head, %{sha: sha, workspace_path: clone}) do
+  defp changed_since(head, job) do
+    case changed_files(head, job) do
+      {:ok, files} -> files_text(files)
+      {:error, output, status} -> "The files changed since are not known: git could not compare that head with this one (exit #{status}: #{cut(output, 200)})."
+    end
+  end
+
+  defp changed_files(head, %{sha: sha, workspace_path: clone}) do
     case Workspace.safe_git(["-C", clone, "diff", "--name-only", "--no-renames", to_string(head), sha, "--"], stderr_to_stdout: true) do
-      {output, 0} -> output |> String.split("\n", trim: true) |> files_text()
-      {output, status} -> "The files changed since are not known: git could not compare that head with this one (exit #{status}: #{cut(output, 200)})."
+      {output, 0} -> {:ok, String.split(output, "\n", trim: true)}
+      {output, status} -> {:error, output, status}
     end
   end
 
@@ -202,7 +270,8 @@ defmodule SymphonyElixir.QaAgent.EarlierPasses do
   - Recheck first each finding a rework answered.
   - A difference an earlier verdict saw and ruled not a failure is a remark in `details` when it measures the
     same, never the reason a step fails.
-  - Judge everything else as usual: an earlier pass is no proof that the step passes now.\
+  - What an earlier pass approved and nothing changed since is not judged again. Judge what failed, what no pass
+    judged, and what the files changed since touch.\
   """
 
   @rule """
@@ -210,9 +279,9 @@ defmodule SymphonyElixir.QaAgent.EarlierPasses do
     When you reverse one, say in the step's `details` which of the two it was.
   - Repeat in the step's `details` each earlier ruling that still stands, with its values, so that the next pass
     has it.
-  - A defect this pass found that no earlier pass raised, in something that did not change since, is still a
-    defect when it is real. Raise it, and say in the step's `details` that it is new and why the earlier
-    passes may have missed it.\
+  - A difference this pass saw in something an earlier pass approved and nothing changed since is a remark in
+    `details`, never a finding, unless it keeps a person from doing what the ticket asks: then raise it, and say
+    in the step's `details` that it is new.\
   """
 
   @recheck "- A recheck's brief carries an `earlier` as your plan's briefs did."
