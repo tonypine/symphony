@@ -128,10 +128,15 @@ defmodule SymphonyElixir.QaAgent.Steps do
   none), and reaches the verdict as Symphony settled it: `unprovable`, with what it needed in its
   `details` and `needs` set, whatever the review wrote for it.
 
+  **What an earlier pass approved** (`job.approved`, `EarlierPasses.approved/4`): the plan lists in `stands` each walked
+  step the last verdict passed that nothing changed since, with why, in place of its brief. Symphony takes it only
+  for such a step (`PlanCheck.standing/3`), starts no walk session for it and puts it in the verdict as passed, unless the
+  review found it failing. The Gallery step hands the design check no picture that is the one judged then.
+
   Four steps are read by their id:
 
   - `plan`: its `walk` must hold a brief (`step`: the walkthrough step's number) for every
-    walkthrough step the pass walks, else it is refused and asked again. Its answer is recorded on its `step.completed` (`plan`,
+    walkthrough step the pass walks and does not leave standing, else it is refused and asked again. Its answer is recorded on its `step.completed` (`plan`,
     `SymphonyElixir.QaAgent.StepPayload`), and gives the walk steps their briefs, the design check the app's `screens` to
     judge, and the launch its `needs_app`;
   - `design_check`: the design check, given the Gallery step's changed pictures, and skipped when
@@ -401,6 +406,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       template: Enum.find(steps, &(&1.repeat == "walkthrough")),
       targets: targets,
       marked: marked,
+      standing: [],
       facts: facts,
       checks: checks,
       app_steps: app_steps(expanded),
@@ -497,6 +503,14 @@ defmodule SymphonyElixir.QaAgent.Steps do
     %{state | steps: steps, context: %{state.context | steps: steps}, checks: checks, app_steps: app_steps(steps)}
   end
 
+  # The plan's steps that stand as an earlier pass approved them leave the walk, as `check/3` took them.
+  defp leave_standing(state) do
+    {:ok, {targets, standing}} = PlanCheck.standing(state.targets, state.plan, approved(state, :walk))
+    %{state | targets: targets, standing: standing}
+  end
+
+  defp approved(state, part), do: state.job |> Map.get(:approved, %{}) |> Map.get(part)
+
   # The steps whose brief `needs` what the pass lacks (`PlanCheck.briefs/3`) are marked, and leave
   # the walk: a group that loses every step starts no session.
   defp mark_briefs(state) do
@@ -588,6 +602,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       gallery: state.gallery,
       targets: state.targets,
       marked: state.marked,
+      standing: state.standing,
       unplaced: state.unplaced,
       checks: state.checks,
       app_steps: state.app_steps,
@@ -641,6 +656,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
         gallery: Map.get(pass, :gallery),
         targets: Map.get(pass, :targets, state.targets),
         marked: Map.get(pass, :marked, state.marked),
+        standing: Map.get(pass, :standing, []),
         unplaced: Map.get(pass, :unplaced, []),
         checks: pass.checks,
         app_steps: pass.app_steps,
@@ -839,8 +855,13 @@ defmodule SymphonyElixir.QaAgent.Steps do
     [changed, new, removed, same] = for key <- ~w(changed new removed same), do: length(changes[key])
 
     "Change: #{changed + new + same} pictures drawn in #{changes["change_seconds"]} s. Base: #{base_facts(changes)}. " <>
-      "#{changed} changed, #{new} new, #{removed} removed.#{missed_fact(changes)}"
+      "#{changed} changed, #{new} new, #{removed} removed.#{judged_fact(changes)}#{missed_fact(changes)}"
   end
+
+  # What an earlier pass's design check judged that is the same picture now, or why Symphony could not tell.
+  defp judged_fact(%{"judged" => %{"head" => head, "why" => why}}), do: " All to judge: those the pass on #{short(head)} judged could not be read (#{why})."
+  defp judged_fact(%{"judged" => %{"head" => head, "files" => files}}), do: " #{length(files)} of them the same as the pass on #{short(head)} judged, not judged again."
+  defp judged_fact(_changes), do: ""
 
   defp base_facts(%{"no_base" => _why}), do: "none to compare with"
 
@@ -855,7 +876,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
   # The reason comes last: a step keeps the end of its output.
   defp gallery_output(%{"no_base" => why} = changes) do
     Enum.map_join(changes["files"], "", &"- #{&1}\n") <>
-      "Drew the Component Gallery of this change #{drawn_at(changes)}: #{length(changes["new"])} pictures, all new and all to judge. " <>
+      judged_line(changes) <>
+      "Drew the Component Gallery of this change #{drawn_at(changes)}: #{length(changes["new"])} pictures, all new. " <>
       "There was no base to compare with: the base (commit #{String.slice(to_string(changes["base"]), 0, 12)}) cannot be drawn: #{why}.\n"
   end
 
@@ -867,8 +889,11 @@ defmodule SymphonyElixir.QaAgent.Steps do
       "#{length(names.("new"))} new, #{length(names.("removed"))} removed, #{length(names.("same"))} the same.\n" <>
       drawing_times(changes) <>
       Enum.map_join(names.("files"), "", &"- #{&1}\n") <>
+      judged_line(changes) <>
       if(names.("removed") == [], do: "", else: "Removed, not judged:\n" <> Enum.map_join(names.("removed"), "", &"- #{&1}\n"))
   end
+
+  defp judged_line(changes), do: with(text when text != "" <- judged_fact(changes), do: String.trim(text) <> "\n")
 
   # Where the base's pictures came from, and what each side took.
   defp drawing_times(%{"base_pictures" => base, "change_seconds" => change_seconds} = changes) do
@@ -1413,7 +1438,6 @@ defmodule SymphonyElixir.QaAgent.Steps do
     end
   end
 
-  # The Gallery step found no picture to judge, and the plan names no screen of the app.
   defp gallery_skip(state, step) do
     cond do
       not runs?(step, @gallery) -> nil
@@ -1426,8 +1450,11 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp catalog?(%{pass_app: %{catalog?: catalog?}}), do: catalog?
   defp catalog?(_state), do: true
 
+  # The Gallery step found no picture to judge, and the plan names no screen of the app. After a design check that
+  # failed, one runs whatever changed: what it failed may be what stayed the same.
   defp nothing_changed?(%{plan: plan} = state) do
-    (not catalog?(state) or match?(%{"files" => []}, state.gallery)) and List.wrap(Map.get(plan || %{}, "screens")) == []
+    (not catalog?(state) or match?(%{"files" => []}, state.gallery)) and List.wrap(Map.get(plan || %{}, "screens")) == [] and
+      not match?(%{status: "fail"}, approved(state, :design))
   end
 
   defp start_agent_step(state, step) do
@@ -1500,7 +1527,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp passed(state, step, run, answer) do
     state = %{state | answers: state.answers ++ answer_entries(state, step, answer)}
-    state = if step.id == @plan, do: state |> Map.put(:plan, answer) |> mark_briefs() |> regroup(), else: state
+    state = if step.id == @plan, do: state |> Map.put(:plan, answer) |> leave_standing() |> mark_briefs() |> regroup(), else: state
     state = state |> again_after(step, run, answer) |> Map.put(:unplaced, Enum.reject(state.unplaced, &walks?(state, step, &1.target)))
     fields = state |> answer_fields(step, answer) |> with_app_reason(state, answer)
     PhaseSteps.record_turn_completed(step, step_context(state, run), fields, duration(run))
@@ -1557,13 +1584,14 @@ defmodule SymphonyElixir.QaAgent.Steps do
     end
   end
 
-  # The steps a plan that finds nothing on screen leaves unrun, and the walked steps Symphony marked.
+  # The steps a plan that finds nothing on screen leaves unrun, the walked steps Symphony marked, and those that stand.
   defp plan_skips(state) do
     marked = for %{target: target, needs: needs} <- state.marked, do: %{title: PlanCheck.step_name(target), why: PlanCheck.details(needs)}
+    standing = for step <- state.standing, do: %{title: PlanCheck.step_name(step.target), why: PlanCheck.standing_details(step)}
 
     if nothing_on_screen?(state),
-      do: for(step <- state.steps, MapSet.member?(state.app_steps, step.id), do: %{title: step.title, why: @nothing_on_screen}),
-      else: marked
+      do: for(step <- state.steps, MapSet.member?(state.app_steps, step.id), do: %{title: step.title, why: @nothing_on_screen}) ++ standing,
+      else: marked ++ standing
   end
 
   # A step whose agent gave nothing Symphony takes ends `failed`, and the pass goes on to its
@@ -1753,11 +1781,13 @@ defmodule SymphonyElixir.QaAgent.Steps do
     Enum.filter(state.marked, &MapSet.member?(numbers, &1.number))
   end
 
-  # The plan must brief every walkthrough step the pass walks; a judged step names its status.
+  # The plan must brief every walkthrough step the pass walks, but those it leaves standing; a judged step
+  # names its status.
   defp check(state, %Step{id: @plan}, answer) do
     briefed = for brief <- List.wrap(answer["walk"]), number = brief_number(brief), into: MapSet.new(), do: number
 
-    with [] <- Enum.reject(state.targets, &MapSet.member?(briefed, &1.number)),
+    with {:ok, {walked, _standing}} <- PlanCheck.standing(state.targets, answer, approved(state, :walk)),
+         [] <- Enum.reject(walked, &MapSet.member?(briefed, &1.number)),
          :ok <- needs_shapes(answer["walk"], declared_settings(state.job)),
          :ok <- products_known(state, answer["walk"]) do
       {:ok, answer}
@@ -2134,6 +2164,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       state.services.prompt_parts(state.job, parent(state), [:issue, :ticket_files, :unprovable]),
       "Symphony's own steps of this pass, and how each step ended:\n" <> Enum.map_join(state.results, "\n", &result_line/1),
       marked_facts(state.marked, :review),
+      standing_facts(state.standing),
       environment_rule(state),
       items(state, :items_to_answer),
       earlier_passes(state, :review),
@@ -2314,14 +2345,19 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp gallery_pictures(%{"no_base" => why, "files" => [_ | _] = files} = changes) do
     "The Component Gallery pictures of the change, every one, drawn by Symphony #{drawn_at(changes)}. There was no base to compare with " <>
       "(the base cannot be drawn: #{why}), so none is known to be unchanged: judge each of these files on its own, by the design:\n" <>
-      Enum.map_join(files, "\n", &"- #{&1}")
+      Enum.map_join(files, "\n", &"- #{&1}") <> judged_pictures(changes)
   end
 
   defp gallery_pictures(%{"files" => [_ | _] = files} = changes) do
     "The Component Gallery pictures the change changed or added, drawn by Symphony #{drawn_at(changes)}, from the change's app and " <>
       "compared with its base's (#{length(changes["changed"])} changed, #{length(changes["new"])} new, #{length(changes["same"])} the same): " <>
-      "judge each of these files, and no other entry:\n" <> Enum.map_join(files, "\n", &"- #{&1}") <> removed_pictures(changes)
+      "judge each of these files, and no other entry:\n" <>
+      Enum.map_join(files, "\n", &"- #{&1}") <>
+      judged_pictures(changes) <> removed_pictures(changes)
   end
+
+  defp gallery_pictures(%{"judged" => %{"files" => [_ | _]}} = changes),
+    do: "The Component Gallery: every picture the change changed or added is one an earlier pass judged." <> judged_pictures(changes) <> removed_pictures(changes)
 
   defp gallery_pictures(%{} = changes) do
     "The Component Gallery: Symphony drew every entry from the change's app and from its base's, #{drawn_at(changes)}, and no picture " <>
@@ -2330,11 +2366,18 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp gallery_pictures(nil), do: "The Component Gallery: this pass's list draws no Gallery pictures for you; judge the app's screens alone."
 
+  defp judged_pictures(%{"judged" => %{"head" => head, "files" => [_ | _] = files}}) do
+    "\nThe same as the design check on #{short(head)} judged, so not judged again. Open one only when an open finding is on it:\n" <>
+      Enum.map_join(files, "\n", &"- #{&1}")
+  end
+
+  defp judged_pictures(_changes), do: ""
+
   # Only the run image, which every run on a Linux host is in, has the tools it names.
   defp sheets_text(%{gallery: %{"files" => [_ | _]}, opts: opts}) do
     if opts[:qa_host] == :linux,
       do:
-        "\nTo look at many pictures at once, put them on labelled sheets with `montage` or Pillow, and open in full each one a sheet leaves a doubt about. A picture you saw on a sheet is one you viewed.",
+        "\nTo look at many pictures at once, put them on labelled sheets with `montage` or Pillow. A sheet is for finding your way: open each picture you judge in full, since a sheet hides the size, weight and color of its text.",
       else: ""
   end
 
@@ -2453,6 +2496,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       "- The PR's diff: `git diff origin/HEAD...HEAD` in this worktree (`origin/HEAD` is the base branch).",
       "Walkthrough steps QA walks (each needs a brief in `walk`):\n" <> walked,
       marked_facts(state.marked, :plan),
+      approved_facts(state),
       pass_tools(state),
       if(checks == "", do: "No step is proved by a named test.", else: "Steps a recorded test proves (proved, do not brief them):\n" <> checks),
       "What the app declares and holds, read by Symphony for this pass (use it as given; the element names are the " <>
@@ -2520,6 +2564,30 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
     lead <> "\n" <> Enum.map_join(marked, "\n", &"- #{PlanCheck.step_name(&1.target)}: #{PlanCheck.details(&1.needs)}")
   end
+
+  # The steps the plan may leave standing, told on a pass that is not the first.
+  defp approved_facts(state) do
+    with %{head: head, numbers: numbers} <- approved(state, :walk),
+         [_ | _] = approved <- Enum.filter(state.targets, &(&1.number in numbers)) do
+      "Steps the QA pass on #{short(head)} approved: #{Enum.map_join(approved, ", ", &"step #{&1.number}")}. Read what changed since " <>
+        "(`git diff #{short(head)} HEAD`), and answer with `stands` too: one object, its `step` and its `why`, for each of them that nothing " <>
+        "changed since touches and no open finding is on, `why` one sentence on what did change and why it does not reach the step. Such a step gets no brief and " <>
+        "no walk session: it stands as approved. Brief every other one. Name in `screens` only those an open finding is on, a change since " <>
+        "touches, or no pass judged."
+    else
+      _none -> ""
+    end
+  end
+
+  defp standing_facts([]), do: ""
+
+  defp standing_facts(standing) do
+    "Steps that stand as an earlier QA pass approved them (your plan's `stands`: no session walked them). Symphony puts each in the " <>
+      "verdict as passed: write no step for one, unless this pass saw it fail:\n" <>
+      Enum.map_join(standing, "\n", &"- #{PlanCheck.step_name(&1.target)}: #{PlanCheck.standing_details(&1)}")
+  end
+
+  defp short(head), do: String.slice(head, 0, 12)
 
   # What the plan checks each brief's `needs` against, and what Symphony checks them against itself.
   # An app that is started on no data of the pass's choice has no live server to be told apart from.
@@ -2627,7 +2695,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp finish(state), do: {:error, {:malformed_qa_response, :no_verdict_object}, state.tokens}
 
   defp run_result(state, result) do
-    result = result |> with_marked(state.marked) |> with_unplaced(state.unplaced) |> with_design(state)
+    result = result |> with_marked(state.marked) |> with_standing(state.standing) |> with_unplaced(state.unplaced) |> with_design(state)
     %{result: Map.put(result, :app_check, state.app_check), tokens: state.tokens, session_id: state.session_id}
   end
 
@@ -2658,6 +2726,15 @@ defmodule SymphonyElixir.QaAgent.Steps do
     targets = Enum.map(marked, & &1.target)
     review_steps = Enum.reject(Map.get(result, :steps, []), &marked_name?(Map.get(&1, :name), targets))
     Map.put(result, :steps, review_steps ++ Enum.map(marked, &PlanCheck.verdict_step/1))
+  end
+
+  # A step that stands is in the verdict as passed, once, whatever the review wrote for it but a failure it saw.
+  defp with_standing(result, standing) do
+    steps = Map.get(result, :steps, [])
+    named = fn step, %{target: target} -> marked_name?(Map.get(step, :name), [target]) end
+    standing = Enum.reject(standing, fn stands -> Enum.any?(steps, &(&1.status == "fail" and named.(&1, stands))) end)
+    review_steps = Enum.reject(steps, fn step -> Enum.any?(standing, &named.(step, &1)) end)
+    if standing == [], do: result, else: Map.put(result, :steps, review_steps ++ Enum.map(standing, &PlanCheck.standing_step/1))
   end
 
   # A step whose place did not show is in the verdict as Symphony ended it, blocked with the cause. What

@@ -766,6 +766,9 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
+  defp run("ui_find", %{"within" => handle} = arguments, state) when is_binary(handle) and map_size(arguments) == 1,
+    do: on_current(state, "ui_find", [], &elements_inside(&2, &1, handle))
+
   defp run("ui_find", arguments, state) do
     case locator_problem("ui_find", arguments, []) do
       nil -> on_current(state, "ui_find", [], &find_told(&2, &1, arguments))
@@ -1514,6 +1517,17 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp start_choices(product) do
     window = if WindowSizes.window?(product), do: %{"required" => true, "takes" => WindowSizes.choices(product)}
     put_present(%{"settings" => LaunchSettings.list(product), "example" => opening_example(product)}, "window", window)
+  end
+
+  # A find that names an element to search in and nothing to look for asks what that one holds.
+  defp elements_inside(state, entry, handle) do
+    with {{:ok, %{"tree" => tree, "picture" => picture}}, state} <- request(state, entry, "look", %{"target" => "window", "within" => handle}) do
+      [_searched | inside] = NearestNames.every_element(tree)
+      {elements, rest} = inside |> Enum.map(&Map.delete(&1, "children")) |> Enum.split(Protocol.find_limit())
+      told = if rest == [], do: %{"elements" => elements}, else: %{"elements" => elements, "more" => true}
+      told = if elements == [], do: Map.put(told, "none", "#{handle} holds no element."), else: told
+      {{:ok, told}, discard_picture(state, picture)}
+    end
   end
 
   # Which elements there are is what a find is asked, and that there are none is its answer: the same list
@@ -3482,7 +3496,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_find",
-        "Elements matching a role, name, test id or text, with handles and frames: the first #{Protocol.find_limit()}, and more: true when others match (narrow with within, test_id or name). An element that has one says its url (where a link goes, the file an image shows), opens_new_tab and placeholder. " <>
+        "Elements matching a role, name, test id or text, or with within alone all that one holds, with handles and frames: the first #{Protocol.find_limit()}, and more: true when others match (narrow with within, test_id or name). An element that has one says its url (where a link goes, the file an image shows), opens_new_tab and placeholder. " <>
           "When nothing matches, elements is empty and none says so, with the names most like the one asked for: that an element is gone is an answer, not a failed call.",
         @locator
       )

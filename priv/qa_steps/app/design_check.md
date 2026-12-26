@@ -67,10 +67,17 @@ elements and the gaps between them (`{{tool:ui_find}}` lists them), and `{{tool:
 positions and sizes. They are in px, as a design's values are: compare them as they are, and
 take them from frames, never by measuring the picture file. A picture is for how a thing looks: never measure one with image code.
 
+Compare like with like: before you judge a screen, look at the design in the state the screen is in. A dialog, a
+panel, a menu or a selected row is judged against the design's own, opened the same way, not against the page behind
+it. A design with no such state is named in `details`.
+{{for:web}}
+A design that is an HTML file opens beside the app with `{{tool:ui_tabs}}`: click through it as through the app.
+{{end}}
+
 Judge each picture side by side with its design, in the order "Design" below gives (the
 ticket's or the parent's Screens, then, when no Screens cover it, what that list names next; a brief
 that names a document the list does not hold is wrong, and blocks nothing): layout, spacing,
-alignment, truncation, contrast,
+alignment, truncation, contrast, each text's size, weight and color,
 symbols, wording, and whether it looks finished. Content centred in its shape; a glyph and its
 label on one line with an even gap; nothing clipped, cramped or cut by an ellipsis it has room for;
 text and icons readable. A visible difference from the design is a {{status:fail}}, even when the tree shows

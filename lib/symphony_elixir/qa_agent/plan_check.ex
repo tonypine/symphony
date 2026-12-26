@@ -117,6 +117,42 @@ defmodule SymphonyElixir.QaAgent.PlanCheck do
     %{name: step_name(target), status: @status, details: details(needs), evidence: [], needs: needs}
   end
 
+  @typedoc "A walked step this pass leaves as an earlier one approved it: the head that pass judged, and why nothing changed it."
+  @type standing :: %{number: integer(), target: map(), head: String.t(), why: String.t()}
+
+  @doc """
+  The walked steps `targets` the plan's `stands` leaves as an earlier pass approved them (`approved`, that verdict's
+  head and the numbers of the steps it passed), each with the plan's `why`: `{kept, standing}`. A step the plan also
+  briefs (`walk`) is walked. The error says which entry cannot stand, for the plan session to answer again.
+  """
+  @spec standing([map()], map(), %{head: String.t(), numbers: [integer()]} | nil) ::
+          {:ok, {[map()], [standing()]}} | {:error, String.t()}
+  def standing(targets, answer, approved) do
+    briefed = for brief <- List.wrap(answer["walk"]), do: brief_number(brief)
+    entries = for entry <- List.wrap(answer["stands"]), number = brief_number(entry), number not in briefed, into: %{}, do: {number, entry["why"]}
+    numbers = if approved, do: approved.numbers, else: []
+
+    case {Map.keys(entries) -- numbers, for({number, why} <- entries, not text?(why), do: number)} do
+      {[], []} ->
+        {standing, kept} = Enum.split_with(targets, &is_map_key(entries, &1.number))
+        {:ok, {kept, for(target <- standing, do: %{number: target.number, target: target, head: approved.head, why: String.trim(entries[target.number])})}}
+
+      {[], unexplained} ->
+        {:error, "`stands` says no `why` for walkthrough step #{Enum.join(unexplained, ", ")}: one sentence on what the files changed since touch, and why not this step"}
+
+      {unapproved, _unexplained} ->
+        {:error, "`stands` names walkthrough step #{Enum.join(unapproved, ", ")}, which the last QA verdict did not pass: brief it in `walk`"}
+    end
+  end
+
+  @doc "The step a standing one is in the verdict: passed, on what the earlier pass saw."
+  @spec standing_step(standing()) :: map()
+  def standing_step(standing), do: %{name: step_name(standing.target), status: "pass", details: standing_details(standing), evidence: []}
+
+  @doc "Why a step stands, as its `details` read."
+  @spec standing_details(standing()) :: String.t()
+  def standing_details(%{head: head, why: why}), do: "Not walked again: the QA pass on #{String.slice(head, 0, 12)} approved it, and nothing changed it since. #{why}"
+
   @doc "The verdict's name for walked step `target`: its walkthrough step's number, and its plan check's id when it has one."
   @spec step_name(map()) :: String.t()
   def step_name(%{check_id: check_id, number: number}) when is_binary(check_id), do: "Walkthrough step #{number} (check #{check_id})"

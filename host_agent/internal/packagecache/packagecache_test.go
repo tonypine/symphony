@@ -2,6 +2,7 @@ package packagecache
 
 import (
 	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -435,6 +436,43 @@ func TestAFileThatBreaksOffIsNotKept(t *testing.T) {
 	}
 	registries.answerWith(nil)
 	wantBody(t, get(t, cache, alphaFile), "alpha's bytes")
+}
+
+// joined is a request's context that calls then once, as the request first waits: it has joined its read by then.
+type joined struct {
+	context.Context
+	once sync.Once
+	then func()
+}
+
+func (j *joined) Done() <-chan struct{} {
+	j.once.Do(j.then)
+	return j.Context.Done()
+}
+
+// A read that broke off is still ending as a request joins it: the request gets a read of its own, not that one's failure.
+func TestARequestThatJoinsABrokenReadReadsAgain(t *testing.T) {
+	registries := newRegistries(t, map[string]string{alphaURL: "alpha's bytes"})
+	cache, _ := newCache(t, registries)
+	request := httptest.NewRequest(http.MethodGet, "/packages"+alphaFile, nil)
+	known, path, _ := splitPath(request.URL.Path)
+	key := fileOf(known, path, request.Header).key()
+
+	broken := &fetch{begun: make(chan struct{}), done: make(chan struct{}), coming: &comingCopy{changed: make(chan struct{})}}
+	broken.coming.end(nil, io.ErrUnexpectedEOF)
+	broken.answer = answer{refusal: &refusal{status: http.StatusBadGateway}}
+	close(broken.begun)
+	cache.fetches = map[string]*fetch{key: broken}
+	ctx := &joined{Context: context.Background(), then: func() {
+		cache.mu.Lock()
+		defer cache.mu.Unlock()
+		delete(cache.fetches, key)
+		close(broken.done)
+	}}
+
+	response := httptest.NewRecorder()
+	cache.ServeHTTP(response, request.WithContext(ctx))
+	wantBody(t, response, "alpha's bytes")
 }
 
 // A folder that can't be written, or a file larger than the cache: each request gets the registry's own answer.

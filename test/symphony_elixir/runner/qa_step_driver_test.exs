@@ -819,6 +819,45 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert told.([base_store: nil], %{}) == "this pass has no store of them"
     end
 
+    test "a picture the same as an earlier pass's design check judged is left out of those to judge", ctx do
+      [red, blue] = for pixel <- [<<255, 0, 0, 255>>, <<0, 0, 255, 255>>], do: png(pixel)
+      yaml = manifest_drawn_with(@list)
+      {:ok, %{raw: raw}} = RepoManifest.parse(yaml)
+      git = git_with_base(yaml)
+      base_dir = Path.join(ctx.root, "base-evidence")
+
+      command = fn
+        "git", ["rev-parse", "--verify", commit], _dir -> {commit <> "\n", 0}
+        "git", ["status", "--porcelain"], _dir -> {"", 0}
+        "git", ["ls-tree", "--name-only", "judged" | _path], _dir -> {".symphony/manifest.yml\n", 0}
+        "git", ["show", "judged:" <> _path], _dir -> {yaml, 0}
+        program, arguments, directory -> git.(program, arguments, directory)
+      end
+
+      compared = fn base_picture, kept ->
+        store = %{
+          key: fn %{tree: tree}, _manifest -> {:ok, tree} end,
+          fetch: fn key -> if key == "judged^{tree}", do: kept, else: {:error, "none are kept"} end,
+          keep: fn _key, _pictures -> :ok end
+        }
+
+        open_base = fn _checkout, _manifest -> FakeSessions.start(:base, one_button(base_dir, base_picture), base_dir, by_program: true) end
+        options = [product: "mac-app", catalog_draw_args: @list, catalog_needs_no_app?: true]
+        options = options ++ [command: command, open_base: open_base, run_manifest: raw]
+        driver = driver(ctx, one_button(Path.join(ctx.root, "head-evidence"), red), options ++ [base_store: store, judged_head: "judged"])
+        assert {:ok, changes} = QaStepDriver.gallery_changes(driver)
+        {Enum.map(changes["files"], &Path.basename/1), changes["judged"]}
+      end
+
+      name = "button-default@-1.png"
+      assert {[], %{"head" => "judged", "files" => [same]}} = compared.(blue, {:ok, %{name => red}})
+      assert Path.basename(same) == "button-default-1.png"
+      assert {["button-default-1.png"], %{"files" => []}} = compared.(blue, {:ok, %{name => blue}})
+      assert {["button-default-1.png"], %{"files" => []}} = compared.(blue, {:ok, %{}})
+      assert compared.(blue, {:error, "none are kept"}) == {["button-default-1.png"], %{"head" => "judged", "why" => "none are kept"}}
+      assert compared.(red, {:ok, %{}}) == {[], nil}
+    end
+
     test "each width has a key and a set of its own, whose names say no size: one refused or missing is told by its width", ctx do
       [head_dir, base_dir] = for name <- ["head-evidence", "base-evidence"], do: Path.join(ctx.root, name)
       [red, blue] = for pixel <- [<<255, 0, 0, 255>>, <<0, 0, 255, 255>>], do: png(pixel)

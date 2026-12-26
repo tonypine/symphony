@@ -824,7 +824,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       end
 
       assert turns["review"] =~ "An earlier ruling stands unless this pass measured something different, or the files changed since touch it."
-      assert turns["review"] =~ "still a\n  defect when it is real"
+      assert turns["review"] =~ "nothing changed since is a remark in"
       assert turns["walk_1"] =~ ruled
       assert turns["recheck_1_1"] =~ "The exit status was 0."
 
@@ -2893,6 +2893,86 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       # A step with no setting still reaches its brief's state by a relaunch.
       assert walk =~
                "A step with no setting in the plan gets\n  the app at the QA target (below), as it starts by itself: when its brief's `launch` names a launch\n  setting or another window size, relaunch it"
+    end
+  end
+
+  describe "a pass after one that approved some steps" do
+    defp approved_before(numbers, design \\ nil), do: %{approved: %{walk: %{head: "feedbeef000011112222", numbers: numbers}, design: design}}
+    defp stands(entries), do: %{stands: for({number, why} <- entries, do: %{step: number, why: why})}
+    defp steps_named(result, number), do: Enum.filter(result.steps, &PlanCheck.names_step?(&1.name, %{number: number}))
+
+    test "a step the plan leaves standing gets no session and is in the verdict as passed, once", ctx do
+      answers(%{"plan" => [{:write, plan([2], stands([{1, "Only the form's CSS changed."}]))}], "review" => [{:verdict, @pass}]})
+      assert {:ok, %{result: %{verdict: :pass} = result}} = run(ctx, approved_before([1]))
+
+      turns = turns()
+      assert Enum.map(turns, & &1.id) == ["plan", "walk_2", "design_check", "review"]
+      assert hd(turns).prompt =~ "Steps the QA pass on feedbeef0000 approved: step 1. Read what changed since (`git diff feedbeef0000 HEAD`)"
+      assert List.last(turns).prompt =~ "- Walkthrough step 1: Not walked again: the QA pass on feedbeef0000 approved it, and nothing changed it since. Only the form's CSS changed."
+
+      assert [%{name: "Walkthrough step 1", status: "pass", details: "Not walked again: " <> _why}] = steps_named(result, 1)
+      planned = Enum.find(events("step.completed"), &(&1.payload.step_id == "plan"))
+      assert [%{title: "Walkthrough step 1", why: "Not walked again: " <> _said}] = planned.payload.plan.skips
+    end
+
+    test "a failure the review saw on a step that stands is kept", ctx do
+      failed = Map.put(@fail, "steps", [%{"name" => "Step 1", "status" => "fail", "details" => "It crashed."}])
+      answers(%{"plan" => [{:write, plan([2], stands([{1, "Untouched."}]))}], "review" => [{:verdict, failed}]})
+      assert {:ok, %{result: %{verdict: :fail} = result}} = run(ctx, approved_before([1]))
+      assert [%{status: "fail", details: "It crashed."}] = steps_named(result, 1)
+    end
+
+    test "a plan that leaves standing what no pass approved, or without a why, is asked again; a briefed step is walked", ctx do
+      wrong = {:write, plan([1], stands([{2, "Untouched."}]))}
+      right = {:write, plan([1, 2], stands([{1, "Untouched."}]))}
+      answers(%{"plan" => [wrong, right], "review" => [{:verdict, @pass}]})
+      assert {:ok, _result} = run(ctx, approved_before([1]))
+      assert [_first, again, %{id: "walk_1"}, %{id: "walk_2"} | _rest] = turns()
+      assert again.prompt =~ "`stands` names walkthrough step 2, which the last QA verdict did not pass: brief it in `walk`"
+
+      answers(%{"plan" => [{:write, plan([2], stands([{1, " "}]))}, {:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
+      assert {:ok, _result} = run(ctx, approved_before([1]))
+      assert Enum.at(turns(), 1).prompt =~ "`stands` says no `why` for walkthrough step 1"
+    end
+
+    test "a first pass is told of no approved step, and `stands` is refused there", ctx do
+      answers(%{"plan" => [{:write, plan([2], stands([{1, "Untouched."}]))}, {:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
+      assert {:ok, _result} = run(ctx)
+      [first, again | _rest] = turns()
+      refute first.prompt =~ "approved: step"
+      assert again.prompt =~ "`stands` names walkthrough step 1"
+    end
+
+    test "the design check is given the pictures that differ from those judged, and names the rest", ctx do
+      judged = %{"head" => "feedbeef000011112222", "files" => ["gallery/card-1-dark.png"]}
+
+      for {files, more} <- [{["gallery/button-1-dark.png"], %{}}, {[], %{}}, {["gallery/button-1-dark.png"], %{"no_base" => "it has no gallery"}}] do
+        Application.put_env(:symphony_elixir, :qa_steps_test_gallery, {:ok, FakeDriver.gallery_changed(Map.merge(%{"files" => files, "judged" => judged}, more))})
+        answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
+        assert {:ok, _result} = run(ctx)
+        turns = turns()
+        design = Enum.find(turns, &(&1.id == "design_check"))
+        assert design.prompt =~ "The same as the design check on feedbeef0000 judged, so not judged again. Open one only when an open finding is on it:\n- gallery/card-1-dark.png"
+        assert List.last(turns).prompt =~ "1 of them the same as the pass on feedbeef0000 judged, not judged again."
+      end
+    end
+
+    test "says when the pictures judged before could not be read, and every one is judged", ctx do
+      unread = %{"judged" => %{"head" => "feedbeef000011112222", "why" => "none are kept"}}
+      Application.put_env(:symphony_elixir, :qa_steps_test_gallery, {:ok, FakeDriver.gallery_changed(unread)})
+      answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
+      assert {:ok, _result} = run(ctx)
+      assert List.last(turns()).prompt =~ "All to judge: those the pass on feedbeef0000 judged could not be read (none are kept)."
+    end
+
+    test "with nothing new to judge the design check is skipped after one that passed, and runs after one that failed", ctx do
+      Application.put_env(:symphony_elixir, :qa_steps_test_gallery, {:ok, FakeDriver.gallery_changed(%{"files" => []})})
+
+      for {status, design_check?} <- [{"pass", false}, {"fail", true}] do
+        answers(%{"plan" => [{:write, plan([1, 2], %{screens: []})}], "review" => [{:verdict, @pass}]})
+        assert {:ok, _result} = run(ctx, approved_before([], %{head: "feedbeef0000", status: status}))
+        assert Enum.any?(turns(), &(&1.id == "design_check")) == design_check?
+      end
     end
   end
 

@@ -89,6 +89,8 @@ defmodule SymphonyElixir.QaAgent do
           optional(:proofs) => [Walkthrough.step()],
           # What the ticket's earlier QA passes decided (`SymphonyElixir.QaAgent.EarlierPasses.fact/3`), nil on its first.
           optional(:earlier_passes) => String.t() | nil,
+          # What of it this pass need not judge again when nothing changed it (`EarlierPasses.approved/4`).
+          optional(:approved) => EarlierPasses.approved(),
           # The ids of the points recorded for this pass that were open when it started (`SymphonyElixir.TicketItems`).
           optional(:open_items) => [String.t()],
           optional(:unprovable) => unprovable(),

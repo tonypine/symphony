@@ -98,6 +98,8 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
         server: false,
         secret_key_base: String.duplicate("s", 64),
         github_updates: opts,
+        # None, whatever watcher another test left registered.
+        pr_watchers: [],
         setup: setup_server,
         orchestrator: orchestrator,
         snapshot_timeout_ms: 1_000
@@ -107,7 +109,7 @@ defmodule SymphonyElixirWeb.SetupControllerTest do
     start_supervised!({SymphonyElixirWeb.Endpoint, []})
 
     on_exit(fn ->
-      Application.put_env(:symphony_elixir, SymphonyElixirWeb.Endpoint, Keyword.drop(endpoint_config, [:github_updates, :setup, :orchestrator, :snapshot_timeout_ms]))
+      Application.put_env(:symphony_elixir, SymphonyElixirWeb.Endpoint, Keyword.drop(endpoint_config, [:github_updates, :pr_watchers, :setup, :orchestrator, :snapshot_timeout_ms]))
     end)
 
     %{cache: cache, opts: opts}

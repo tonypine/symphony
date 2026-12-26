@@ -70,7 +70,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   each with its `launch_settings` and `left_to_app`), `catalog_needs_no_app?` (whether its built program draws it), `workspace`, `base_branch`, `open_base` (a function of the
   base's checkout and its manifest, nil for the change's, answering `{:ok, sessions}` or `{:error, reason}`), `close_base` (ends them; `UiSessions.close/1` by default) and `command` (a function of
   a program, its arguments and the directory, answering `{output, status}`; `System.cmd/3` by
-  default), `base_store` (`t:SymphonyElixir.Runner.GalleryBasePictures.store/0`, nil for none), `run_manifest` (the document of the manifest the run goes by) and `agent_socket` (the host agent's, which tells whether a person held the desktop).
+  default), `base_store` (`t:SymphonyElixir.Runner.GalleryBasePictures.store/0`, nil for none), `judged_head` (the commit an earlier pass's design
+  check judged, whose pictures that are the same now are not handed over again), `run_manifest` (the document of the manifest the run goes by) and `agent_socket` (the host agent's, which tells whether a person held the desktop).
   """
 
   use Agent
@@ -124,6 +125,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
         open_base: Keyword.fetch!(options, :open_base),
         close_base: Keyword.get(options, :close_base, &UiSessions.close/1),
         base_store: Keyword.get(options, :base_store),
+        judged_head: Keyword.get(options, :judged_head),
         run_manifest: Keyword.get(options, :run_manifest),
         command: Keyword.get(options, :command, &command/3),
         agent_socket: Keyword.get(options, :agent_socket),
@@ -180,7 +182,9 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
          {{:ok, head, not_kept}, change_seconds} <- timed(fn -> change_pictures(driver, state, windows) end),
          {:ok, base_drawn, base_pictures} <- base_pictures(state, base, base_form, windows),
          compared = compare(head, base_drawn),
-         {:ok, files} <- save(state, head, compared.changed ++ compared.new) do
+         {:ok, saved} <- save(state, head, compared.changed ++ compared.new) do
+      {files, judged} = judged_before(state, windows, saved)
+
       changes = %{
         "base" => base,
         "appearances" => state.catalog_appearances,
@@ -194,10 +198,42 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
       }
 
       base_pictures = if base_pictures, do: %{"base_pictures" => base_pictures}, else: %{}
-      {:ok, changes |> Map.merge(not_kept) |> Map.merge(base_pictures) |> Map.merge(no_base(base_form))}
+      {:ok, changes |> Map.merge(judged) |> Map.merge(not_kept) |> Map.merge(base_pictures) |> Map.merge(no_base(base_form))}
     else
       {{:error, _reason} = error, _seconds} -> error
       error -> error
+    end
+  end
+
+  # The pictures left to judge, and those the design check of an earlier pass judged as they are now (`judged_head`,
+  # whose pictures that pass kept). When they can't be read, every one is to judge.
+  defp judged_before(%{judged_head: nil}, _windows, files), do: {files, %{}}
+  defp judged_before(_state, _windows, []), do: {[], %{}}
+
+  defp judged_before(%{judged_head: head} = state, windows, files) do
+    case judged_pictures(state, head, windows) do
+      {:ok, pictures} ->
+        {same, to_judge} = Enum.split_with(files, &same_as_judged?(&1, pictures))
+        {to_judge, %{"judged" => %{"head" => head, "files" => same}}}
+
+      {_unread, why} ->
+        {files, %{"judged" => %{"head" => head, "why" => why}}}
+    end
+  end
+
+  defp judged_pictures(state, head, windows) do
+    with {:ok, manifest} <- manifest_drawing_a_list(state, head) do
+      keys = pictures_keys(state, {"judged", head}, manifest, windows)
+      kept = for {width, key} <- keys, do: {width, with({:ok, key} <- key, do: state.base_store.fetch.(key))}
+      unread = Enum.find_value(kept, fn {_width, answer} -> match?({:error, _why}, answer) && answer end)
+      unread || {:ok, in_files(Map.new(kept, fn {width, {:ok, pictures}} -> {width, pictures} end), windows)}
+    end
+  end
+
+  defp same_as_judged?(file, pictures) do
+    case Map.fetch(pictures, Path.basename(file)) do
+      {:ok, judged} -> same?(File.read!(file), judged)
+      :error -> false
     end
   end
 
