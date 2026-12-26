@@ -19,7 +19,8 @@ defmodule SymphonyElixir.StepList do
   `code`, as a Review Feedback run does, which answers its pull request's review comments; a CI
   Fix run enters at its own agent step (`fix`), runs again what failed on GitHub (`failed_check`)
   before its changed tests, and hands off with no plan check. It skips the related and the wider
-  tests, saying so (`skip_reason/4`): CI runs them on the head it pushes.
+  tests, saying so (`skip_reason/4`): CI runs them on the head it pushes. One sent for a merge conflict
+  runs the related tests, for the files that conflicted (`SymphonyElixir.PhaseSteps`).
 
   A step bound to a box runs when an entry of that box applies to the changed files on the run's
   host (`skip_reason/4`, through `SymphonyElixir.StaticChecks.entries/4` and
@@ -45,6 +46,7 @@ defmodule SymphonyElixir.StepList do
     wider: "wider test run"
   }
   @left_to_ci "a CI Fix run tests only what failed on GitHub and the test files the branch changes; CI runs the rest on the pushed head"
+  @conflict_left_to_ci "a CI Fix run for a merge conflict tests only the files that conflicted and the test files the branch changes; CI runs the rest on the pushed head"
   @tier_words %{last_failures: "last failures", changed: "changed tests", related: "related tests"}
 
   @doc "The run kinds that follow the central list: Implementation, Rework, CI Fix and Review Feedback."
@@ -58,12 +60,17 @@ defmodule SymphonyElixir.StepList do
   @doc """
   The steps a run of `kind` follows for a repository with `manifest`, in order (see the
   moduledoc). The End-to-end tests step is in the list only when a product of the manifest declares
-  an end-to-end suite.
+  an end-to-end suite. `conflict?` says a CI Fix run was sent for a merge conflict, whose list runs
+  the related tests.
   """
-  @spec steps(RunKind.t(), RepoManifest.t()) :: [Step.t()]
-  def steps(:implementation, %RepoManifest{} = manifest), do: [prepare() | coding_steps(manifest, "code")]
-  def steps(kind, %RepoManifest{} = manifest) when kind in [:rework, :review_feedback], do: [findings() | coding_steps(manifest, "code")]
-  def steps(:ci_fix, %RepoManifest{} = manifest), do: ci_fix_steps(manifest)
+  @spec steps(RunKind.t(), RepoManifest.t(), conflict?: boolean()) :: [Step.t()]
+  def steps(kind, %RepoManifest{} = manifest, opts \\ []) do
+    case kind do
+      :implementation -> [prepare() | coding_steps(manifest, "code")]
+      :ci_fix -> ci_fix_steps(manifest, Keyword.get(opts, :conflict?, false))
+      kind when kind in [:rework, :review_feedback] -> [findings() | coding_steps(manifest, "code")]
+    end
+  end
 
   @doc "The scenarios of `manifest` with a `run` line, whose suites the End-to-end tests step runs."
   @spec e2e_scenarios(RepoManifest.t()) :: [Scenario.t()]
@@ -227,17 +234,18 @@ defmodule SymphonyElixir.StepList do
   end
 
   # What failed on GitHub runs before the changed tests, after the tests the run itself failed in its last round.
-  defp ci_fix_steps(manifest) do
+  defp ci_fix_steps(manifest, conflict?) do
     {before_changed_tests, changed_tests_on} = "fix" |> check_steps() |> Enum.split_while(&(&1.id != "tests_changed"))
 
     [%Step{id: "fix", title: "Fix the failed check", mode: "delegated"} | before_changed_tests] ++
       [%Step{id: "failed_check", title: "The failed check", mode: "machine", timeout_ms: 3_600_000, on_fail: "fix"}] ++
-      Enum.map(changed_tests_on, &leave_to_ci/1) ++
+      Enum.map(changed_tests_on, &leave_to_ci(&1, conflict?)) ++
       e2e_tests(manifest, "fix") ++ [handoff("Hand off: push the fix", "fix")]
   end
 
-  defp leave_to_ci(%Step{tier: tier} = step) when tier in [:related, :wider], do: %{step | skip_reason: @left_to_ci}
-  defp leave_to_ci(step), do: step
+  defp leave_to_ci(%Step{tier: :wider} = step, true), do: %{step | skip_reason: @conflict_left_to_ci}
+  defp leave_to_ci(%Step{tier: tier} = step, false) when tier in [:related, :wider], do: %{step | skip_reason: @left_to_ci}
+  defp leave_to_ci(step, _conflict?), do: step
 
   defp code_step(agent_step), do: %Step{id: agent_step, title: "Write the code", mode: "delegated"}
 

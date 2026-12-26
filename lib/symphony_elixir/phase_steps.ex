@@ -228,7 +228,8 @@ defmodule SymphonyElixir.PhaseSteps do
   hears the step start and end (`on_step`), on an agent step the lines of its turns so far
   (`transcript_lines`) and where its answer goes (`answer_dir`, `answer_path/2`), the walk's own
   commands (`builtins`), and on a CI Fix run the red head's failure it was sent for (`ci_failure`),
-  the merge conflict it was sent for (`pr_conflict`), how a heavy step waits for its turn on the host
+  the merge conflict it was sent for (`pr_conflict`) and the files that conflicted (`conflicted_files`, none when
+  they are not known: the related tests are then the whole branch's), how a heavy step waits for its turn on the host
   (`heavy_steps`, given the step's name and what runs it), what starts the services a test runner needs
   (`start_test_services`; a run on a host has one), its pull request (`pr_url`), which the
   failed-check step reads, and whether a step that failed now ends the run instead of going back to an
@@ -254,6 +255,7 @@ defmodule SymphonyElixir.PhaseSteps do
           optional(:answer_dir) => Path.t() | nil,
           optional(:ci_failure) => map() | nil,
           optional(:pr_conflict) => map() | nil,
+          optional(:conflicted_files) => [String.t()] | nil,
           optional(:pr_url) => String.t() | nil,
           optional(:failed_check_opts) => keyword(),
           optional(:manifest) => RepoManifest.t() | nil,
@@ -682,7 +684,7 @@ defmodule SymphonyElixir.PhaseSteps do
   end
 
   defp manifest_skip_reason(%ListStep{} = step, %{manifest: %RepoManifest{} = manifest} = context),
-    do: StepList.skip_reason(step, manifest, context.changes.existing, manifest_opts(step, context))
+    do: StepList.skip_reason(step, manifest, files_for(step, context), manifest_opts(step, context))
 
   defp manifest_skip_reason(%ListStep{} = step, context), do: if(commands(step, context) == [], do: @no_manifest)
   defp manifest_skip_reason(_step, _context), do: nil
@@ -691,6 +693,13 @@ defmodule SymphonyElixir.PhaseSteps do
   # Called only with the run's manifest; its end-to-end suites' files are no source of the related tier.
   defp manifest_opts(_step, %{manifest: %RepoManifest{} = manifest} = context),
     do: [host: Map.fetch!(context, :host), workspace: Path.expand(context.workspace), e2e_test_files: StepList.e2e_test_files(manifest)]
+
+  # The files a step of the central list runs for: the ones the branch changes. In a run sent for a merge conflict
+  # whose conflicted files are known (`conflicted_files`), the related tests are those files' alone, and the changed
+  # tests take in a conflicted test file that ended as the base branch has it, which the branch no longer changes.
+  defp files_for(%ListStep{tier: :related}, %{conflicted_files: [_ | _] = files}), do: files
+  defp files_for(%ListStep{tier: :changed}, %{conflicted_files: [_ | _] = files, changes: changes}), do: Enum.uniq(changes.existing ++ files)
+  defp files_for(_step, context), do: context.changes.existing
 
   @test_steps ~w(tests_last_failures tests_changed tests_related tests_wider)
 
@@ -734,7 +743,7 @@ defmodule SymphonyElixir.PhaseSteps do
   defp commands(%ListStep{id: id}, _context) when is_map_key(@own_commands, id), do: [Map.fetch!(@own_commands, id)]
 
   defp commands(%ListStep{} = step, %{manifest: %RepoManifest{} = manifest} = context),
-    do: StepList.command_lines(step, manifest, context.changes.existing, manifest_opts(step, context))
+    do: StepList.command_lines(step, manifest, files_for(step, context), manifest_opts(step, context))
 
   defp commands(%ListStep{}, _context), do: []
 
@@ -881,7 +890,7 @@ defmodule SymphonyElixir.PhaseSteps do
   # out) with no finding ends it with no result: the code is not at fault.
   defp run_box(%ListStep{box: box, tier: tier} = step, context, env, deadline_ms) when box in [:tests, :wider] do
     opts = [start_services: Map.get(context, :start_test_services)] ++ box_opts(step, context, env, deadline_ms)
-    {:ok, outcome} = TestRunner.run(toolchain(context), tier, context.changes.existing, opts)
+    {:ok, outcome} = TestRunner.run(toolchain(context), tier, files_for(step, context), opts)
 
     with {:failed, report, %{failed_files: _files} = details} <- tests_result(outcome),
          do: {:failed, report, put_failed_tests(details, outcome, context)}

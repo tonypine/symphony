@@ -1071,6 +1071,7 @@ defmodule SymphonyElixir.Runner.Walk do
     machine_context =
       Map.merge(context, %{
         changes: PhaseSteps.changes(context),
+        conflicted_files: conflicted_files(context),
         on_step: &machine_notice(context, &1),
         failure_ends_run?: &failure_ends_run?(&1, context),
         start_test_services: &start_test_services(context, &1, &2, &3),
@@ -1094,6 +1095,11 @@ defmodule SymphonyElixir.Runner.Walk do
         {:failed, failed.id, PhaseSteps.failure_reason(output)}
     end
   end
+
+  # The files that conflicted in the merge a CI Fix run was sent to make, read from the merges on its branch since
+  # the head the conflict was found on. Another kind's run tests its change as ever, whatever conflict is open.
+  defp conflicted_files(%{kind: "ci_fix", pr_conflict: %{"head_sha" => head}, workspace: workspace}), do: Git.conflicted_files(workspace, head)
+  defp conflicted_files(_context), do: nil
 
   # With the options the `start_service` tool of the run's agent has (`Mcp.session_options/3`).
   defp start_test_services(context, runner, files, timeout_ms) do

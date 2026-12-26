@@ -57,6 +57,18 @@ defmodule SymphonyElixir.StepListTest do
     for kind <- [:implementation, :rework, :review_feedback], step <- StepList.steps(kind, manifest), do: assert(step.skip_reason == nil)
   end
 
+  test "a CI Fix run sent for a merge conflict runs its related tests, and leaves the wider ones to CI" do
+    runner = %{"name" => "mix", "test_files" => ["test/**/*_test.exs"], "run" => "mix test {files}", "related" => "mix test --stale {sources}", "tool" => "exunit"}
+    manifest = with_toolchain(tests: [runner], wider: [%{"run" => "mix test", "when" => ["lib/**"]}])
+    steps = StepList.steps(:ci_fix, manifest, conflict?: true)
+
+    assert ids(steps) == ids(StepList.steps(:ci_fix, manifest))
+    assert StepList.skip_reason(step!(steps, "tests_related"), manifest, ["lib/a.ex"], host: :linux) == nil
+
+    assert StepList.skip_reason(step!(steps, "tests_wider"), manifest, ["lib/a.ex"], host: :linux) ==
+             "a CI Fix run for a merge conflict tests only the files that conflicted and the test files the branch changes; CI runs the rest on the pushed head"
+  end
+
   test "the steps that load a whole host have the name others wait for them by; the rest run beside them" do
     heavy = for step <- StepList.steps(:implementation, symphony()) ++ StepList.steps(:ci_fix, symphony()), name = StepList.heavy_name(step), into: %{}, do: {step.id, name}
 

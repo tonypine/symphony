@@ -3974,7 +3974,12 @@ tests in four tiers (`tests_last_failures`, `tests_changed`, `tests_related`, `t
 findings first (`findings`) and enters at `code`, as a Review Feedback run does; a CI Fix run enters
 at its own agent step (`fix`), runs again what failed on GitHub (`failed_check`) after
 `tests_last_failures` and before `tests_changed`, skips `tests_related` and `tests_wider` (CI runs them
-on the pushed head, and each step's reason says so), and hands off with no plan check. A step bound to a box runs when an entry of that
+on the pushed head, and each step's reason says so), and hands off with no plan check. A CI Fix run sent for a
+merge conflict skips only `tests_wider`: its `tests_related` runs for the files that conflicted, which the runner
+reads from git by merging again the parents of each merge the branch made since the head the conflict was found
+on (`git merge-tree`), and `tests_changed` takes in the test files among them. When they cannot be known (the
+branch was rebased, git cannot make a merge again, or no merge conflicted in a file still there), `tests_related` runs for every file
+the branch changes. A step bound to a box runs when an entry of that
 box applies to the changed files; a box the manifest leaves empty keeps its step, which ends as
 empty, never as passed or skipped. As the handoff starts the runner pushes the branch through Symphony;
 its agent turn then opens the pull request.

@@ -1669,6 +1669,7 @@ defmodule SymphonyElixir.PromptBuilderTest do
       assert repo_prompt("ci_fix") =~ "A run runs the failed check again before it pushes a CI fix."
       assert repo_prompt("ci_fix") =~ "runs again what failed on GitHub on your commit (`The failed check`), then runs the test files the branch changes"
       assert repo_prompt("ci_fix") =~ "It skips the related and the wider tests, which CI runs on the pushed head."
+      assert repo_prompt("ci_fix") =~ "Symphony runs the related tests of the files that conflicted."
       assert repo_prompt("ci_fix", step_runner: false) =~ "when you have no way to run it, stop and say so with the question tool instead of pushing"
     end
 

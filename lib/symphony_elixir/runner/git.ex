@@ -139,6 +139,39 @@ defmodule SymphonyElixir.Runner.Git do
     end
   end
 
+  @doc """
+  The files that conflicted in the merges the branch checked out in `directory` made since `commit`, those
+  still there: git merges
+  each one's two parents again (`git merge-tree`), so it does not matter who made the merge or when. The checkout
+  is not touched. Nil when they cannot be known: no `commit`, a branch that no longer holds it (a rebase), a merge
+  git cannot make again, or no merge that conflicted in a file still there.
+  """
+  @spec conflicted_files(Path.t(), String.t() | nil) :: [String.t()] | nil
+  def conflicted_files(_directory, nil), do: nil
+
+  def conflicted_files(directory, commit) do
+    with {_none, 0} <- run_once(["merge-base", "--is-ancestor", commit, "HEAD"], directory, nil),
+         {merges, 0} <- run_once(["rev-list", "--first-parent", "--merges", "--parents", "#{commit}..HEAD"], directory, nil),
+         files = merges |> String.split("\n", trim: true) |> Enum.map(&conflicts_of_merge(&1, directory)),
+         false <- :unknown in files,
+         [_ | _] = conflicted <- files |> List.flatten() |> Enum.uniq() |> Enum.filter(&File.exists?(Path.join(directory, &1))) do
+      conflicted
+    else
+      _unknown -> nil
+    end
+  end
+
+  # `git merge-tree` ends with 1 when the merge conflicts, and names the tree it wrote, then the files.
+  defp conflicts_of_merge(merge, directory) do
+    [_merge | parents] = String.split(merge)
+
+    case run_once(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z" | parents], directory, nil) do
+      {_tree, 0} -> []
+      {named, 1} -> named |> String.split(<<0>>, trim: true) |> tl()
+      {_refused, _status} -> :unknown
+    end
+  end
+
   defp merge_origin_branch(directory, branch, origin) do
     case run(["merge", "--no-verify", "--no-edit", "-m", "Merge GitHub's #{branch} into the run's branch", origin], directory, nil) do
       {:ok, _output} ->

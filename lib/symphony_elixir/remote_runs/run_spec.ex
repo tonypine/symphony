@@ -419,7 +419,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
     end
   end
 
-  defp steps(kind, manifest, _opts), do: StepList.steps(kind, manifest)
+  defp steps(kind, manifest, opts), do: StepList.steps(kind, manifest, conflict?: is_map(opts[:pr_conflict]))
 
   # An agent step of `phases.qa`, as the central list's steps are carried. Its `on_fail` stays only
   # when it names another agent step of the pass.

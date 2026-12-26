@@ -278,21 +278,76 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert File.read!(context.ran) == "gallery\ngallery\ngallery\nunit\n"
     end
 
-    test "sent for a merge conflict has no failed check to run: it runs its changed tests alone", context do
-      File.write!(context.ran, "")
+    # The branch and the base branch each change `src/conflicted.txt`; the branch alone changes `src/mine.txt`. The
+    # agent merges the base branch and settles both conflicts as it has them: the branch no longer changes those files.
+    # `conflict_head` is the head the conflict was found on, the branch's by default.
+    defp run_conflict(context, kind, conflict_head \\ nil) do
+      seed = Path.join(context.root, "seed")
 
-      script = fn step, prompt, session, options ->
-        if step == "fix", do: File.write!(Path.join(session.workspace, "fixed.txt"), "")
-        context.script.(step, prompt, session, options)
+      write = fn files ->
+        for {file, text} <- files do
+          File.mkdir_p!(Path.dirname(Path.join(seed, file)))
+          File.write!(Path.join(seed, file), text)
+        end
+
+        commit!(seed, "change")
       end
 
-      conflict = %{"head_sha" => "abc1234", "base_ref" => "main"}
-      assert run_walk(put_in(context.spec["pr_conflict"], conflict), script) == {:done, :handed_off}
+      git!(seed, ["checkout", "-q", "-b", "tp-1-change"])
+      write.(%{"src/conflicted.txt" => "mine", "src/mine.txt" => "mine", "unit/a.sh" => "mine"})
+      git!(seed, ["push", "-q", context.origin, "tp-1-change"])
+      head = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
+      git!(seed, ["checkout", "-q", "main"])
+      runs = &"echo #{&1} $@ >>#{context.ran}\n"
+      write.(%{"src/conflicted.txt" => "main", "unit/a.sh" => "main", "unit/run.sh" => runs.("unit"), "related.sh" => runs.("related")})
+      git!(seed, ["push", "-q", context.origin, "main"])
 
-      ends = step_ends(context)
+      unit = %{"name" => "unit", "test_files" => ["unit/a.sh"], "run" => "sh unit/run.sh {files}", "related" => "sh related.sh {sources}", "tool" => "shell", "source" => "test"}
+      wider = [%{"run" => "touch wider-ran", "when" => ["**"], "source" => "test"}]
+      manifest = %{"version" => 7, "status" => "empty", "toolchain" => %{"host" => "linux", "tests" => [unit], "wider" => wider}}
+      {:ok, parsed} = RepoManifest.from_document(manifest)
+      steps = :ci_fix |> StepList.steps(parsed, conflict?: true) |> Enum.map(&Map.from_struct/1) |> Jason.encode!() |> Jason.decode!()
+
+      spec =
+        Map.merge(context.spec, %{
+          "kind" => kind,
+          "manifest" => manifest,
+          "steps" => steps,
+          "repo" => Map.put(context.spec["repo"], "base_branch", "main"),
+          "pr_conflict" => %{"head_sha" => conflict_head || head, "base_ref" => "main"}
+        })
+
+      script = fn
+        "fix", _prompt, session, _turn_options ->
+          System.cmd("git", ["merge", "-q", "origin/main"], cd: session.workspace, stderr_to_stdout: true)
+          git!(session.workspace, ["checkout", "-q", "--theirs", "src/conflicted.txt", "unit/a.sh"])
+          commit!(session.workspace, "merge main")
+          record_step(session, "fix", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          record_step(session, "handoff", %{outcome: "passed"})
+      end
+
+      assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+      step_ends(context)
+    end
+
+    test "sent for a merge conflict tests the files that conflicted, the test files among them, and nothing else the branch changes", context do
+      ends = run_conflict(context, "ci_fix")
+
       assert {"failed_check", "skipped", "the run was sent for a merge conflict, and no check failed on GitHub for it"} in ends
-      assert {"tests_changed", "passed"} in Enum.map(ends, &Tuple.delete_at(&1, 2))
-      assert File.read!(context.ran) == "gallery\nunit\n"
+      assert Enum.any?(ends, &match?({"tests_wider", "skipped", "a CI Fix run for a merge conflict tests only the files that conflicted" <> _rest}, &1))
+      assert File.read!(context.ran) == "unit unit/a.sh\nrelated src/conflicted.txt\n"
+    end
+
+    test "sent for a merge conflict whose files cannot be known runs the related tests of the whole branch", context do
+      run_conflict(context, "ci_fix", String.duplicate("0", 40))
+      assert File.read!(context.ran) == "related src/mine.txt\n"
+    end
+
+    test "is the only kind a pull request's conflict narrows the tests of", context do
+      run_conflict(context, "rework")
+      assert File.read!(context.ran) == "related src/mine.txt\n"
     end
   end
 
