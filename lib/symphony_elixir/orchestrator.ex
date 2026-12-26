@@ -4718,11 +4718,48 @@ defmodule SymphonyElixir.Orchestrator do
     {walked, _pass} =
       Enum.reduce(ordered, {[], pass}, fn issue, {walked, pass} ->
         {outcome, pass} = dispatch_order_outcome(issue, pass, pause, gates)
+        outcome = follow_in_slot(outcome, issue, state, walked, pause)
         {[Map.merge(dispatch_order_ticket(issue, state), outcome) | walked], pass}
       end)
 
-    order = %{computed_at: DateTime.utc_now(), entries: Order.place(Enum.reverse(walked)), slots: dispatch_order_slots(state)}
+    entries = Enum.reverse(walked)
+    order = %{computed_at: DateTime.utc_now(), entries: Order.place(entries, list_turns(entries, state)), slots: dispatch_order_slots(state)}
     %{state | dispatch_order: order, dispatch_candidates: issues}
+  end
+
+  # The tickets in line in the order the slots go to them (`SymphonyElixir.Dispatch.Slots.list_in_turn/4`).
+  defp list_turns(entries, %State{} = state) do
+    line = for entry <- entries, Order.in_line?(entry), do: entry.issue_id
+    Slots.list_in_turn(line, occupied_slot_ids(state), state.slot_parents, max_total(state))
+  end
+
+  # A sub-ticket held only on dependencies that go before it in the slot it works through (in progress
+  # there, or in line for it) is in line: the slot passes to it as they end. Any other held ticket is
+  # out of line, and so is one whose dependency has to be released, not only done.
+  defp follow_in_slot(%{outcome: :held, reason: reason} = outcome, %Issue{id: issue_id} = issue, %State{} = state, walked, pause) do
+    held_on_dependency? = match?({_reason, _rule, :depends_on}, hold_reason(issue, state, terminal_state_set()))
+
+    if held_on_dependency? and follows_in_slot?(issue_id, state, walked) and is_nil(taken_gate(issue, state)) do
+      case pause do
+        {paused, rule} -> %{outcome: :paused, reason: paused, rule: rule}
+        nil -> %{outcome: :waits, reason: reason, wait: @slots_full_reason}
+      end
+    else
+      outcome
+    end
+  end
+
+  defp follow_in_slot(outcome, _issue, _state, _walked, _pause), do: outcome
+
+  defp follows_in_slot?(issue_id, %State{} = state, walked) do
+    occupied = occupied_slot_ids(state)
+    owner_of = &Slots.owner(&1, occupied, state.slot_parents)
+    slot_owner = owner_of.(issue_id)
+    before = for entry <- walked, Order.in_line?(entry), into: occupied, do: entry.issue_id
+    dependencies = if slot_owner == issue_id, do: [], else: DependsOn.open_for(issue_id)
+
+    dependencies != [] and
+      Enum.all?(dependencies, fn {%{issue_id: id, kind: kind}, _record} -> kind == :done and MapSet.member?(before, id) and owner_of.(id) == slot_owner end)
   end
 
   # The dispatch order read walked again over the last cycle's candidates, after a write that changes

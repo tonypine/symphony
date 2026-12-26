@@ -641,12 +641,17 @@ YAML
   printf '%s' "$agent_url" | sudo tee /etc/symphony-agent/url >/dev/null
   printf "%s" "$enrolment" | jq -er .ca_pem | sudo tee /etc/symphony-agent/ca.pem >/dev/null
   log "agent channel at $agent_url"
-  curl -fsS --cacert /etc/symphony-agent/ca.pem -o "$work/symphony-agent" "$agent_url/binary/$(dpkg --print-architecture)"
+  # Each step before the enrolment has its own limit and says it began: one that stalls names itself.
+  curl -fsS --max-time 120 --cacert /etc/symphony-agent/ca.pem -o "$work/symphony-agent" "$agent_url/binary/$(dpkg --print-architecture)" \
+    || { log "the agent's program did not come from $agent_url in 120 s"; exit 1; }
+  log "agent program fetched"
   sudo install -m 0755 "$work/symphony-agent" /usr/local/bin/symphony-agent
   # The set-up of a new VM leaves it with no machine id, for the copy's sake; this machine goes on, and keeps its own.
   machine_id="$(cat /etc/machine-id)"
   # Sysbox's package restarts Docker and wants no container running, as in a new VM: not on this machine.
-  sudo /usr/local/bin/symphony-agent set-up -without-sysbox
+  sudo timeout 600 /usr/local/bin/symphony-agent set-up -without-sysbox \
+    || { log "the host's set-up did not end well in 600 s (exit $?)"; exit 1; }
+  log "host set up"
   [ ! -s /etc/machine-id ] || { log "the set-up left a machine id"; exit 1; }
   printf '%s\n' "$machine_id" | sudo tee /etc/machine-id >/dev/null
   start_agent

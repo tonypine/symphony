@@ -12,6 +12,9 @@ const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 // The context of a page that has the size of the browser's own window.
 const unsized = { newPage: async () => ({ evaluate: async () => ({ width: 1256, height: 633 }) }), close: async () => {} };
 
+// The browser's protocol, which answers every command.
+const openProtocolSession = async () => ({ send: async () => ({ targetInfo: { browserContextId: "context" } }), detach: async () => {} });
+
 // A Playwright stand-in that records the calls the driver makes, in order.
 function fakePlaywright({ launchError, closing = {}, launched, evaluate = () => new Promise(() => {}) } = {}) {
   const calls = [];
@@ -19,6 +22,7 @@ function fakePlaywright({ launchError, closing = {}, launched, evaluate = () => 
   const page = {
     on: (event, listener) => (listeners[event] = listener),
     mainFrame: () => ({}),
+    frames: () => [{ evaluate }],
     // By default a page whose main thread never yields: no evaluate is ever answered.
     evaluate,
     viewportSize: () => ({ width: 1280, height: 800 }),
@@ -42,9 +46,12 @@ function fakePlaywright({ launchError, closing = {}, launched, evaluate = () => 
       contextListeners.page?.(page);
       return page;
     },
+    pages: () => [page],
+    newCDPSession: openProtocolSession,
     close: async () => {},
   };
   const browser = {
+    newBrowserCDPSession: openProtocolSession,
     newContext: async (options) => {
       if (options.viewport === null) return unsized;
       calls.push(["newContext", options.baseURL, options.viewport, options.colorScheme, options.deviceScaleFactor]);
@@ -145,6 +152,15 @@ test("an evaluate the page never answers is a bounded timeout naming the page as
     assert.match(error.detail, /not responding/);
     return true;
   });
+});
+
+test("the logs of a page that never yields are the lines it printed so far", async () => {
+  const playwright = fakePlaywright();
+  const driver = await driverWith(playwright);
+  await driver.start({ target: { base_url: "http://127.0.0.1:4173" } });
+  playwright.listeners.console({ type: () => "log", text: () => "about to hang" });
+
+  assert.deepEqual(await driver.logs(), { entries: [{ level: "info", text: "about to hang", source: "console" }] });
 });
 
 test("look at the window is the viewport; at a crop, the part of it on the page; each says the region it shows, the screen's density and the file's size", async () => {
@@ -414,8 +430,8 @@ function tabbedPlaywright() {
     return tab;
   }
 
-  const context = { setDefaultTimeout: () => {}, on: (event, listener) => (contextListeners[event] = listener), newPage: async () => openTab("about:blank"), pages: () => [...tabs], close: async () => {} };
-  const browser = { newContext: async ({ viewport }) => (viewport === null ? unsized : context), close: async () => {} };
+  const context = { setDefaultTimeout: () => {}, newCDPSession: openProtocolSession, on: (event, listener) => (contextListeners[event] = listener), newPage: async () => openTab("about:blank"), pages: () => [...tabs], close: async () => {} };
+  const browser = { newBrowserCDPSession: openProtocolSession, newContext: async ({ viewport }) => (viewport === null ? unsized : context), close: async () => {} };
   return { calls, tabs, dropZone, openTab, selectors: { setTestIdAttribute: () => {}, register: async () => {} }, chromium: { launch: async () => browser } };
 }
 
@@ -562,8 +578,8 @@ function queriedPlaywright(answers) {
     ...scoped(""),
     locator: (selector) => ({ ...locator(selector), ...scoped(`${selector} > `), locator: (inner) => locator(`${selector} > ${inner}`) }),
   };
-  const context = { setDefaultTimeout: () => {}, on: (_event, listener) => listener(page), newPage: async () => page, close: async () => {} };
-  const browser = { newContext: async ({ viewport }) => (viewport === null ? unsized : context), close: async () => {} };
+  const context = { setDefaultTimeout: () => {}, newCDPSession: openProtocolSession, on: (_event, listener) => listener(page), newPage: async () => page, close: async () => {} };
+  const browser = { newBrowserCDPSession: openProtocolSession, newContext: async ({ viewport }) => (viewport === null ? unsized : context), close: async () => {} };
   return { queries, evaluated, selectors: { setTestIdAttribute: () => {}, register: async () => {} }, chromium: { launch: async () => browser } };
 }
 
@@ -628,8 +644,9 @@ function storybookPlaywright(calls, onGoto) {
       return { jsonValue: async () => (this.shows.includes("broken") ? { error: "it threw" } : { drawn: true }) };
     },
   });
-  const context = { setDefaultTimeout: () => {}, on: () => {}, newPage: async () => newPage(), close: async () => calls.push(["closed"]) };
+  const context = { setDefaultTimeout: () => {}, newCDPSession: openProtocolSession, on: () => {}, newPage: async () => newPage(), close: async () => calls.push(["closed"]) };
   const browser = {
+    newBrowserCDPSession: openProtocolSession,
     newContext: async (options) => {
       if (options.viewport === null) return unsized;
       calls.push(["newContext", options.viewport, options.deviceScaleFactor, options.colorScheme]);

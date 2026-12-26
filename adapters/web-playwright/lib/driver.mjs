@@ -23,6 +23,7 @@ import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { entryAddress, known, listEntries, requireKnown, storyDrawn } from "./catalog.mjs";
 import { describeObstacle, inPageElementHit, inPageIsDrawnAt, inPageRevealLabel, inPageRevealLabelled } from "./click_obstacle.mjs";
+import { grantClipboardPermissions } from "./clipboard_permissions.mjs";
 import { AdapterError } from "./errors.mjs";
 import { pressKey } from "./keys.mjs";
 import { ELEMENT_ENGINE_NAME, elementEngine, elementLocator, locatorOf } from "./locators.mjs";
@@ -313,6 +314,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     dialogOpened = signal();
     context.on("page", watch);
     page = await context.newPage();
+    await grantClipboardPermissions(browser, context, page);
     // The route a launch setting picked (start_route), else the app's root.
     await go(target.start_route ?? "/");
     return { state: "running" };
@@ -336,6 +338,15 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     watched.on("pageerror", (error) => logs.push({ level: "error", text: String(error?.message ?? error), source: "page" }));
     watched.on("requestfinished", (request) => record(request, false));
     watched.on("requestfailed", (request) => record(request, true));
+  }
+
+  // The browser answers a mouse or a key action on another way than it sends what the page printed meanwhile, so a
+  // line may come after the action is done. A frame's answer comes on the same way as its lines, behind those printed
+  // before it: once every frame of every tab answered, they are all in `logs`. A frame that does not answer in time (a
+  // stuck page) holds up nothing: its lines so far are the answer.
+  async function waitForPrintedLines() {
+    const frames = context.pages().flatMap((tab) => tab.frames());
+    await Promise.race([Promise.allSettled(frames.map((frame) => frame.evaluate(() => null))), pause(SHOWN_WITHIN_MS)]);
   }
 
   async function record(request, failed) {
@@ -680,6 +691,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       window = await drawer.newContext({ ...pageOptions, colorScheme: entry.appearance });
       window.setDefaultTimeout(ACTION_TIMEOUT_MS);
       const tab = await window.newPage();
+      await grantClipboardPermissions(drawer, window, tab);
       await go(address, tab);
       await storyDrawn(tab, catalog, entry);
       // An animation caught midway would be another picture at each drawing: one that ends is drawn ended, and one
@@ -1100,6 +1112,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
     async logs() {
       running();
+      await waitForPrintedLines();
       return { entries: [...logs] };
     },
 

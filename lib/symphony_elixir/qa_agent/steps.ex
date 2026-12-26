@@ -338,7 +338,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   `SymphonyElixir.Runner.QaSteps`), `:qa_tools` (the driver's tool names the plan checks needs
   against), `:qa_pass_services` (`SymphonyElixir.QaAgent.PassServices`), `:qa_parent` (the parent
   as Symphony's record holds it, `SymphonyElixir.QaAgent.parent/1`), `:on_message` (each agent
-  message, as the pass forwards them), `:qa_launch_settle_ms`, `:qa_step_sink` and `:qa_step_context` (the step sink, `LocalSink` by default, and what
+  message, as the pass forwards them), `:qa_host` (the platform the pass runs on, `SymphonyElixir.MachinePlatform`), `:qa_launch_settle_ms`, `:qa_step_sink` and `:qa_step_context` (the step sink, `LocalSink` by default, and what
   its context needs besides the pass's) and `:qa_session_options` (added to every agent session's
   options, which name the step as `step_id`).
   """
@@ -1758,10 +1758,39 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp check(state, step, answer) do
-    case Map.get(state.checks, step.id) do
-      [_, _ | _] = walked -> check_group(Enum.map(walked, & &1.number), answer)
-      _one -> check_one(answer)
+    checked =
+      case Map.get(state.checks, step.id) do
+        [_, _ | _] = walked -> check_group(Enum.map(walked, & &1.number), answer)
+        _one -> check_one(answer)
+      end
+
+    check_evidence(state, checked)
+  end
+
+  # Each evidence entry is the path of a file the pass has, or a URL. One that names none is told to the agent
+  # while it can still correct it, with what else its answer misses. Asked once more; the second time the answer
+  # is taken as it is, and the evidence step says which files are not there.
+  defp check_evidence(_state, {:error, _why} = refused), do: refused
+
+  defp check_evidence(state, checked) do
+    answer = elem(checked, 1)
+    results = if is_list(answer["results"]), do: answer["results"], else: [answer]
+    entries = for result <- results, entry <- List.wrap(result["evidence"]), not url?(entry), uniq: true, do: entry
+
+    case {driver_module(state).entries_without_file(Keyword.get(state.opts, :qa_driver), entries), checked} do
+      {[], checked} -> checked
+      {unnamed, {:ok, answer}} -> {:partial, answer, evidence_asked(state, unnamed)}
+      {unnamed, {:partial, answer, why}} -> {:partial, answer, "#{why}; and #{evidence_asked(state, unnamed)}"}
     end
+  end
+
+  defp url?(entry), do: is_binary(entry) and String.starts_with?(String.trim(entry), "http")
+
+  defp evidence_asked(state, unnamed) do
+    named = Enum.map_join(unnamed, ", ", &"`#{if is_binary(&1), do: &1, else: Jason.encode!(&1)}`")
+
+    "#{named} in `evidence` names no file: each `evidence` entry is one path of a file in #{state.evidence_folder}/, nothing after it; " <>
+      "what a picture shows goes in `details`"
   end
 
   # Each brief's `needs` in the fixed shape (`PlanCheck.needs_shape/2`), else the plan is asked again.
@@ -2149,7 +2178,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
     [
       "You walk #{length(walked)} walkthrough steps in this one session (steps #{numbers}): the lead QA agent grouped them because they share a " <>
-        "screen and an app state. Reach the place once, then judge each step in turn, with its own `evidence` events, each naming its step. " <>
+        "screen and an app state. Reach the place once, then judge each step in turn, and name in its own `evidence` the pictures that show it. " <>
         "A screenshot already taken in this session serves every step it shows: take another only for what none shows.",
       Enum.map_join(walked, "\n\n", &target_text(&1.target)),
       "Your briefs, from the lead QA agent, one per step:\n" <> json(Enum.map(walked, & &1.brief), @fact_bytes * 2),
@@ -2230,7 +2259,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
       driven_text(state),
       appearances_text(state),
       "The app's screens the plan names (windows, sheets, panels and menus to judge in the running app):\n" <> json(Map.get(plan, "screens", [])),
-      gallery_pictures(state.gallery),
+      gallery_pictures(state.gallery) <> sheets_text(state),
       "The plan's briefs, for the screens to reach and how each is launched:\n" <> json(Map.get(plan, "walk", [])),
       earlier_passes(state, :design_check),
       state.services.prompt_parts(state.job, parent(state), [:design, :servers, :qa_mode]),
@@ -2290,6 +2319,16 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp gallery_pictures(nil), do: "The Component Gallery: this pass's list draws no Gallery pictures for you; judge the app's screens alone."
+
+  # Only the run image, which every run on a Linux host is in, has the tools it names.
+  defp sheets_text(%{gallery: %{"files" => [_ | _]}, opts: opts}) do
+    if opts[:qa_host] == :linux,
+      do:
+        "\nTo look at many pictures at once, put them on labelled sheets with `montage` or Pillow, and open in full each one a sheet leaves a doubt about. A picture you saw on a sheet is one you viewed.",
+      else: ""
+  end
+
+  defp sheets_text(_state), do: ""
 
   defp removed_pictures(%{"removed" => [_ | _] = removed}), do: "\nRemoved by the change, not judged: " <> Enum.join(removed, ", ")
   defp removed_pictures(_changes), do: ""

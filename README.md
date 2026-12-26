@@ -563,9 +563,11 @@ move rewrites only the ticket moved. A ticket's sub-tickets sit inside its place
 a finished sub-ticket keeps its link to its parent. A new ticket joins at the end of the queue, or of
 its parent's sub-tickets. When a slot frees, it goes to the first ticket in the queue that can start;
 a ticket that cannot start yet (blocked, in `Backlog`, below the priority filter) keeps its place and
-is passed over until it can. A ticket that is done or removed leaves the queue, and joins at the end
-again if it is reopened. The numbers the queue shows (1, 2, 3) are counted when it is read, never
-stored.
+is passed over until it can. A slot a parent holds is not free until the parent is done, so with one
+slot a ticket you move to the top starts after the sub-tickets of the parent in progress; `next` in
+the dispatch order, and the waiting ticket's own status, say so. A ticket that is done or removed
+leaves the queue, and joins at the end again if it is reopened. The numbers the queue shows (1, 2, 3)
+are counted when it is read, never stored.
 
 A ticket's Linear priority means how important it is, not its place in the queue: changing it moves
 no ticket. Priority acts only through the `tickets.priorities` filter, which decides which tickets

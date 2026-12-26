@@ -116,8 +116,9 @@ When more than one holds, the first in this order is the situation:
 | `unknown` | Not known | null |
 
 `waiting_for_slot` is said only of a ticket that passed every dispatch condition but a free slot:
-one in `slot_waiting`, one whose run is due with every slot in use, or one the PR watcher holds back for a slot. With a slot free, a due run
-reads "Starting" until it starts. Some tickets have no kind of their own in the design, and read the
+one in `slot_waiting`, one whose run is due with every slot in use, or one the PR watcher holds back for a slot. Its cause says its
+place in the dispatch order ("It is 3rd in line, behind TP-1402."). A slot held with no run is in use. With a slot free, or in the slot it
+holds, a due run reads "Starting" until it starts; one the last dispatch pass did not have reads "Not started", with no place in line yet. Some tickets have no kind of their own in the design, and read the
 closest one:
 
 - A ticket `dispatch_skipped` lists reads `waiting_for_slot` only when the PR watcher holds back what it
@@ -157,7 +158,7 @@ closest one:
 
 ## The `situation.changed` event
 
-When the kind changes, Symphony records one `situation.changed` event on the ticket's ledger, never
+When the kind changes, or the `word` of a ticket that stays `waiting_for_slot` ("Starting", "Waiting for a slot"), Symphony records one `situation.changed` event on the ticket's ledger, never
 on a read: `from` (none on the first), `to`, `word`, `cause` and `since`. A timeline tells how long a
 situation lasted from the time of this event and of the next.
 
@@ -963,8 +964,10 @@ grouped by the kind of its `situation`, and the dispatch candidates in the order
 them, each with the reason it is or is not next (`SymphonyElixir.Dispatch.Order`).
 
 The orchestrator walks the poll's candidates at the end of each poll cycle, after the cycle's dispatch
-pass, in the order the pass walks them (the stored queue order, the sub-tickets of a ticket that has
-started first) and through the pass's own gates and slot decision. A ticket a
+pass, in the order the pass walks them (the stored queue order) and through the pass's own gates and
+slot decision, and numbers the ones in line in the order the slots go to them: while a parent keeps
+the only slot, its sub-tickets come before a ticket at the top of the queue, which needs a slot of
+its own. A ticket a
 pass run now would start takes its slot for the tickets after it. The read is recomputed on the
 triggers a poll cycle runs on and never on a timer of its own; it
 makes no Linear request.
@@ -1009,9 +1012,9 @@ Each ticket, in `queue` and in `groups`:
 | Field | What it holds |
 | --- | --- |
 | `issue_id`, `identifier`, `title`, `state`, `repo_key` | The ticket. |
-| `outcome` | `starts` (a pass run now starts it), `waits` (it waits for a slot), `paused` (its gates are open but the whole pass is paused), `held` (a gate keeps it out of the pass), `running` (a run works on it) or `not_a_candidate` (an open ticket the poll does not offer for dispatch: Backlog, a parent waiting on its sub-tickets). |
+| `outcome` | `starts` (a pass run now starts it), `waits` (it waits for a slot, or it is a sub-ticket that waits only for tickets that go before it in the slot it works through), `paused` (its gates are open but the whole pass is paused), `held` (a gate keeps it out of the pass), `running` (a run works on it) or `not_a_candidate` (an open ticket the poll does not offer for dispatch: Backlog, a parent waiting on its sub-tickets). |
 | `position` | Its place in line, 1 for the next one; null for `held`, `running` and `not_a_candidate`. |
-| `reason` | `next: a slot is free`; `next: ` and why it waits (`next: work slots full`); `2nd: a slot is free` for a later one a pass run now starts too; `2nd: behind TP-n` for a later one that waits; the pause's line for a paused one (`dispatch is paused: updating to v0.0.1.825`); the gate's reason for a held one (`Waiting for TP-1399 to finish`); `already running` for a running one; the situation's `cause` for one that is not a candidate. |
+| `reason` | `next: a slot is free`; `next: ` and why it waits (`next: work slots full`, `next: waiting for TP-1399 to be done`); `2nd: a slot is free` for a later one a pass run now starts too; `2nd: behind TP-n` for a later one that waits; the pause's line for a paused one (`dispatch is paused: updating to v0.0.1.825`); the gate's reason for a held one (`Waiting for TP-1399 to finish`); `already running` for a running one; the situation's `cause` for one that is not a candidate. |
 | `wait` | For `waits`: why it waits (`work slots full`, or `no worker host is free` for a ticket that holds its slot). |
 | `rule` | The rule behind a `held` or `paused` ticket (`priority`, `usage_limit`, `symphony_pause`, `daily_budget`...), as `dispatch_skipped` names it; null when no rule is. |
 | `slot` | For `starts` and `running`: `shared`, the one kind of slot. |

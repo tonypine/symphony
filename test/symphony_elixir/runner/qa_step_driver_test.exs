@@ -37,6 +37,8 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
     def handle_call({:keep_files, entries}, _from, state), do: {:reply, %{kept: [], refused: Enum.map(entries, &{&1, "no such file or directory"})}, state}
 
+    def handle_call({:entries_without_file, entries}, _from, state), do: {:reply, entries, state}
+
     def handle_call({:call_tool, name, arguments}, _from, state), do: answer(state, true, name, arguments)
     def handle_call({:start_app, arguments}, _from, state), do: answer(state, :left_to_app, "ui_start_app", arguments)
     def handle_call({:call_tool_unkept, name, arguments}, _from, state), do: answer(state, false, name, arguments)
@@ -101,6 +103,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
   test "the files a step names are the pass's to keep, and the ones it could not keep come back with why", ctx do
     assert QaStepDriver.keep_files(driver(ctx, %{}), ["gone.png"]) == %{kept: [], refused: [{"gone.png", "no such file or directory"}]}
+    assert QaStepDriver.entries_without_file(driver(ctx, %{}), ["gone.png"]) == ["gone.png"]
   end
 
   defp calls, do: calls([])

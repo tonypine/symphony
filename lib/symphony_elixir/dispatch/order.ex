@@ -18,7 +18,11 @@ defmodule SymphonyElixir.Dispatch.Order do
   - `starts`: a pass run now starts it: it holds a slot, or takes a free one;
   - `waits`: a pass run now leaves it waiting for a slot.
 
-  `place/1` numbers the tickets that are in line (`starts`, `waits`, `paused`) and words each one's
+  A sub-ticket its dependency gate holds is in line too (`waits`) when all it waits for is tickets
+  that go before it in the slot it works through: that slot passes to it as they end, before any
+  ticket that needs a slot of its own.
+
+  `place/2` numbers the tickets that are in line (`starts`, `waits`, `paused`) and words each one's
   reason; `read/3` adds the open tickets that are not candidates and groups them all.
   """
 
@@ -39,7 +43,9 @@ defmodule SymphonyElixir.Dispatch.Order do
   @type t :: %{computed_at: DateTime.t(), entries: [entry()], slots: map()}
 
   @doc """
-  `entries` (in the order the pass walks them) with their place in line: `position` (1 for the next
+  `entries` (in the order the pass walks them) with their place in line, counted in the order of
+  `turns` (the issue ids in line as the slots go to them, `SymphonyElixir.Dispatch.Slots.list_in_turn/4`;
+  the walk's own order without it): `position` (1 for the next
   one, nil for a ticket out of line), `starts_now`, `wait` (why a waiting one waits), `behind` (the
   ticket in line just ahead of a later one, nil for the next one and one out of line) and `reason`:
 
@@ -48,26 +54,28 @@ defmodule SymphonyElixir.Dispatch.Order do
   - a paused one: the pause's reason;
   - one out of line keeps the reason it came with.
   """
-  @spec place([map()]) :: [map()]
-  def place(entries) when is_list(entries) do
-    {placed, _place} =
-      Enum.map_reduce(entries, {0, nil}, fn entry, {position, previous} ->
-        if entry.outcome in @in_line do
-          position = position + 1
-          {in_line(entry, position, previous), {position, entry.identifier}}
-        else
-          {Map.merge(entry, %{position: nil, starts_now: false, wait: nil, behind: nil}), {position, previous}}
-        end
-      end)
+  @spec place([map()], [String.t()] | nil) :: [map()]
+  def place(entries, turns \\ nil) when is_list(entries) do
+    line = Enum.filter(entries, &in_line?/1)
+    turn_of = (turns || []) |> Enum.with_index() |> Map.new()
+    line = Enum.sort_by(line, &Map.get(turn_of, Map.get(&1, :issue_id), map_size(turn_of)))
+    previous = [nil | Enum.map(line, & &1.identifier)]
+    placed = line |> Enum.zip(previous) |> Enum.with_index(1) |> Map.new(fn {{entry, previous}, position} -> {entry, in_line(entry, position, previous)} end)
 
-    placed
+    Enum.map(entries, fn entry ->
+      Map.get_lazy(placed, entry, fn -> Map.merge(entry, %{position: nil, starts_now: false, wait: nil, behind: nil}) end)
+    end)
   end
+
+  @doc "Whether a walked `entry` is in line: a pass starts it, or leaves it waiting for a slot or for a pause's end."
+  @spec in_line?(map()) :: boolean()
+  def in_line?(%{outcome: outcome}), do: outcome in @in_line
 
   defp in_line(entry, position, previous) do
     Map.merge(entry, %{
       position: position,
       starts_now: entry.outcome == :starts,
-      wait: if(entry.outcome == :waits, do: entry.reason),
+      wait: if(entry.outcome == :waits, do: Map.get(entry, :wait) || entry.reason),
       behind: if(position > 1, do: previous),
       reason: reason(entry, position, previous)
     })

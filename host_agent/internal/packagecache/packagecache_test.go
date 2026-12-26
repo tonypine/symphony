@@ -106,6 +106,8 @@ func newCache(t *testing.T, registries *fakeRegistries) (*Cache, *said) {
 	logs := &said{}
 	cache := New(filepath.Join(t.TempDir(), "packages"), log.New(logs, "", 0))
 	cache.Transport = registries
+	// Before the folder goes: a fetch outlives the request that began it.
+	t.Cleanup(cache.Close)
 	return cache, logs
 }
 
@@ -295,6 +297,47 @@ func TestAHeadIsAnsweredWithoutABody(t *testing.T) {
 	cache.ServeHTTP(response, httptest.NewRequest(http.MethodHead, "/packages"+alphaFile, nil))
 	if response.Code != http.StatusOK || response.Body.Len() != 0 || response.Header().Get("Content-Length") != "13" {
 		t.Fatalf("%d %v %q", response.Code, response.Header(), response.Body)
+	}
+}
+
+// The agent stops while a file is on its way: the read is broken off and nothing of it stays in the folder.
+func TestAClosedCacheLeavesNoUnfinishedFileAndReadsNothingMore(t *testing.T) {
+	const betaFile = "/npm/beta/-/beta-1.0.0.tgz"
+	registries := newRegistries(t, map[string]string{"registry.npmjs.org/beta/-/beta-1.0.0.tgz": "beta's bytes"})
+	cache, _ := newCache(t, registries)
+	wantBody(t, get(t, cache, betaFile), "beta's bytes")
+	ended := make(chan struct{})
+	defer close(ended)
+	registries.answerWith(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "13")
+		_, _ = io.WriteString(w, "alpha")
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-ended:
+		}
+	})
+	response := httptest.NewRecorder()
+	cache.ServeHTTP(response, httptest.NewRequest(http.MethodHead, "/packages"+alphaFile, nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("%d", response.Code)
+	}
+	unfinished := func() []string {
+		found, _ := filepath.Glob(filepath.Join(cache.Root, unfinishedPrefix+"*"))
+		return found
+	}
+	if len(unfinished()) != 1 {
+		t.Fatalf("on its way: %v", unfinished())
+	}
+
+	cache.Close()
+	if left := unfinished(); len(left) != 0 {
+		t.Fatalf("an unfinished file stays: %v", left)
+	}
+	wantBody(t, get(t, cache, betaFile), "beta's bytes")
+	asked := len(registries.asked())
+	if refused := get(t, cache, alphaFile); refused.Code != http.StatusBadGateway || len(registries.asked()) != asked {
+		t.Fatalf("a file it lacks: %d, the registry asked %d times more", refused.Code, len(registries.asked())-asked)
 	}
 }
 
@@ -550,14 +593,13 @@ func TestTheFilesUnusedLongestGoPastTheLimit(t *testing.T) {
 	}
 	cache = New(cache.Root, cache.Log)
 	cache.Transport, cache.MaxBytes = registries, 35_000
+	t.Cleanup(cache.Close)
 	wantBody(t, get(t, cache, path("a")), strings.Repeat("a", 10_000))
 	wantBody(t, get(t, cache, path("d")), strings.Repeat("d", 10_000))
 
 	// Room is made once the file is kept, which the client does not wait for.
+	cache.Close()
 	copies, total := cache.copies()
-	for deadline := time.Now().Add(5 * time.Second); total > cache.MaxBytes && time.Now().Before(deadline); copies, total = cache.copies() {
-		time.Sleep(time.Millisecond)
-	}
 	left := ""
 	for _, kept := range copies {
 		data, _ := os.ReadFile(kept.path)

@@ -173,7 +173,9 @@ func TestTheProxyRefusesAnythingButConnect(t *testing.T) {
 }
 
 // fakePackages stand in for the host's package cache: /packages/npm/ is the registry registry.npmjs.org.
-type fakePackages struct{}
+type fakePackages struct{ closed *bool }
+
+func (f fakePackages) Close() { *f.closed = true }
 
 func (fakePackages) RegistryHost(path string) (string, bool) {
 	return "registry.npmjs.org", strings.HasPrefix(path, "/packages/npm/")
@@ -242,6 +244,15 @@ func TestTheProxyAnswersForThePackagesOfARegistryTheSourceMayReachAndNothingElse
 	proxy.Forget("127.0.0.1")
 	if status, _ := ask(t, dial(), get("/packages/npm/alpha", address)); status != http.StatusForbidden {
 		t.Fatalf("a source with no allowlist: %d", status)
+	}
+}
+
+func TestAClosedProxyClosesItsPackages(t *testing.T) {
+	proxy, closed := New(log.New(io.Discard, "", 0)), false
+	proxy.Packages = fakePackages{closed: &closed}
+	proxy.Close()
+	if !closed {
+		t.Fatal("the packages stay open")
 	}
 }
 

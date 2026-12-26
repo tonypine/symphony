@@ -86,8 +86,8 @@ How to judge:
 {{end}}
 - Where the app reports a value exactly, read it from the app: a size, a gap or an alignment between
   named elements with `{{tool:ui_measure}}` (their `handles`), other positions and order from
-  `{{tool:ui_look}}`'s frames, health from `{{tool:ui_app_status}}`. A picture is for how a thing looks. Never write
-  image code.
+  `{{tool:ui_look}}`'s frames, health from `{{tool:ui_app_status}}`. A picture is for how a thing looks: never measure
+  one with image code.
 {{for:macos_app}}
 - The page shown, the selection and the focus are in the app's report: `{{tool:ui_look}}` with
   `app_report: true`.
@@ -141,7 +141,8 @@ Answer with:
 - `why` (whenever `status` is not {{status:pass}}): one sentence naming the defect, or what was missing. It is
   the line people read first, so it never opens with what did pass.
 - `details`: the actions you took, the setting the app ran in, and the tool output that bears on it.
-- `evidence`: the paths under `{{evidence_folder}}/` of the pictures you took and of any report a tool saved.
+- `evidence`: the paths under `{{evidence_folder}}/` of the pictures you took and of any report a tool saved,
+  each entry one path and nothing else. What a picture shows goes in `details`.
 - `measures` (only when you measured something, such as a size from `{{tool:ui_measure}}`): one object per
   measured value, `{"name": what you measured, "value": the number, "unit": `px` for a length,
   "expected": the number the brief expects, when it gives one}`.
@@ -150,7 +151,7 @@ When you walk several steps in one session:
 
 - Reach the place once, as the briefs say, then judge each step in turn, in the order given. Do
   not relaunch the app or change its state between them unless a brief says to.
-- Judge each step on its own, with its own `evidence` events, each caption naming that step's number. A
+- Judge each step on its own, and name in its own `evidence` the pictures that show it. A
   screenshot already taken in this session serves every step it shows: take another only for what
   none shows yet, and never open a screen or a component again to look at what you already have. One step's failure is that step's {{status:fail}}; the
   others keep their own status.

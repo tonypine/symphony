@@ -118,6 +118,27 @@ defmodule SymphonyElixir.Dispatch.SlotsTest do
     end
   end
 
+  describe "list_in_turn/4" do
+    # `epic` holds a slot; `inner` is under it, `leaf` under `inner`; `next` is under `epic`.
+    @tree %{"inner" => "epic", "leaf" => "inner", "next" => "epic"}
+
+    test "with every slot kept by a parent, its sub-tickets come before a ticket that needs its own, the deepest first" do
+      assert Slots.list_in_turn(["top", "next", "leaf", "low"], ["epic", "inner"], @tree, 1) == ["leaf", "next", "top", "low"]
+      assert Slots.list_in_turn(["top", "epic"], ["epic"], @tree, 1) == ["epic", "top"]
+    end
+
+    test "with a slot free, or one that goes down the queue, the queue order stands" do
+      assert Slots.list_in_turn(["top", "next"], ["epic"], @tree, 2) == ["top", "next"]
+      assert Slots.list_in_turn(["top", "next"], [], @tree, 1) == ["top", "next"]
+      # An ordinary ticket holds the second slot.
+      assert Slots.list_in_turn(["top", "next"], ["epic", "other"], @tree, 2) == ["top", "next"]
+      # The second slot is the extra one of the epic's second sub-ticket.
+      assert Slots.list_in_turn(["top", "next"], ["epic", "a", "b"], Map.merge(@tree, %{"a" => "epic", "b" => "epic"}), 2) == ["top", "next"]
+      # The parent has nothing in line.
+      assert Slots.list_in_turn(["top", "low"], ["epic"], @tree, 1) == ["top", "low"]
+    end
+  end
+
   describe "read/4 and holder_ids/1" do
     test "the slots read names the count, the used and free slots and the holders, the longest held first, with the keys clients read" do
       holders = [

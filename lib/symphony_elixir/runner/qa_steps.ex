@@ -313,6 +313,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
       qa_tmp_dir: tmp_dir,
       qa_evidence_folder: context.evidence_folder,
       qa_harness: Mcp.agent_harness(context.spec),
+      qa_host: context.host,
       qa_driver: driver,
       qa_driver_module: QaStepDriver,
       qa_parent: pass.parent,
