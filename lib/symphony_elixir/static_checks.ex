@@ -41,7 +41,7 @@ defmodule SymphonyElixir.StaticChecks do
   alias SymphonyElixir.FailureCause
   alias SymphonyElixir.{ProjectFiles, TestRunner, Workspace}
   alias SymphonyElixir.QaAgent.Selection
-  alias SymphonyElixir.RepoManifest.Toolchain
+  alias SymphonyElixir.RepoManifest.{ShellOperators, Toolchain}
   alias SymphonyElixir.StaticChecks.{BiomeJson, Credo, Dialyzer, EslintJson, MixCompile, MixFormat}
   alias SymphonyElixir.StaticChecks.{OutputAdapter, PlainLines, Prettier, Tsc}
 
@@ -61,6 +61,7 @@ defmodule SymphonyElixir.StaticChecks do
   One thing a check found: the `file` (relative to the workspace when the tool named one under it,
   nil when it named none), its `line` (nil when none) and what it says; in an outcome, with the
   `check` that found it. A `silent` one is a command that failed and printed nothing: its message says so.
+  A `not_started` one is a command with a shell operator (`SymphonyElixir.RepoManifest.ShellOperators`), which did not run.
   An `unread` one is a command that failed (its exit status) and printed nothing its adapter reads: its message has the
   lines. An `unreadable` one is a file the tool itself could not read (a syntax error). One with `not_printed` stands for
   that many findings the tool counts and did not print, whose files nobody knows.
@@ -71,6 +72,7 @@ defmodule SymphonyElixir.StaticChecks do
           required(:message) => String.t(),
           optional(:check) => String.t(),
           optional(:silent) => true,
+          optional(:not_started) => true,
           optional(:unread) => integer(),
           optional(:unreadable) => true,
           optional(:not_printed) => pos_integer()
@@ -137,8 +139,10 @@ defmodule SymphonyElixir.StaticChecks do
     end
   end
 
-  defp template(entry, true), do: entry["fix"] || entry["check"]
-  defp template(entry, false), do: entry["check"] || entry["fix"]
+  defp template(entry, fix?), do: entry[template_field(entry, fix?)]
+
+  defp template_field(entry, true), do: if(entry["fix"], do: "fix", else: "check")
+  defp template_field(entry, false), do: if(entry["check"], do: "check", else: "fix")
 
   # `{files}`: the changed files in the entry's scope; `{sources}`: those that are no runner's test
   # files; both under its dir.
@@ -285,10 +289,12 @@ defmodule SymphonyElixir.StaticChecks do
     before = if fixes_here?, do: snapshot(files, setup)
 
     result =
-      with {:ok, dir} <- ProjectFiles.command_dir(entry),
+      with nil <- ShellOperators.explain(template, template_field(entry, setup.fix?)),
+           {:ok, dir} <- ProjectFiles.command_dir(entry),
            {:ok, argv} <- ProjectFiles.expand(template, bindings(entry, files, setup.toolchain, dir)) do
         command_result(argv ++ OutputAdapter.report_arguments(adapter), dir, entry, adapter, setup)
       else
+        problem when is_binary(problem) -> not_started(problem)
         {:error, why} -> {:unrun, why}
       end
 
@@ -302,16 +308,21 @@ defmodule SymphonyElixir.StaticChecks do
     before = generated_state(pathspecs, setup)
 
     result =
-      with {:ok, dir} <- ProjectFiles.command_dir(entry),
+      with nil <- ShellOperators.explain(entry["run"], "run"),
+           {:ok, dir} <- ProjectFiles.command_dir(entry),
            {:ok, argv} <- ProjectFiles.expand(entry["run"], %{}) do
         command_result(argv, dir, entry, PlainLines, setup)
       else
+        problem when is_binary(problem) -> not_started(problem)
         {:error, why} -> {:unrun, why}
       end
 
     rewritten = for {file, digest} <- generated_state(pathspecs, setup), Map.get(before, file) != digest, do: file
     entry_result(entry["run"], result, rewritten)
   end
+
+  # The manifest's command is at fault, not the host: a finding, never a check that did not run.
+  defp not_started(problem), do: {:ran, [%{file: nil, line: nil, message: problem, not_started: true}]}
 
   defp entry_result(name, {:ran, findings}, rewritten), do: %{name: name, findings: Enum.map(findings, &Map.put(&1, :check, name)), unrun: nil, rewritten: rewritten}
 

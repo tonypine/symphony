@@ -191,6 +191,49 @@ defmodule SymphonyElixir.AgentTools.ManifestCheckTest do
     assert {true, %{"accepted" => false, "errors" => [_ | _]}} = call(%{}, workspace: ctx.workspace)
   end
 
+  test "a shell operator in a command that runs without a shell is an error at its place, though the manifest loads", ctx do
+    wider = """
+      wider:
+        - run: >-
+            pnpm --filter core build &&
+            pnpm --filter site exec vitest run test/a.test.ts
+          when: ["apps/site/**"]
+          source: src
+    """
+
+    yaml = String.replace(@manifest, "check: turbo lint", "check: turbo lint | tee out") <> wider
+    assert {:ok, _loaded} = RepoManifest.parse(yaml)
+    write!(ctx, yaml)
+
+    assert {true, %{"accepted" => false, "errors" => [lint, wider]}} = call(%{}, workspace: ctx.workspace)
+
+    assert %{
+             "at" => "#/toolchain/lint/0/check",
+             "problem" => "`|` in this `check` would be passed to `turbo` as an argument: Symphony runs it without a shell. Write one command per `check`."
+           } = lint
+
+    assert %{
+             "at" => "#/toolchain/wider/0/run",
+             "problem" => "`&&` in this `run` would be passed to `pnpm` as an argument: Symphony runs it without a shell. Write one command per `run`; a command to run first goes in `before`.",
+             "rule" => "One command, run from the repository root without a shell" <> _rule
+           } = wider
+  end
+
+  test "a wider entry takes before steps, which the answer and the format show; any other key is refused", ctx do
+    wider = "  wider:\n    - {run: vitest run, before: [{run: pnpm build, dir: core, source: src}], when: [\"core/**\"], source: src}\n"
+    write!(ctx, String.replace(@manifest, "version: 6", "version: 7") |> String.replace(~r/products:.*?(?=services:\n  - name)/s, "parts: []\n") |> Kernel.<>(wider))
+
+    assert {true, %{"accepted" => true, "derived" => %{"steps" => steps}}} = call(%{}, workspace: ctx.workspace)
+    assert %{"entries" => [%{"run" => "vitest run", "before" => [%{"run" => "pnpm build", "dir" => "core"}]}]} = Enum.find(steps, &(&1["step"] == "tests_wider"))
+
+    assert {true, %{"fields" => %{"wider-fields" => %{"description" => description, "properties" => %{"before" => %{"items" => step}}}}}} = call(%{"sections" => ["wider-fields"]}, [])
+    assert description =~ "Commands to run first (a build the tests import) go in before."
+    assert step == Schema.document(7)["$defs"]["tests"]["properties"]["before"]["items"]
+
+    File.write!(Path.join(ctx.workspace, ".symphony/manifest.yml"), "version: 7\nstatus: empty\ntoolchain:\n  wider: [{run: a, dir: core, when: [b], source: src}]\n")
+    assert {true, %{"accepted" => false, "errors" => [%{"at" => "#/toolchain/wider/0" <> _field}]}} = call(%{}, workspace: ctx.workspace)
+  end
+
   test "in a git workspace a map is checked against the files a push would carry, ignored ones left out", ctx do
     {_, 0} = System.cmd("git", ["init", "-q", ctx.workspace])
     File.mkdir_p!(Path.join(ctx.workspace, "apps/web"))

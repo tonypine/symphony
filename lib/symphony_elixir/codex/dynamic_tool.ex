@@ -2002,8 +2002,8 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "error" => %{
         "code" => "manifest_invalid",
         "message" =>
-          "Push refused: this branch changes .symphony/manifest.yml into one Symphony does not take, and it would start no run of the " <>
-            "repository once it merged: #{Enum.join(problems, "; ")}. Fix each problem at its place, check the file with {{tool:manifest_check}}, " <>
+          "Push refused: this branch changes .symphony/manifest.yml into one Symphony does not take, and runs of the " <>
+            "repository would be held or fail once it merged: #{Enum.join(problems, "; ")}. Fix each problem at its place, check the file with {{tool:manifest_check}}, " <>
             "commit, then call {{tool:github_push_branch}} again.",
         "problems" => problems
       }

@@ -47,6 +47,14 @@ defmodule SymphonyElixir.PhaseSteps.StepSentenceTest do
     assert StepSentence.tests(%{failures: [], errors: []}) == nil
   end
 
+  test "a runner that goes by its whole command has it cut, so why it failed is kept; a check not started says why" do
+    long = %{error("`&&` in this `run` would be passed to `pnpm`") | runner: String.duplicate("a", 400)}
+    assert StepSentence.tests(%{failures: [], errors: [long]}) == String.duplicate("a", 79) <> "…: `&&` in this `run` would be passed to `pnpm`"
+
+    finding = %{file: nil, line: nil, message: "`|` in this `check` would be passed", check: "eslint", not_started: true}
+    assert StepSentence.checks([%{box: :lint, findings: [finding], unrun: []}]) == "Eslint: `|` in this `check` would be passed"
+  end
+
   test "static checks read box by box" do
     finding = fn file, check -> %{file: file, line: nil, message: "m", check: check} end
 

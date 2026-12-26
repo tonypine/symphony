@@ -251,7 +251,8 @@ coding runs and QA passes ("No manifest"), and so does one whose manifest on the
 that validation ("Invalid manifest", with the problems), until a push to the base branch changes it:
 the dispatch is never tried again on the same commit. A branch never brings such a manifest to
 GitHub: a push that changes `.symphony/manifest.yml` since the base branch (`github_push_branch`, or
-a run's push on a host) is refused with the same problems while the file fails the validation; a
+a run's push on a host) is refused with the same problems while the file fails the validation, or when it
+adds a command with a shell operator that runs without a shell; a
 push that leaves the manifest alone is refused only when its tree breaks the map (a new file no
 entry owns, a removed path a part still claims).
 
@@ -260,7 +261,9 @@ entry owns, a removed path a part still claims).
   `xcodegen: {version: "2.49.0", platforms: [macos]}`, `platforms: [macos]` on the command; a run on
   another platform is given neither, so it never tries to install the tool), and the
   boxes of checks (`format`, `lint`, `types`, `generated`, `tests`, `wider`), each entry scoped by
-  globs and a `cost` (`fast` runs in the code loop); the `secrets` the run needs, by name; the extra
+  globs and a `cost` (`fast` runs in the code loop), a `tests` or `wider` one with the `before` steps to run
+  first; each command of these boxes runs without a shell, so one with a shell operator as a word (`&&`, `|`, `>`)
+  is not started and fails its step, which says what to write instead; the `secrets` the run needs, by name; the extra
   hosts its runs reach (`network`).
 - `parts`: what the software is made of (clients, services, workers, libraries, catalogs,
   databases, queues, caches, runtimes, externals), each with its dash-case `id`, `kind`,
@@ -4897,7 +4900,8 @@ is on disk, committed or not, with Symphony's own loader, and returns:
   `#/toolchain/tests/0`, `yaml` for text that does not parse, the path for a missing file) and the
   `problem` there, and the `rule`: what the format's schema says of that place, when it says
   something. A value outside an enum is answered with the allowed values, and a failed
-  if/then rule of the schema with the rule itself.
+  if/then rule of the schema with the rule itself. A command that runs without a shell and has a shell
+  operator as a word (`&&`, `|`, `>`) is an error here too, though a run still starts on such a manifest.
 - `derived`, for a file it takes: the `toolchain` (host, runtimes, what it requires, the names of
   its secrets, its network and ignored globs); `steps`, the steps of a coding run's step list the
   manifest gives commands, each with its `entries` as the manifest writes them (on any host,
@@ -4934,7 +4938,7 @@ manifest has them. An entry of that name is replaced whole; a new one goes after
 
 Symphony changes only the lines of the entry: comments, order and layout stay. It reads the result with
 its own loader before it writes it. A result it refuses is not written, and the answer lists the
-problems (`errors`, as `manifest_check`'s). A file it cannot edit without losing something (a comment
+problems (`errors`, as `manifest_check`'s); so is an entry whose command has a shell operator. A file it cannot edit without losing something (a comment
 inside the lines to replace, an anchor, a link) is left as it was, and the answer says to edit it by hand.
 
 The answer has the `entry` as written, says that the file is part of the ticket's change, and what the

@@ -13,7 +13,8 @@ defmodule SymphonyElixir.RepoManifest.Command do
   A name bound to `:none` leaves its whole word out, and the option before it that the word is the
   value of (`-run ^({test_names/|})$`): the command without its filter.
 
-  No shell is involved. Any other `{...}` is `{:unsupported_placeholder, text}`.
+  No shell is involved (`SymphonyElixir.RepoManifest.ShellOperators` finds the commands written as if
+  one were). Any other `{...}` is `{:unsupported_placeholder, text}`.
   """
 
   @group ~r/\{[^{}]*\}/

@@ -9,7 +9,8 @@ defmodule SymphonyElixir.AgentTools.ManifestWriteEntry do
   manifest's format has them. An entry of that name is replaced whole, any other is added after the
   last. The text is changed in place (`SymphonyElixir.RepoManifest.YamlText`): the file's comments and
   layout stay. The whole result is read with Symphony's own loader
-  (`SymphonyElixir.RepoManifest.parse/2`) before anything is written: one it refuses, or a file whose
+  (`SymphonyElixir.RepoManifest.parse/2`) before anything is written: one it refuses, an entry whose
+  command has a shell operator (`SymphonyElixir.RepoManifest.ShellOperators`), or a file whose
   layout cannot be edited safely, is left as it was, with the problems as `manifest_check` lists them.
   The map is not checked against the workspace's files here, since no such entry changes it:
   `manifest_check` and a push do that.
@@ -23,7 +24,7 @@ defmodule SymphonyElixir.AgentTools.ManifestWriteEntry do
 
   alias SymphonyElixir.AgentTools.{CodeStep, ManifestCheck}
   alias SymphonyElixir.{PathSafety, RepoManifest}
-  alias SymphonyElixir.RepoManifest.YamlText
+  alias SymphonyElixir.RepoManifest.{ShellOperators, YamlText}
 
   @manifest_path ".symphony/manifest.yml"
   @sections %{"toolchain.tests" => "test runner", "toolchain.runtimes" => "runtime", "services" => "service"}
@@ -120,7 +121,8 @@ defmodule SymphonyElixir.AgentTools.ManifestWriteEntry do
          {:ok, document} <- decode(yaml),
          {document, path, replaced?} = with_entry(document, section, name, entry),
          {:ok, changed} <- rewrite(yaml, document),
-         {:ok, _manifest} <- parse(changed) do
+         {:ok, manifest} <- parse(changed),
+         :ok <- refuse_shell_operators(manifest, entry) do
       entry_text = YamlText.text_at(changed, path)
       {:ok, %{yaml: changed, changed?: changed != yaml, replaced?: replaced?, entry_text: entry_text}}
     end
@@ -194,19 +196,31 @@ defmodule SymphonyElixir.AgentTools.ManifestWriteEntry do
   end
 
   defp parse(yaml) do
-    with {:error, {:invalid, problems}} <- RepoManifest.parse(yaml) do
-      errors = Enum.map(problems, &ManifestCheck.error_json/1)
+    with {:error, {:invalid, problems}} <- RepoManifest.parse(yaml), do: not_accepted(problems)
+  end
 
-      {:error,
-       {:manifest_write_entry,
-        %{
-          "reason" => "not_accepted",
-          "message" =>
-            "Symphony does not take #{@manifest_path} with this entry, so nothing was written: #{Enum.join(problems, "; ")}. " <>
-              "Fix the entry (or the file, for a problem elsewhere in it) and call again. The fields: {{tool:manifest_check}} with show: \"format\" and sections: [\"tests-fields\"] (or \"toolchain-fields\", \"service-fields\").",
-          "errors" => errors
-        }}}
+  # Of the entry given alone: another's was there before.
+  defp refuse_shell_operators(manifest, entry) do
+    commands = Map.values(entry)
+
+    case for(finding <- ShellOperators.list_findings(manifest.raw), finding.command in commands, do: finding.problem) do
+      [] -> :ok
+      problems -> not_accepted(problems)
     end
+  end
+
+  defp not_accepted(problems) do
+    errors = Enum.map(problems, &ManifestCheck.error_json/1)
+
+    {:error,
+     {:manifest_write_entry,
+      %{
+        "reason" => "not_accepted",
+        "message" =>
+          "Symphony does not take #{@manifest_path} with this entry, so nothing was written: #{Enum.join(problems, "; ")}. " <>
+            "Fix the entry (or the file, for a problem elsewhere in it) and call again. The fields: {{tool:manifest_check}} with show: \"format\" and sections: [\"tests-fields\"] (or \"toolchain-fields\", \"service-fields\").",
+        "errors" => errors
+      }}}
   end
 
   defp in_this_run("toolchain.tests", name, _entry, %RepoManifest{toolchains: [%{tests: tests} | _rest]}) do

@@ -833,10 +833,18 @@
         "source"
       ],
       "additionalProperties": false,
-      "description": "A larger run the repository itself asks for when certain paths change, such as the full suite when shared build logic changes. Only from the repository's own words, never a judgment.",
+      "description": "A larger run the repository itself asks for when certain paths change, such as the full suite when shared build logic changes. Only from the repository's own words, never a judgment. Commands to run first (a build the tests import) go in before.",
       "properties": {
         "run": {
-          "type": "string"
+          "type": "string",
+          "description": "One command, run from the repository root without a shell: && and the like would be passed to it as arguments. Commands to run first go in before."
+        },
+        "before": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step"
+          },
+          "description": "Each time before the run, in order: build what the tests import, migrate the test database. Each runs from its own dir, default the repository root. One that fails stops the entry."
         },
         "when": {
           "allOf": [
