@@ -12,7 +12,8 @@ defmodule SymphonyElixir.Situation do
   (`SymphonyElixir.TicketEvents`) and what the orchestrator holds in memory and publishes
   (`live_facts/2`: the runs working, the retries, the slot waits and the dispatch gates). It never
   reads Linear. `read/3` gives a ticket's situation for a read, and `sync/3` is the same computation
-  writing a `situation.changed` event when the kind differs from the last one the ledger holds. A
+  writing a `situation.changed` event when the kind differs from the last one the ledger holds, or the
+  word of a ticket that stays `waiting_for_slot` ("Starting", "Waiting for a slot") does. A
   read never writes; `SymphonyElixir.Situation.Recorder` is the one caller of `sync/3`.
 
   A ticket nothing holds and no run works on is read from the same record the machine acts on: the
@@ -24,7 +25,8 @@ defmodule SymphonyElixir.Situation do
   situation names a wait, whatever the wait (`names_wait?/3`). "Starting" is said only of a ticket the dispatch
   order would start (`live_facts/2`'s `order`, `SymphonyElixir.Dispatch.Order.place/1`): one the
   order leaves waiting reads `waiting_for_slot` with its place in line and the ticket just ahead of
-  it, as the order read says, whatever the count of runs (a slot held with no run is not free). Once the dispatch pass paused it for that
+  it, as the order read says, whatever the count of runs (a slot held with no run is not free). A
+  ticket the last walk did not have, with a slot free, reads "Not started" with no place in line yet. Once the dispatch pass paused it for that
   (`SymphonyElixir.PrWatch.StalledRun`), the pause itself reads "Not started" (`waiting_on_you`) and
   the Inbox lists it from that pause. "Waiting for a slot" is never said of a due run while a slot is free. A
   decision that waits on something else says what it waits on in its own words: CI or GitHub
@@ -95,7 +97,7 @@ defmodule SymphonyElixir.Situation do
   alias SymphonyElixir.{CiWait, Config, Infrastructure, PrDecision, PrWatch, Questions, RunStore, TicketEvents}
   alias SymphonyElixir.Conductor.{Grooming, PlanTrace}
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.Dispatch.{DependsOn, Order}
+  alias SymphonyElixir.Dispatch.{DependsOn, Order, Slots}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PrWatch.{SilentWait, StalledRun}
   alias SymphonyElixir.TicketEvents.{Event, Summary}
@@ -196,6 +198,9 @@ defmodule SymphonyElixir.Situation do
           skipped: %{optional(String.t()) => map()},
           conductor_turns: %{optional(String.t()) => conductor_turn()},
           order: %{optional(String.t()) => place_in_line()},
+          outcomes: %{optional(String.t()) => atom()} | nil,
+          free_slots: non_neg_integer() | nil,
+          holders: %{optional(String.t()) => true},
           limit: pos_integer() | nil,
           waiting_holders: [%{issue_id: String.t(), identifier: String.t()}],
           symphony_pause: %{optional(:reason) => String.t() | nil, optional(:paused_at) => DateTime.t() | nil} | nil,
@@ -240,6 +245,9 @@ defmodule SymphonyElixir.Situation do
       skipped: by_issue(snapshot, :dispatch_skipped, &Map.take(&1, [:since, :reason, :rule, :gate, :provider, :reserve, :cause, :error, :sign_in_since])),
       conductor_turns: by_issue(snapshot, :conductor_turns, &Map.take(&1, [:started_at, :junction, :continues])),
       order: snapshot |> Map.get(:dispatch_order) |> waiting_in_line(),
+      outcomes: snapshot |> Map.get(:dispatch_order) |> walked_outcomes(),
+      free_slots: snapshot |> slots_now() |> Map.get(:free),
+      holders: snapshot |> slots_now() |> Slots.holder_ids(),
       limit: snapshot |> Map.get(:concurrency) |> max_total(),
       waiting_holders: snapshot |> Map.get(:dispatch_order) |> waiting_holders(),
       symphony_pause: snapshot |> Map.get(:pause) |> symphony_pause(),
@@ -271,6 +279,15 @@ defmodule SymphonyElixir.Situation do
   end
 
   defp waiting_in_line(_order), do: %{}
+
+  # What the last walk of the dispatch order found of each candidate; nil before the first walk.
+  defp walked_outcomes(%{entries: entries}) when is_list(entries), do: for(%{issue_id: id, outcome: outcome} <- entries, into: %{}, do: {id, outcome})
+  defp walked_outcomes(_order), do: nil
+
+  # The slots as the orchestrator counts them when it publishes, else as its last walk read them.
+  defp slots_now(%{slots: %{} = slots}), do: slots
+  defp slots_now(%{dispatch_order: %{slots: %{} = slots}}), do: slots
+  defp slots_now(_snapshot), do: %{}
 
   # The tickets that keep a slot another ticket waits for while they wait with no run (`slots` of the
   # dispatch order, `SymphonyElixir.Dispatch.Slots.read/4`). A slot a run works through, as a
@@ -314,7 +331,7 @@ defmodule SymphonyElixir.Situation do
   """
   @spec waits_for_slot?(live_facts(), String.t()) :: boolean()
   def waits_for_slot?(live, issue_id) do
-    slot_held?(Map.get(live.slot_waiting, issue_id)) or place_in_line(live, issue_id) != nil or slots_full?(live)
+    slot_held?(Map.get(live.slot_waiting, issue_id)) or place_in_line(live, issue_id) != nil or (slots_full?(live) and not holds_slot?(live, issue_id))
   end
 
   defp slot_held?(%{ci_wait: true}), do: false
@@ -433,9 +450,9 @@ defmodule SymphonyElixir.Situation do
 
   @doc """
   Writes the `situation.changed` event of `record` when its kind differs from the last one its ledger
-  holds, with the old and the new kind and the cause: `{:ok, event}` when it wrote one, `:unchanged`
-  when the kind is the same. The key names the change it follows, so a second writer of one change
-  writes nothing.
+  holds, or when it stays `waiting_for_slot` under another word, with the old and the new kind and the
+  cause: `{:ok, event}` when it wrote one, `:unchanged` otherwise. The key names the change it follows,
+  so a second writer of one change writes nothing.
   """
   @spec sync(map(), live_facts(), [map()] | nil) :: {:ok, Event.t()} | :unchanged | {:error, term()}
   def sync(record, live, records \\ nil) do
@@ -448,7 +465,10 @@ defmodule SymphonyElixir.Situation do
     end
   end
 
-  defp write_change(_record, %{kind: kind}, %Event{payload: %{to: kind}}), do: :unchanged
+  # A ticket waiting for a slot reads "Starting" or "Waiting for a slot" under one kind, and the last
+  # event is what a timeline shows of it: a change of that word is written too.
+  defp write_change(_record, %{kind: "waiting_for_slot", word: word}, %Event{payload: %{to: "waiting_for_slot", word: word}}), do: :unchanged
+  defp write_change(_record, %{kind: kind}, %Event{payload: %{to: kind}}) when kind != "waiting_for_slot", do: :unchanged
 
   defp write_change(record, situation, last) do
     payload = %{
@@ -844,8 +864,8 @@ defmodule SymphonyElixir.Situation do
   end
 
   defp situation("waiting_for_slot", ctx) do
-    ahead = runs_ahead(ctx)
-    cause = slots_sentence(ahead, ctx)
+    place = in_line(ctx)
+    cause = if place, do: place_sentence(place, ctx), else: slots_sentence(map_size(ctx.live.running), ctx)
     cause = if run = due_run(ctx), do: "#{next_words(run)} #{cause}", else: cause
 
     base("waiting_for_slot", "Waiting for a slot", cause, "Starts when a slot frees.", ctx.slot[:since], %{slot: ctx.slot[:reason]})
@@ -1168,8 +1188,9 @@ defmodule SymphonyElixir.Situation do
   defp next_words(%{label: label, why: why}) when is_binary(why), do: "#{label} is next: #{sentence(why)}"
   defp next_words(%{label: label}), do: "#{label} is next."
 
-  # A run is due. Symphony's pause holds it; every slot in use holds it; with a slot free it starts on
-  # the next dispatch pass, unless the watcher found it never started.
+  # A run is due. Symphony's pause holds it; every slot in use holds it, unless the ticket holds one of
+  # them; with a slot free it starts on the next dispatch pass, unless the watcher found it never
+  # started, or the last walk of the dispatch order did not have it in line.
   defp due(run, %{live: %{symphony_pause: %{} = pause}}) do
     base("paused_by_rule", "Paused", "#{paused_words(pause)} #{next_words(run)}", rule_lifts(:symphony_pause), pause[:paused_at] || run.since)
   end
@@ -1179,22 +1200,38 @@ defmodule SymphonyElixir.Situation do
       place = in_line(ctx) ->
         base("waiting_for_slot", "Waiting for a slot", "#{next_words(run)} #{place_sentence(place, ctx)}", "Starts when a slot frees.", run.since)
 
-      slots_full?(ctx) ->
+      slots_full?(ctx) and not holds_slot?(ctx.live, ctx.record.issue_id) ->
         base("waiting_for_slot", "Waiting for a slot", "#{next_words(run)} #{slots_sentence(map_size(ctx.live.running), ctx)}", "Starts when a slot frees.", run.since)
 
       run.silent? ->
         why = if is_binary(run.why), do: ": #{sentence(run.why)}", else: "."
-        base("waiting_for_slot", "Not started", "#{run.label} is due and a slot is free, but no run started yet#{why}", "Symphony tries to start it again on its next poll.", run.since)
+        base("waiting_for_slot", "Not started", "#{run.label} is due#{slot_words(ctx)}, but no run started yet#{why}", "Symphony tries to start it again on its next poll.", run.since)
+
+      not in_walk?(ctx.live, ctx.record.issue_id) ->
+        base("waiting_for_slot", "Not started", "#{next_words(run)} It has no place in line yet.", "The next dispatch pass gives it one.", run.since)
 
       true ->
-        why = if is_binary(run.why), do: ": #{sentence(run.why)}", else: "."
-        base("waiting_for_slot", "Starting", "#{run.label} is next and a slot is free#{why}", "It starts on the next dispatch pass.", run.since)
+        starting(run, ctx)
     end
   end
 
+  defp starting(run, ctx) do
+    why = if is_binary(run.why), do: ": #{sentence(run.why)}", else: "."
+    base("waiting_for_slot", "Starting", "#{run.label} is next#{slot_words(ctx)}#{why}", "It starts on the next dispatch pass.", run.since)
+  end
+
+  # The slot a due run starts in: the one its ticket holds while none is free, else a free one.
+  defp slot_words(ctx), do: if(slots_full?(ctx), do: ", in the slot it holds", else: " and a slot is free")
+
   defp paused_words(pause), do: if(pause[:reason], do: "Dispatch is paused: #{sentence(pause.reason)}", else: "Dispatch is paused.")
 
+  defp holds_slot?(live, issue_id), do: live |> Map.get(:holders, %{}) |> Map.has_key?(issue_id)
+
+  # Whether the last walk of the dispatch order had the ticket among its candidates; true before the first one.
+  defp in_walk?(live, issue_id), do: is_nil(live[:outcomes]) or Map.has_key?(live.outcomes, issue_id) or holds_slot?(live, issue_id)
+
   defp slots_full?(%{live: live}), do: slots_full?(live)
+  defp slots_full?(%{free_slots: free}) when is_integer(free), do: free == 0
   defp slots_full?(%{limit: limit, running: running}), do: is_integer(limit) and map_size(running) >= limit
 
   # The ticket's place when the dispatch order leaves it waiting: a ticket ahead of it takes the free
@@ -1438,15 +1475,6 @@ defmodule SymphonyElixir.Situation do
       |> List.last()
 
     (pushed && pushed.at) || (watch.decision || %{})[:since] || watch[:read_at]
-  end
-
-  defp runs_ahead(%{slot: slot, live: live}) do
-    waiting_before =
-      Enum.count(live.slot_waiting, fn {_issue_id, other} ->
-        other[:ci_wait] != true and match?(%DateTime{}, other[:since]) and match?(%DateTime{}, slot[:since]) and DateTime.compare(other.since, slot.since) == :lt
-      end)
-
-    map_size(live.running) + waiting_before
   end
 
   defp slots_sentence(ahead, %{live: %{limit: limit}} = ctx) do

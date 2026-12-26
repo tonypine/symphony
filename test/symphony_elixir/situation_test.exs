@@ -1239,10 +1239,29 @@ defmodule SymphonyElixir.SituationTest do
       assert compute(record(), [], slot_facts(%{slot_waiting: waiting})).cause == "The implementation run is next. No runs are ahead of it; Symphony runs four at a time."
     end
 
-    test "a ticket that waited longer is ahead" do
-      waiting = %{@id => %{since: @later}, "other" => %{since: @at}, "newer" => %{since: DateTime.add(@later, 60)}, "unknown" => %{}}
+    test "a ticket that waited longer is not ahead for it: the dispatch order says the place" do
+      waiting = %{@id => %{since: @later}, "other" => %{since: @at}}
+      assert compute(record(), [], slot_facts(%{slot_waiting: waiting})).cause =~ "No runs are ahead of it"
 
-      assert compute(record(), [], slot_facts(%{slot_waiting: waiting})).cause == "The implementation run is next. One run is ahead of it; Symphony runs four at a time."
+      place = %{position: 2, wait: "work slots full", behind: "TP-9"}
+      assert compute(record(), [], slot_facts(%{slot_waiting: waiting, order: %{@id => place}})).cause == "The implementation run is next. It is 2nd in line, behind TP-9."
+    end
+
+    test "a slot held with no run is not free, but for the ticket that holds it" do
+      held = %{free_slots: 0, holders: %{"other" => true}}
+      assert %{word: "Waiting for a slot"} = compute(record(), [], live(held))
+      assert Situation.waits_for_slot?(live(held), @id)
+
+      own = live(%{free_slots: 0, holders: %{@id => true}})
+      assert %{word: "Starting", cause: "The implementation run is next, in the slot it holds."} = compute(record(), [], own)
+      refute Situation.waits_for_slot?(own, @id)
+    end
+
+    test "with a slot free, a ticket the last walk did not have is not said to start" do
+      assert %{word: "Not started", cause: "The implementation run is next. It has no place in line yet.", next: "The next dispatch pass gives it one."} =
+               compute(record(), [], live(%{free_slots: 1, outcomes: %{}}))
+
+      assert %{word: "Starting"} = compute(record(), [], live(%{free_slots: 1, outcomes: %{@id => :starts}}))
     end
 
     test "says none, a large count and no limit" do
@@ -1808,6 +1827,14 @@ defmodule SymphonyElixir.SituationTest do
       assert %{title: "Working", detail: "Code is writing the code."} = event.summary
 
       assert [_first, _second] = changes()
+    end
+
+    test "a ticket that read Starting and now waits for a slot has that written, once" do
+      assert {:ok, %Event{payload: %{word: "Starting"}}} = Situation.sync(stored_record(), live())
+      taken = live(%{free_slots: 0})
+      assert {:ok, %Event{payload: %{from: "waiting_for_slot", to: "waiting_for_slot", word: "Waiting for a slot"}}} = Situation.sync(stored_record(), taken)
+      assert Situation.sync(stored_record(), taken) == :unchanged
+      assert [_starting, _waiting] = changes()
     end
 
     test "a ticket coming to a situation Symphony can tell nothing of logs a warning with the ticket and its phase, once" do

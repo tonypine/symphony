@@ -5126,7 +5126,14 @@ Which ticket a free slot goes to:
   `passed_over` signal naming the ticket that took the slot, written once per reason.
 - A ticket's situation says "next and a slot is free" only when the dispatch order would start it;
   one the order leaves waiting says its place in line and the ticket just ahead of it, and a slot
-  held with no run is not free.
+  held with no run is not free. One the last walk did not have, with a slot free, says it has no
+  place in line yet.
+- The dispatch order read numbers the tickets in line in the order the slots go to them. While every
+  slot in use stays with a ticket that something in line works through, the holder's own next run and
+  its sub-tickets, the deepest under it first, come before a ticket that needs a slot of its own, one
+  at the top of the queue included; otherwise the line is in queue order. A sub-ticket held only on
+  `done` dependencies that go before it in the same slot is in line, since the slot passes to it as
+  they end.
 
 Nothing else limits the slots: landing has no allowance of its own, no phase has a limit of its
 own, and no slot is reserved for epics. `/api/v1/state` keeps `finishing`, `epic_lanes` and

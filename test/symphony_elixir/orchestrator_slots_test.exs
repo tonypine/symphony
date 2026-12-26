@@ -1033,6 +1033,100 @@ defmodule SymphonyElixir.OrchestratorSlotsTest do
     end
   end
 
+  describe "2026-12-26 (MA-84): what the reads show next is what dispatch takes" do
+    test "with 1 slot held by a parent, its sub-tickets go before a ticket moved to the top of the queue, in the order read, in dispatch and in every status", ctx do
+      write_slots_workflow!(ctx, max_concurrent_agents: 1)
+      # MT-E holds the slot; its sub-ticket MT-P is a parent too, whose last sub-ticket MT-L works.
+      # MT-A waits for MT-P, MT-B for nothing but its turn.
+      epic = recorded(epic("e", "MT-E", [{"a", "MT-A", "Todo"}, {"b", "MT-B", "Todo"}, {"p", "MT-P", "In Progress"}]))
+      inner = recorded(%{epic("p", "MT-P", [{"l", "MT-L", "In Progress"}]) | parent: sub("p", "MT-P", "In Progress", "MT-E").parent})
+      a = recorded(sub("a", "MT-A", "Todo", "MT-E"))
+      b = recorded(sub("b", "MT-B", "Todo", "MT-E"))
+      last = recorded(sub("l", "MT-L", "In Progress", "MT-P"))
+      :ok = RunStore.add_dependency("a", "p", :done)
+      state = orchestrator_state(1) |> holding(epic) |> holding(inner) |> holding(last) |> run(last)
+
+      # Created while MT-L is between two runs, before a pass walked it: the slot is taken all the same.
+      state = Orchestrator.put_dispatch_order_for_test(state, [epic, a, b, inner, last])
+      top = recorded(issue("t", "MT-T", "Todo"))
+      created = situation("t", live(%{state | running: %{}}))
+      assert %{kind: "waiting_for_slot", word: "Waiting for a slot"} = created
+      refute created.cause =~ "a slot is free"
+
+      assert :ok = RunStore.move_in_queue("t", :top)
+      issues = [top, epic, a, b, inner, last]
+      tracked(issues)
+      state = Orchestrator.dispatch_chosen_issues_for_test(issues, state)
+      assert Map.keys(state.running) == ["l"]
+      state = Orchestrator.put_dispatch_order_for_test(state, issues)
+
+      read = Order.read(state.dispatch_order, RunStore.list_all_ticket_states(), live(state))
+      assert read.next == "MT-A"
+
+      assert Enum.map(read.queue, &{&1.identifier, &1.reason}) == [
+               {"MT-A", "next: waiting for MT-P to be done"},
+               {"MT-B", "2nd: behind MT-A"},
+               {"MT-T", "3rd: behind MT-B"}
+             ]
+
+      # The ticket the pass left waiting for a slot reads the same place.
+      assert Map.has_key?(state.slot_waiting, "t")
+      assert %{word: "Waiting for a slot", cause: "The implementation run is next. It is 3rd in line, behind MT-B."} = situation("t", live(state))
+      assert %{kind: "blocked_by_ticket", word: "Blocked by MT-P"} = situation("a", live(state))
+
+      # MT-L and MT-P end: dispatch takes the ticket the read called next, not the top of the queue.
+      for id <- ["l", "p"], do: :ok = RunStore.update_ticket_state(id, %{phase: "Done"})
+      epic = %{epic | sub_issues: Enum.map(epic.sub_issues, &if(&1.id == "p", do: %{&1 | state: "Done"}, else: &1))}
+      issues = [top, epic, a, b]
+      tracked(issues)
+      ended = Orchestrator.release_slots_for_test(%{state | running: %{}, claimed: MapSet.new()}, issues, true)
+      assert Map.keys(ended.slot_holders) == ["e"]
+      before = Orchestrator.put_dispatch_order_for_test(ended, issues)
+      assert %{identifier: "MT-A", reason: "next: a slot is free"} = Enum.find(before.dispatch_order.entries, &(&1.position == 1))
+
+      dispatched = Orchestrator.dispatch_chosen_issues_for_test(issues, ended)
+      assert Map.keys(dispatched.running) == ["a"]
+      assert %{reason: "work slots full"} = dispatched.slot_waiting["t"]
+
+      # The parent done, the slot goes down the queue: to its top.
+      stop_orchestrator_agent_tasks()
+      free = Orchestrator.release_slots_for_test(%{dispatched | running: %{}, claimed: MapSet.new()}, [top], true)
+      free = Orchestrator.put_dispatch_order_for_test(free, [top])
+      assert [%{identifier: "MT-T", reason: "next: a slot is free"}] = free.dispatch_order.entries
+      assert Map.keys(Orchestrator.dispatch_chosen_issues_for_test([top], free).running) == ["t"]
+    end
+
+    test "while Symphony is paused the line keeps that order", ctx do
+      write_slots_workflow!(ctx, max_concurrent_agents: 1)
+      top = recorded(issue("t", "MT-T", "Todo"))
+      epic = recorded(epic("e", "MT-E", [{"a", "MT-A", "In Progress"}, {"b", "MT-B", "Todo"}]))
+      a = recorded(sub("a", "MT-A", "In Progress", "MT-E"))
+      b = recorded(sub("b", "MT-B", "Todo", "MT-E"))
+      :ok = RunStore.add_dependency("b", "a", :done)
+      {:ok, _pause} = Pauses.set(:symphony, Pauses.dispatch_reason("maintenance"))
+
+      state = orchestrator_state(1) |> holding(epic) |> holding(a) |> run(a)
+      %{dispatch_order: order} = Orchestrator.put_dispatch_order_for_test(state, [top, epic, a, b])
+      line = order.entries |> Enum.filter(& &1.position) |> Enum.sort_by(& &1.position)
+      assert Enum.map(line, &{&1.identifier, &1.outcome}) == [{"MT-B", :paused}, {"MT-T", :paused}]
+    end
+  end
+
+  # The facts a situation reads, from what the orchestrator publishes.
+  defp live(state) do
+    list = fn by_issue -> for {id, entry} <- by_issue, do: Map.put(entry, :issue_id, id) end
+
+    Situation.live_facts(%{
+      running: list.(state.running),
+      retrying: [],
+      slot_waiting: list.(state.slot_waiting || %{}),
+      dispatch_skipped: list.(state.dispatch_skipped || %{}),
+      concurrency: %{max_total: state.max_concurrent_agents},
+      slots: Orchestrator.dispatch_order_slots_for_test(state),
+      dispatch_order: state.dispatch_order
+    })
+  end
+
   defp passed_over(issue_id) do
     issue_id |> RunStore.get_ticket_state() |> TicketState.signals() |> Enum.filter(&(&1.name == "passed_over"))
   end

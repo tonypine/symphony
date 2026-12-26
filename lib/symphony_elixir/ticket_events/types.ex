@@ -227,7 +227,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   nothing pauses.
 
   `situation.changed` is machinery-only: the ticket's situation (`SymphonyElixir.Situation`) took
-  another kind, with the old kind (`from`, none on the first), the new one (`to`), the pattern's
+  another kind, or another word while it waits for a slot ("Starting", "Waiting for a slot"), with the
+  old kind (`from`, none on the first), the new one (`to`), the pattern's
   first words (`word`), its cause and since when it holds. A timeline reads how long each situation
   lasted from these events, without parsing.
 

@@ -59,6 +59,9 @@ defmodule SymphonyElixir.Dispatch.Slots do
     for a start (a pass, a retry coming due, a pause lifting) gives the free slot this way: a retry
     on a ticket that holds no slot, with a candidate ahead of it in the queue, waits for a slot with
     its attempt and asks for a cycle, whose pass decides (TP-1660).
+  - A slot in use is not a free one: while a parent holds it, the parent's next sub-ticket goes before
+    any ticket that needs a slot of its own, one at the top of the queue included. `list_in_turn/4`
+    gives the tickets in line in that order, and the dispatch order read numbers them by it.
   - Nothing else limits the slots: landing has no allowance of its own, no phase has a limit of its
     own, and no slot is reserved for epics.
   - Each slot has a number, from 1: a ticket that takes a slot gets the lowest number no holder uses
@@ -261,6 +264,36 @@ defmodule SymphonyElixir.Dispatch.Slots do
   @spec owner(String.t(), Enumerable.t(), %{String.t() => String.t()}) :: String.t()
   def owner(issue_id, in_progress, parents) when is_map(parents) do
     issue_id |> through_chain(MapSet.new(in_progress), parents) |> List.last() || issue_id
+  end
+
+  @doc """
+  The tickets in line `issue_ids` (in queue order) in the order the slots go to them, with the tickets
+  `in_progress` in `total` slots (`parents` as for `through/3`): the one answer to which ticket is
+  next while no slot is free.
+
+  A slot in use stays with the ticket that holds it: the next run on it is its own, then its
+  sub-tickets', the ones deepest under it first, and only once it is done does it go down the queue.
+  So when every slot in use has a ticket in line that works through it, those tickets come first and
+  the ones that need a slot of their own follow, each group in queue order. With a slot free, or one
+  in use that goes down the queue when its ticket ends (nothing in line works through it, or it is
+  the extra slot of a parent's second sub-ticket), the queue order stands.
+  """
+  @spec list_in_turn([String.t()], Enumerable.t(), %{String.t() => String.t()}, non_neg_integer()) :: [String.t()]
+  def list_in_turn(issue_ids, in_progress, parents, total) when is_list(issue_ids) and is_map(parents) do
+    set = MapSet.new(in_progress)
+    used = used(set, parents)
+    owners = MapSet.new(set, &owner(&1, set, parents))
+    kept = issue_ids |> MapSet.new(&owner(&1, set, parents)) |> MapSet.intersection(owners)
+
+    if used >= total and used == MapSet.size(owners) and MapSet.equal?(kept, owners),
+      do: Enum.sort_by(issue_ids, &(-depth_in_slot(&1, set, parents))),
+      else: issue_ids
+  end
+
+  # How deep in a slot in use the ticket works: 0 for one that needs a slot of its own.
+  defp depth_in_slot(issue_id, set, parents) do
+    own = if MapSet.member?(set, issue_id), do: 1, else: 0
+    own + length(through_chain(issue_id, set, parents))
   end
 
   @doc """

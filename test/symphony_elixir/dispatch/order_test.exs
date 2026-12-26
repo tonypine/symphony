@@ -198,6 +198,20 @@ defmodule SymphonyElixir.Dispatch.OrderTest do
                ~w(next 2nd 3rd 4th 11th 12th 13th 21st 22nd 23rd 101st 111th 112th)
     end
 
+    test "the line is counted in the order of the turns, and the entries stay in the walk's order" do
+      entries = [
+        %{issue_id: "t", identifier: "MT-T", outcome: :waits, reason: "work slots full"},
+        %{issue_id: "h", identifier: "MT-H", outcome: :held, reason: "priority"},
+        %{issue_id: "a", identifier: "MT-A", outcome: :waits, reason: "waiting for MT-P to be done", wait: "work slots full"}
+      ]
+
+      assert [
+               %{identifier: "MT-T", position: 2, reason: "2nd: behind MT-A", behind: "MT-A"},
+               %{identifier: "MT-H", position: nil},
+               %{identifier: "MT-A", position: 1, reason: "next: waiting for MT-P to be done", wait: "work slots full", behind: nil}
+             ] = Order.place(entries, ["a", "t"])
+    end
+
     test "a ticket out of line keeps its reason and has no place" do
       assert [%{position: nil, starts_now: false, wait: nil, reason: "already running"}, %{position: 1, reason: "next: a slot is free"}] =
                Order.place([%{identifier: "MT-1", outcome: :running, reason: "already running"}, %{identifier: "MT-2", outcome: :starts, reason: nil}])

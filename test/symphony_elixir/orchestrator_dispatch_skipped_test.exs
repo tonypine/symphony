@@ -889,7 +889,8 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
 
     # MA-82: messaged while it waited behind its sibling, it read "Waiting on Symphony" (`waiting_for_ci`) for
     # the eleven minutes its Conductor groomed it.
-    test "a never-run ticket groomed for a message reads as groomed, from the first turn to the reply, whatever pass goes by" do
+    test "a never-run ticket groomed for a message reads as groomed, from the first turn to the reply, whatever pass goes by", ctx do
+      write_skipped_workflow!(ctx, max_concurrent_agents: 1)
       path = Workflow.symphony_file_path()
       File.write!(path, File.read!(path) <> "conductor:\n  enabled: true\n")
       Cache.clear()

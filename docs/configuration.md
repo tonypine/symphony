@@ -847,8 +847,8 @@ execution:
   belongs to a ticket from its first run until it is done, through every phase (coding, review, QA,
   CI, a build, `Merging`), its machine steps, a question to you and any time with no run; it is
   given up only when the ticket is done, waits on another ticket or its sub-tickets, or you stop it,
-  move it to Backlog or cancel it. A free slot goes first to a sub-ticket of a ticket that has
-  started, then to the first ticket in the queue that can start (SPEC.md Section 8.3).
+  move it to Backlog or cancel it. A free slot goes to the first ticket in the queue that can start;
+  a slot a parent holds goes to its next sub-ticket until the parent is done (SPEC.md Section 8.3).
 - Nothing else limits the slots: a ticket in `Merging` keeps its slot with no allowance of its own,
   no phase has a limit of its own, and no slot is reserved for epics. The former
   `concurrency.finishing_max`, `concurrency.max_by_issue_state` and `concurrency.epic_lanes` are
