@@ -2623,7 +2623,11 @@ could not start MUST be told as that, with its name and its own error, and as no
 The run's agent also reads the catalogue and starts what its work needs with two tools the runner answers
 (`SymphonyElixir.Runner.RunServices`). `services` answers, for every service or the one named,
 whether the manifest declares it, whether it runs for this run, and its host, port and the
-variables its clients read (`REDIS_URL`, `DATABASE_URL`, `MONGODB_URL`, `AMQP_URL`, `NATS_URL`).
+variables its clients read (`REDIS_URL`, `DATABASE_URL`, `MONGODB_URL`, `AMQP_URL`, `NATS_URL`, and for
+`file-storage` the five a deploy gives: `FILE_STORAGE_ENDPOINT`, `FILE_STORAGE_REGION`, `FILE_STORAGE_BUCKET`,
+`FILE_STORAGE_ACCESS_KEY_ID_FILE`, `FILE_STORAGE_SECRET_ACCESS_KEY_FILE`). The files of its keys and its bucket MUST
+exist before an app or a test uses it; when they cannot be made, the service did not start, and the answer names it
+with the server's own words. Its keys in a run are fixed, public test values.
 `start_service` starts one (a name the manifest declares, as declared; a name the schema knows;
 or a Docker Hub image) beside the ones that run, which keep running with their data (a request
 with `add`), and answers the same details; one that runs already is left as it is. A service

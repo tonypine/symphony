@@ -190,6 +190,10 @@ defmodule SymphonyElixir.Runner.AppServices do
     |> Enum.map(&service(&1, Map.get(entries, &1, %{})))
   end
 
+  @doc "The file storage server's image, tag and digest: the one a run starts and a deploy runs."
+  @spec file_storage_image() :: String.t()
+  def file_storage_image, do: @versitygw_image
+
   @doc "The name a service the manifest calls `name` has on the sandbox's network: an image's last path segment."
   @spec network_name(String.t()) :: String.t()
   def network_name(name), do: name |> String.split("/") |> List.last()

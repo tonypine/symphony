@@ -35,11 +35,12 @@ defmodule SymphonyElixir.Infrastructure.Compose do
 
   alias SymphonyElixir.Infrastructure.EnvironmentVariables
   alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.Runner.AppServices
 
   @images %{
     "postgres" => "postgres:17-alpine",
     "redis" => "redis:7-alpine",
-    "file-storage" => "versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158"
+    "file-storage" => AppServices.file_storage_image()
   }
   @rendered Map.keys(@images)
   @edge "symphony_edge"

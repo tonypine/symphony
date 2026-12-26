@@ -670,7 +670,7 @@
         },
         "version": {
           "type": "string",
-          "description": "As the repository pins it: an image tag, a version in CI."
+          "description": "As the repository pins it: an image tag, a version in CI. file-storage and minio always run the version Symphony pins."
         },
         "port": {
           "type": "integer",

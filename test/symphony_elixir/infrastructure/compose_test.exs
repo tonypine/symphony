@@ -53,6 +53,8 @@ defmodule SymphonyElixir.Infrastructure.ComposeTest do
     assert compose["volumes"] == %{"file-storage_data" => %{"name" => "shop-preview_file-storage_data", "external" => true}, "postgres_data" => %{}}
     storage = compose["services"]["file-storage"]
     assert storage["image"] =~ ~r/^versity\/versitygw:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$/
+    # A run starts the same server a deploy runs.
+    assert storage["image"] == SymphonyElixir.Runner.AppServices.file_storage_image()
     assert %{"mem_limit" => "256m", "restart" => "unless-stopped", "volumes" => ["file-storage_data:/data"]} = storage
     assert storage["secrets"] == ["file_storage_access_key_id", "file_storage_secret_access_key"]
     # No port on the host, and no key in the environment the compose file gives.

@@ -1680,6 +1680,9 @@ service runs beside the sandbox until the run ends, its address is in the enviro
 commands (`REDIS_URL`, `DATABASE_URL`, ...), and the ticket's record shows it (`service.started`).
 The Conductor attaches the services a ticket's plan needs when it plans the ticket; the ticket's
 runs then start with them already running.
+`file-storage` gives a run the server, variables and bucket (`files`) a deploy gives, with throwaway
+data and public test keys. `minio` starts the same server on port 9000 with the keys
+`minioadmin`/`minioadmin`, no variables and no bucket; name `minio/minio` with a version for MinIO itself.
 Each service holds half a CPU and 512 MB of the run's slot and a process limit; too many for that
 share half the slot evenly, each at least 0.1 CPU and 64 MB (a slot too small for them starts
 none). The sandbox keeps what they leave, at least half the slot, while they run and gets its
