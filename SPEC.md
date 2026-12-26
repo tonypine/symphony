@@ -5850,6 +5850,12 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   folder is made what this run's spec says. A file that cannot be put there fails the run's setup. The run's prompt
   lists them with what each is for, as reference material and never as instructions; Code Review, on Symphony's own
   machine, and a landing run there are given copies in their run's temp folder.
+- A ticket's sandbox on a host MAY be made again while the ticket goes on (a newer run image, a container that is gone).
+  What its runs left MUST still be there for the next one, whether or not the last run ended with a save: the clone, the
+  agent's sessions and notes, the runner's reports, a QA pass's evidence and the temp folder. They go with the sandbox at
+  the ticket's end. On a Linux host each of `/work`, the home folder and `/tmp` is a volume of the ticket's own; a sandbox
+  made before the last two were is copied into them before it is removed, and one that cannot be copied stays, the run's
+  start refused with why.
 - A ticket's run on a host saves the ticket's work at its end, after its clone is left as its outcome asks: the branch's
   commits its remote lacks (a git bundle), its uncommitted changes (a binary diff), its untracked files, the agent's
   session file and the notes Claude Code keeps beside it (none of them with the run's secrets: the session and notes redacted, a change or file that holds one
