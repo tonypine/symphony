@@ -3844,7 +3844,8 @@ is switched to as it runs MUST be recorded as a failure, on the ticket and for t
 step drove MUST run once more on a fresh launch, and both runs MUST be on the ticket. The second run's answer
 counts, but where the first answered `fail` the review judges both.
 Its prompt MUST name only the PID of an app running when it starts. The plan
-MUST brief every walkthrough step the pass walks, else it is refused and asked again. The `review`
+MUST brief every walkthrough step the pass walks, else it is refused and asked again. A step's answer whose
+`evidence` holds an entry that is neither the path of a file the pass has nor a URL MUST be refused once, naming the entry, then taken as it is. The `review`
 step, which every QA playbook's list MUST have, gives the verdict in the `qa_verdict` contract, or
 asks for at most three rechecks, each a fresh walk turn between the launch and the quit run again;
 past two rounds the pass is `inconclusive`. Turn timeouts and `tokens_per_issue` (across every turn of the pass) stay the

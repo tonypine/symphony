@@ -1758,10 +1758,39 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp check(state, step, answer) do
-    case Map.get(state.checks, step.id) do
-      [_, _ | _] = walked -> check_group(Enum.map(walked, & &1.number), answer)
-      _one -> check_one(answer)
+    checked =
+      case Map.get(state.checks, step.id) do
+        [_, _ | _] = walked -> check_group(Enum.map(walked, & &1.number), answer)
+        _one -> check_one(answer)
+      end
+
+    check_evidence(state, checked)
+  end
+
+  # Each evidence entry is the path of a file the pass has, or a URL. One that names none is told to the agent
+  # while it can still correct it, with what else its answer misses. Asked once more; the second time the answer
+  # is taken as it is, and the evidence step says which files are not there.
+  defp check_evidence(_state, {:error, _why} = refused), do: refused
+
+  defp check_evidence(state, checked) do
+    answer = elem(checked, 1)
+    results = if is_list(answer["results"]), do: answer["results"], else: [answer]
+    entries = for result <- results, entry <- List.wrap(result["evidence"]), not url?(entry), uniq: true, do: entry
+
+    case {driver_module(state).entries_without_file(Keyword.get(state.opts, :qa_driver), entries), checked} do
+      {[], checked} -> checked
+      {unnamed, {:ok, answer}} -> {:partial, answer, evidence_asked(state, unnamed)}
+      {unnamed, {:partial, answer, why}} -> {:partial, answer, "#{why}; and #{evidence_asked(state, unnamed)}"}
     end
+  end
+
+  defp url?(entry), do: is_binary(entry) and String.starts_with?(String.trim(entry), "http")
+
+  defp evidence_asked(state, unnamed) do
+    named = Enum.map_join(unnamed, ", ", &"`#{if is_binary(&1), do: &1, else: Jason.encode!(&1)}`")
+
+    "#{named} in `evidence` names no file: each `evidence` entry is one path of a file in #{state.evidence_folder}/, nothing after it; " <>
+      "what a picture shows goes in `details`"
   end
 
   # Each brief's `needs` in the fixed shape (`PlanCheck.needs_shape/2`), else the plan is asked again.
@@ -2149,7 +2178,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
     [
       "You walk #{length(walked)} walkthrough steps in this one session (steps #{numbers}): the lead QA agent grouped them because they share a " <>
-        "screen and an app state. Reach the place once, then judge each step in turn, with its own `evidence` events, each naming its step. " <>
+        "screen and an app state. Reach the place once, then judge each step in turn, and name in its own `evidence` the pictures that show it. " <>
         "A screenshot already taken in this session serves every step it shows: take another only for what none shows.",
       Enum.map_join(walked, "\n\n", &target_text(&1.target)),
       "Your briefs, from the lead QA agent, one per step:\n" <> json(Enum.map(walked, & &1.brief), @fact_bytes * 2),

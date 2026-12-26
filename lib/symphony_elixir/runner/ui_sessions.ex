@@ -263,6 +263,13 @@ defmodule SymphonyElixir.Runner.UiSessions do
   @spec keep_files(GenServer.server(), [term()]) :: %{kept: [String.t()], refused: [refused_file()]}
   def keep_files(server, entries), do: GenServer.call(server, {:keep_files, entries}, :infinity)
 
+  @doc """
+  The evidence `entries` that name no file, neither one in the evidence folder now nor one the ticket has
+  (`keep_files/2`). It only looks: nothing is kept, and the ticket is told nothing.
+  """
+  @spec entries_without_file(GenServer.server(), [term()]) :: [term()]
+  def entries_without_file(server, entries), do: GenServer.call(server, {:entries_without_file, entries})
+
   @typedoc "A file that could not be kept on the ticket, by its path in the evidence folder, and why."
   @type refused_file :: {String.t(), String.t()}
 
@@ -411,6 +418,15 @@ defmodule SymphonyElixir.Runner.UiSessions do
     kept = for entry <- entries, is_binary(entry), kept?.(label(state, entry)), do: entry
     {:reply, %{kept: kept, refused: refused}, told_idle(state)}
   end
+
+  def handle_call({:entries_without_file, entries}, _from, state), do: {:reply, Enum.reject(entries, &names_file?(state, &1)), told_idle(state)}
+
+  defp names_file?(state, entry) when is_binary(entry) do
+    file = label(state, entry)
+    is_map_key(state.kept_files, file) or File.regular?(Path.join(state.tools.evidence_directory, file))
+  end
+
+  defp names_file?(_state, _entry), do: false
 
   # The ticket keeps `evidence`; whether it kept every file of it, and the files it has now.
   defp hand_to_ticket(state, []), do: {true, state}

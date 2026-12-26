@@ -147,6 +147,9 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       %{kept: kept, refused: for(file <- gone, not String.starts_with?(file, "http"), do: {file, "no such file or directory"})}
     end
 
+    # The evidence entries that name no file: the ones of `:qa_steps_test_unnamed` (default none).
+    def entries_without_file(_driver, entries), do: Enum.filter(entries, &(&1 in Application.get_env(:symphony_elixir, :qa_steps_test_unnamed, [])))
+
     def running_pids(_driver), do: Application.get_env(:symphony_elixir, :qa_steps_test_running, [4242])
 
     # The Gallery step's comparison, from `:qa_steps_test_gallery` (default: one picture changed).
@@ -201,7 +204,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     })
 
     on_exit(fn ->
-      Enum.each([@answers, @recipient, @tools, :qa_steps_test_running, :qa_steps_test_gallery, :qa_steps_test_evidence], &Application.delete_env(:symphony_elixir, &1))
+      Enum.each([@answers, @recipient, @tools, :qa_steps_test_running, :qa_steps_test_gallery, :qa_steps_test_evidence, :qa_steps_test_unnamed], &Application.delete_env(:symphony_elixir, &1))
       File.rm_rf(root)
     end)
 
@@ -1379,6 +1382,39 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert {:ok, _result} = run(ctx)
       assert [%{payload: %{outcome: "failed", reason: reason}}] = Enum.filter(events("step.completed"), &(&1.payload.step_id == "walk_1_2"))
       assert reason =~ "`results` (list)"
+    end
+
+    test "an evidence entry that names no file is told to the agent in its session, with what else its answer misses, then taken as it is", ctx do
+      captioned = "row-1.png (c1 the first row)"
+      object = %{"path" => "row-2.png"}
+      Application.put_env(:symphony_elixir, :qa_steps_test_unnamed, [captioned, object])
+      asked = "each `evidence` entry is one path of a file in #{ctx.evidence}/, nothing after it; what a picture shows goes in `details`"
+      wrong = %{results: [result(1, "pass", %{evidence: [captioned, "https://ci/7"]}), result(2, "fail", %{why: nil, evidence: [object]})]}
+
+      answers(%{
+        "plan" => [{:write, group_plan([{1, "g"}, {2, "g"}])}],
+        "walk_1_2" => [{:write, wrong}, {:write, %{results: [result(1, "pass"), result(2, "fail")]}}],
+        "review" => [{:verdict, @pass}]
+      })
+
+      assert {:ok, _result} = run(ctx, journey([1, 2]))
+      [_first, second] = Enum.filter(turns(), &(&1.id == "walk_1_2"))
+      assert second.prompt =~ "has no `why`: "
+      assert second.prompt =~ ~s(; and `#{captioned}`, `{"path":"row-2.png"}` in `evidence` names no file: #{asked}. Write it again)
+      assert Keyword.has_key?(second.turn, :resume_session_id)
+
+      # A step walked alone, whose second answer names none either: its status is the judgement, and the result is kept.
+      answers(%{
+        "plan" => [{:write, group_plan([{1, nil}])}],
+        "walk_1" => [{:write, %{FakeAgent.pass_answer() | evidence: [captioned]}}],
+        "review" => [{:verdict, @pass}]
+      })
+
+      :ok = RunStore.clear()
+      assert {:ok, _result} = run(ctx, journey([1]))
+      assert [_first, second] = Enum.filter(turns(), &(&1.id == "walk_1"))
+      assert second.prompt =~ "Your last answer was refused: `#{captioned}` in `evidence` names no file: #{asked}."
+      assert Enum.find(events("step.completed"), &(&1.payload.step_id == "walk_1")).payload.result.status == "pass"
     end
 
     test "a result that is not a pass and does not say why is asked once more, then taken as it is", ctx do
