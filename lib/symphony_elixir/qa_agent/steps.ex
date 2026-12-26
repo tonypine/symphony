@@ -833,17 +833,24 @@ defmodule SymphonyElixir.QaAgent.Steps do
     end
   end
 
-  # What the step's end says on the ticket: what was drawn, what was read, how long each took and what differs.
+  # What the step's end says on the ticket: what was drawn, what was read, how long each took, what differs, and what
+  # Symphony's store was asked for and did not have.
   defp gallery_facts(changes) do
     [changed, new, removed, same] = for key <- ~w(changed new removed same), do: length(changes[key])
 
-    "Change: #{changed + new + same} pictures drawn in #{changes["change_seconds"]} s. Base: #{base_facts(changes, changed + removed + same)}. " <>
-      "#{changed} changed, #{new} new, #{removed} removed."
+    "Change: #{changed + new + same} pictures drawn in #{changes["change_seconds"]} s. Base: #{base_facts(changes)}. " <>
+      "#{changed} changed, #{new} new, #{removed} removed.#{missed_fact(changes)}"
   end
 
-  defp base_facts(%{"no_base" => _why}, _pictures), do: "none to compare with"
-  defp base_facts(%{"base_pictures" => %{"from" => "store", "seconds" => seconds}}, pictures), do: "#{pictures} read from Symphony's store in #{seconds} s"
-  defp base_facts(%{"base_pictures" => %{"seconds" => seconds}}, pictures), do: "#{pictures} drawn in #{seconds} s"
+  defp base_facts(%{"no_base" => _why}), do: "none to compare with"
+
+  defp base_facts(%{"base_pictures" => base}) do
+    said = %{"read" => "read from Symphony's store", "drawn" => "drawn"}
+    Enum.join(for(from <- ~w(read drawn), %{"pictures" => pictures, "seconds" => seconds} <- [base[from]], do: "#{pictures} #{said[from]} in #{seconds} s"), ", ")
+  end
+
+  defp missed_fact(%{"base_pictures" => %{"drawn" => %{"missed" => missed}}}), do: " Symphony's store was asked for #{missed}."
+  defp missed_fact(_changes), do: ""
 
   # The reason comes last: a step keeps the end of its output.
   defp gallery_output(%{"no_base" => why} = changes) do
@@ -864,21 +871,24 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   # Where the base's pictures came from, and what each side took.
-  defp drawing_times(%{"base_pictures" => %{"seconds" => seconds} = base, "change_seconds" => change_seconds} = changes) do
-    base_said =
-      case base do
-        %{"from" => "store"} -> "The base's pictures came from Symphony's store in #{seconds} s: an earlier QA pass drew the same."
-        %{"not_kept" => why_not} -> "The base's pictures were drawn in #{seconds} s and not kept for the next pass: #{why_not}."
-        %{"why" => why} -> "The base's pictures were drawn in #{seconds} s (#{why}) and kept for the next pass."
-      end
-
+  defp drawing_times(%{"base_pictures" => base, "change_seconds" => change_seconds} = changes) do
     change_said =
       case changes do
         %{"change_not_kept" => why_not} -> "The change's pictures were drawn in #{change_seconds} s and not kept for the passes after it is merged: #{why_not}."
         _kept -> "The change's pictures were drawn in #{change_seconds} s and kept for the passes after it is merged."
       end
 
-    "#{change_said} #{base_said}\n"
+    whose = fn facts -> if map_size(base) == 1, do: "The base's pictures", else: "#{facts["pictures"]} of the base's pictures" end
+    base_said = for from <- ~w(read drawn), %{} = facts <- [base[from]], do: base_said(from, whose.(facts), facts)
+    Enum.join([change_said | base_said], " ") <> "\n"
+  end
+
+  defp base_said("read", whose, %{"seconds" => seconds}), do: "#{whose} came from Symphony's store in #{seconds} s: an earlier QA pass drew the same."
+
+  defp base_said("drawn", whose, %{"seconds" => seconds} = facts) do
+    missed = if missed = facts["missed"], do: " (Symphony's store was asked for #{missed})", else: ""
+    kept = if why_not = facts["not_kept"], do: "not kept for the next pass: #{why_not}", else: "kept for the next pass"
+    "#{whose} were drawn in #{seconds} s#{missed} and #{kept}."
   end
 
   defp drawn_at(changes) do

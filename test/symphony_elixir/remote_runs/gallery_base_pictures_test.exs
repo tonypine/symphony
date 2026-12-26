@@ -141,12 +141,12 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePicturesTest do
     assert keep("qa-1", @key, "unwritten") == {:error, {:unwritten, :eacces}}
   end
 
-  test "a repository keeps the ten sets kept or read last: one more removes the one unused the longest, and no other repository's", %{root: root} do
+  test "a repository keeps the twenty sets kept or read last, ten trees at two sizes: one more removes the one unused the longest, and no other repository's", %{root: root} do
     now = System.os_time(:second)
     key = fn n -> n |> Integer.to_string() |> String.pad_leading(64, "0") end
     :ok = keep("qa-other", @key, "other")
 
-    for n <- 1..10 do
+    for n <- 1..20 do
       :ok = keep("qa-1", key.(n), "pictures #{n}")
       {:ok, path} = GalleryBasePictures.fetch_path("qa-1", key.(n))
       File.touch!(path, now - 100 + n)
@@ -154,16 +154,16 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePicturesTest do
 
     # The oldest kept is the base a pass reads now.
     assert {:ok, _path} = GalleryBasePictures.fetch_path("qa-2", key.(1))
-    :ok = keep("qa-1", key.(11), "pictures 11")
-    assert root |> Path.join("mayor") |> File.ls!() |> length() == 10
+    :ok = keep("qa-1", key.(21), "pictures 21")
+    assert root |> Path.join("mayor") |> File.ls!() |> length() == 20
     assert GalleryBasePictures.fetch_path("qa-1", key.(2)) == {:error, :none}
-    for n <- [1, 3, 10, 11], do: assert({:ok, _path} = GalleryBasePictures.fetch_path("qa-1", key.(n)))
+    for n <- [1, 3, 20, 21], do: assert({:ok, _path} = GalleryBasePictures.fetch_path("qa-1", key.(n)))
     assert {:ok, _path} = GalleryBasePictures.fetch_path("qa-other", @key)
 
     # One that can't be read is the first to go.
-    unreadable = Path.join([root, "mayor", key.(12) <> ".gone.tar"])
+    unreadable = Path.join([root, "mayor", key.(22) <> ".gone.tar"])
     File.ln_s!("nowhere", unreadable)
-    :ok = keep("qa-1", key.(13), "pictures 13")
+    :ok = keep("qa-1", key.(23), "pictures 23")
     assert {:error, :enoent} = File.lstat(unreadable)
   end
 

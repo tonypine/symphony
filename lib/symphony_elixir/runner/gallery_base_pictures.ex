@@ -9,8 +9,9 @@ defmodule SymphonyElixir.Runner.GalleryBasePictures do
   The key (`key/3`) is made of:
 
     * what the driver asks for: the base's tree (its sources, its manifest and so its gallery's command, its lockfiles),
-      the part, each window size (name, width and height, in px) and each appearance, in their order, since the pictures
-      are named by them, and, when the gallery needs the app running, what the app is started with;
+      the part, the one width they are drawn at, in px, and each appearance, in their order, since the pictures
+      are named by them, and, when the gallery needs the app running, what the app is started with. A pass that draws at
+      several widths has a key, and keeps a set, for each, so another that draws at some of them reads those;
     * what draws: the UI adapters by their trees (the browser's version, the pixel density and how a page is pictured are
       theirs), the runner's tree, and the version installed of each runtime the base declares;
     * where it is drawn: the run image (its fonts and libraries) and the processor's architecture for a web part; for any
@@ -38,7 +39,7 @@ defmodule SymphonyElixir.Runner.GalleryBasePictures do
   alias SymphonyElixir.Workspace
 
   # Changed when what is kept, or how a picture is named, does.
-  @key_version 1
+  @key_version 2
   @question_timeout_ms 60_000
 
   @typedoc "Pictures by their file names."
@@ -117,7 +118,7 @@ defmodule SymphonyElixir.Runner.GalleryBasePictures do
   defp fetch(key, file, run_api) do
     case RunApiClient.get_gallery_base_pictures(key, file, run_api) do
       :ok -> read(file)
-      {:error, {:status, 404}} -> {:error, "none are kept of this base drawn the same way today"}
+      {:error, {:status, 404}} -> {:error, "none are kept drawn the same way today"}
       {:error, {:status, 410}} -> {:error, "the ones kept were damaged, and are removed"}
       {:error, reason} -> {:error, "the ones kept could not be read: #{FailureCause.describe(reason)}"}
     end

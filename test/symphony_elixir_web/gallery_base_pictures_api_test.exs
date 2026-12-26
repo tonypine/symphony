@@ -178,6 +178,10 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
       {changes["base_pictures"], sides}
     end
 
+    @desktop %{name: "desktop", width: 1440, height: 900}
+    @phone %{name: "phone", width: 390, height: 844}
+    @phone_first [windows: [@phone, @desktop]]
+
     defp gallery_changes!(root, name, options) do
       token = run!(name)
       directory = Path.join(root, name)
@@ -198,7 +202,7 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
       context = %{ui_sessions: sessions, workspace: repository, host: :linux, base_branch: "main", run_api: client}
       context = Map.merge(context, %{manifest: manifest, spec: spec})
       context = Map.merge(context, %{run_id: name, agent_socket: nil, walker: self(), evidence_folder: Path.join(directory, "evidence"), today: Keyword.get(options, :today, ~D[2026-12-25])})
-      job = %{qa_target: %{window: nil, appearance: Keyword.get(options, :appearance, "dark")}, gallery_windows: [%{name: "desktop", width: Keyword.get(options, :width, 1440), height: 900}]}
+      job = %{qa_target: %{window: nil, appearance: Keyword.get(options, :appearance, "dark")}, gallery_windows: Keyword.get(options, :windows, [@desktop])}
 
       test = self()
 
@@ -215,29 +219,33 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
       {changes, drawn_sides()}
     end
 
+    # What was drawn, in order: each side at 1440 px, or a side with the other width it was drawn at.
     defp drawn_sides(sides \\ []) do
       receive do
-        {:drawn, side, _width} -> drawn_sides([side | sides])
+        {:drawn, side, 1440} -> drawn_sides([side | sides])
+        {:drawn, side, width} -> drawn_sides([{side, width} | sides])
       after
         0 -> Enum.reverse(sides)
       end
     end
 
-    test "a base one ticket's pass drew is read by another's, and drawn again for another tree, size, appearance or day, or once damaged", %{root: root} do
+    test "a base one ticket's pass drew is read by another's, and drawn again for another tree, appearance or day, or once damaged", %{root: root} do
       # Less than their tar takes, so it goes in pieces.
       Application.put_env(:symphony_elixir, :transfer_body_max_bytes, 4_000)
       on_exit(fn -> Application.delete_env(:symphony_elixir, :transfer_body_max_bytes) end)
-      assert {%{"from" => "drawn", "why" => "none are kept" <> _rest} = first, [:change, :base]} = compared!(root, "qa-1")
-      refute Map.has_key?(first, "not_kept")
+      assert {%{"drawn" => %{"pictures" => 1, "missed" => missed} = drawn} = first, [:change, :base]} = compared!(root, "qa-1")
+      assert missed =~ ~r/\Abase [0-9a-f]{12} at 1440 px wide: none are kept drawn the same way today\z/
+      refute Map.has_key?(first, "read") or Map.has_key?(drawn, "not_kept")
 
-      # Another ticket, another commit of main with the same tree.
-      assert {%{"from" => "store"}, [:change]} = compared!(root, "qa-2")
+      # Another ticket, another commit of main with the same tree; a size's name and height draw nothing else.
+      assert {%{"read" => %{"pictures" => 1}} = read, [:change]} = compared!(root, "qa-2", windows: [%{width: 1440, height: 1000}])
+      refute Map.has_key?(read, "drawn")
 
-      for {name, options} <- [{"qa-tree", [story: "two"]}, {"qa-size", [width: 390]}, {"qa-appearance", [appearance: "light"]}, {"qa-day", [today: ~D[2026-12-26]]}] do
-        assert {%{"from" => "drawn"}, [:change, :base]} = compared!(root, name, options)
+      for {name, options} <- [{"qa-tree", [story: "two"]}, {"qa-appearance", [appearance: "light"]}, {"qa-day", [today: ~D[2026-12-26]]}] do
+        assert {%{"drawn" => _facts}, [:change, :base]} = compared!(root, name, options)
       end
 
-      assert {%{"from" => _store_or_drawn}, _sides} = compared!(root, "qa-again")
+      assert {%{}, _sides} = compared!(root, "qa-again")
       # Damaged in place, each with the time of its last use: that order is what decides which sets stay.
       for kept <- Path.wildcard(Path.join(root, "kept/mayor/*")) do
         %File.Stat{mtime: last_used} = File.stat!(kept, time: :posix)
@@ -245,8 +253,38 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
         File.touch!(kept, last_used)
       end
 
-      assert {%{"from" => "drawn", "why" => "the ones kept were damaged, and are removed"}, [:change, :base]} = compared!(root, "qa-damaged")
-      assert {%{"from" => "store"}, [:change]} = compared!(root, "qa-after")
+      assert {%{"drawn" => %{"missed" => missed}}, [:change, :base]} = compared!(root, "qa-damaged")
+      assert missed =~ "at 1440 px wide: the ones kept were damaged, and are removed"
+      assert {%{"read" => _facts}, [:change]} = compared!(root, "qa-after")
+    end
+
+    test "each size is a set of its own: a pass reads the sizes kept of its base, draws the others alone, and compares them all", %{root: root} do
+      assert {_changes, [:change, :base]} = gallery_changes!(root, "qa-desktop", [])
+
+      assert {changes, [{:change, 390}, :change, {:base, 390}]} = gallery_changes!(root, "qa-both", @phone_first)
+      assert %{"read" => %{"pictures" => 1}, "drawn" => %{"pictures" => 1, "missed" => missed} = drawn} = changes["base_pictures"]
+      assert missed =~ "at 390 px wide: none are kept"
+      refute Map.has_key?(drawn, "not_kept") or Map.has_key?(changes, "change_not_kept")
+      # Of the change's two, both differ from the base's: the one read and the one drawn, each under its size's name.
+      assert changes["changed"] == ["button-default-desktop-1.png", "button-default-phone-1.png"]
+      assert {changes["same"], Enum.map(changes["files"], &Path.basename/1)} == {[], changes["changed"]}
+
+      # Both are kept now, by whichever pass drew them.
+      assert {%{"changed" => ["button-default-1.png"]}, [{:change, 390}]} = gallery_changes!(root, "qa-phone", windows: [@phone])
+      assert {%{"read" => %{"pictures" => 2}}, [{:change, 390}, :change]} = compared!(root, "qa-both-again", @phone_first)
+    end
+
+    test "a change drawn at two sizes is the next ticket's base at either one or both", %{root: root} do
+      assert {changes, _sides} = gallery_changes!(root, "qa-merged", [change: "two"] ++ @phone_first)
+      refute Map.has_key?(changes, "change_not_kept")
+
+      for {name, windows, sides, same} <- [
+            {"qa-desktop", [@desktop], [:change], ["button-default-1.png"]},
+            {"qa-phone", [@phone], [{:change, 390}], ["button-default-1.png"]},
+            {"qa-both", [@desktop, @phone], [:change, {:change, 390}], ["button-default-desktop-1.png", "button-default-phone-1.png"]}
+          ] do
+        assert {%{"same" => ^same, "changed" => []}, ^sides} = gallery_changes!(root, name, story: "two", windows: windows)
+      end
     end
 
     test "the pictures a pass drew of its change are the base's of the next ticket once it is merged, so that pass draws its change alone", %{root: root} do
@@ -255,10 +293,10 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
 
       # Squashed onto the main it was up to date with: another commit, the same tree.
       # The double draws every change alike.
-      assert {%{"same" => ["button-default-1.png"], "base_pictures" => %{"from" => "store"}}, [:change]} = gallery_changes!(root, "qa-next", story: "two", change: "three")
+      assert {%{"same" => ["button-default-1.png"], "base_pictures" => %{"read" => _facts}}, [:change]} = gallery_changes!(root, "qa-next", story: "two", change: "three")
 
       # Merged behind its main, whose tree then holds another's change too: no pass drew it.
-      assert {%{"base_pictures" => %{"from" => "drawn"}}, [:change, :base]} = gallery_changes!(root, "qa-behind", story: "two and another's")
+      assert {%{"base_pictures" => %{"drawn" => _facts}}, [:change, :base]} = gallery_changes!(root, "qa-behind", story: "two and another's")
     end
 
     test "a change drawn from something else than its commit's tree is not kept, and the answer says why", %{root: root} do
@@ -267,7 +305,7 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
             {"qa-manifest", [spec_manifest: %{"version" => 7}], "this branch's .symphony/manifest.yml is not in every part the one this pass goes by"}
           ] do
         assert {%{"change_not_kept" => ^why}, [:change, :base]} = gallery_changes!(root, name, [change: "changed by #{name}", story: "of #{name}"] ++ options)
-        assert {%{"base_pictures" => %{"from" => "drawn"}}, [:change, :base]} = gallery_changes!(root, name <> "-next", story: "changed by #{name}")
+        assert {%{"base_pictures" => %{"drawn" => _facts}}, [:change, :base]} = gallery_changes!(root, name <> "-next", story: "changed by #{name}")
       end
     end
 
@@ -296,8 +334,9 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
           # The step does not even name the key.
           refute inspect(changes) =~ key
           # Each clone has commits of its own, and each draw its time.
-          answered = changes |> Map.drop(["base", "change_seconds"]) |> Map.update!("base_pictures", &Map.delete(&1, "seconds"))
-          {key, %{pictures: pictures, answered: answered |> inspect() |> String.replace(name, "the run")}}
+          answered = changes |> Map.drop(["base", "change_seconds"]) |> update_in(["base_pictures", "drawn"], &Map.delete(&1, "seconds"))
+          answered = answered |> inspect() |> String.replace(name, "the run") |> String.replace(String.slice(changes["base"], 0, 12), "the base")
+          {key, %{pictures: pictures, answered: answered}}
         end
 
       # Two values make two keys, and all else is the same.

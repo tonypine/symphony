@@ -529,7 +529,8 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       driver = driver(ctx, head_answers, options)
 
       assert {:ok, changes} = QaStepDriver.gallery_changes(driver)
-      assert {%{"from" => "drawn", "not_kept" => "this pass has no store of them", "seconds" => 0}, changes} = Map.pop(changes, "base_pictures")
+      assert {base_pictures, changes} = Map.pop(changes, "base_pictures")
+      assert base_pictures == %{"drawn" => %{"pictures" => 3, "not_kept" => "this pass has no store of them", "seconds" => 0}}
       assert {0, changes} = Map.pop(changes, "change_seconds")
       assert {"this pass has no store of them", changes} = Map.pop(changes, "change_not_kept")
 
@@ -748,7 +749,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
         {:ok, left} = Agent.start_link(fn -> keys end)
         take = fn [next | rest] -> {next, if(rest == [], do: [next], else: rest)} end
         key = fn drawing, _manifest -> if drawing.tree == "tree-1", do: Agent.get_and_update(left, take), else: {:error, "not the change's"} end
-        keep = fn "one", %{"button-default-1.png" => ^red} -> kept end
+        keep = fn "one", %{"button-default@-1.png" => ^red} -> kept end
         %{key: key, fetch: fn "one" -> {:error, "none are kept"} end, keep: keep}
       end
 
@@ -756,16 +757,18 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
         answers = one_button(Path.join(ctx.root, "head-evidence"), red)
         options = [product: product, catalog_draw_args: @list, catalog_needs_no_app?: true]
         options = options ++ [command: command, open_base: open_base, base_store: store]
-        assert {:ok, %{"same" => ["button-default-1.png"], "base_pictures" => told}} = QaStepDriver.gallery_changes(driver(ctx, answers, options))
+        assert {:ok, changes} = QaStepDriver.gallery_changes(driver(ctx, answers, options))
+        assert %{"same" => ["button-default-1.png"], "base_pictures" => %{"drawn" => told} = from} = changes
+        assert map_size(from) == 1
         Map.delete(told, "seconds")
       end
 
-      drawn = %{"from" => "drawn"}
+      drawn = %{"pictures" => 1}
       assert told.("mac-app", no_tree, store.([{:ok, "one"}], :ok)) == Map.put(drawn, "not_kept", "the base's tree could not be read: fatal: bad object")
       assert told.("mac-app", with_tree, store.([{:error, "no version"}], :ok)) == Map.put(drawn, "not_kept", "no version")
       assert told.(nil, with_tree, store.([{:ok, "one"}], :ok)) == Map.put(drawn, "not_kept", "the pass drives no product, and those are kept by product")
 
-      drawn = Map.put(drawn, "why", "none are kept")
+      drawn = Map.put(drawn, "missed", "base abc at 1400 px wide: none are kept")
       assert told.("mac-app", with_tree, store.([{:ok, "one"}], :ok)) == drawn
       assert told.("mac-app", with_tree, store.([{:ok, "one"}], {:error, "too large"})) == Map.put(drawn, "not_kept", "too large")
       assert told.("mac-app", with_tree, store.([{:ok, "one"}, {:ok, "two"}], :ok)) == Map.put(drawn, "not_kept", "what they are drawn from changed meanwhile")
@@ -804,7 +807,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
       assert told.([], %{}) == nil
       {:messages, messages} = Process.info(self(), :messages)
-      pictures = %{"button-default-1.png" => red}
+      pictures = %{"button-default@-1.png" => red}
       assert [{:kept, "change-tree", ^pictures}, {:fetched, "base-tree"}, {:kept, "base-tree", ^pictures}] = Enum.filter(messages, &(elem(&1, 0) in [:kept, :fetched]))
 
       assert told.([], %{"change-tree" => {:error, "too large"}}) == "too large"
@@ -814,6 +817,69 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert told.([], %{["status", "--porcelain"] => {"fatal: no index\n", 128}}) == "whether the workspace is the commit's could not be read: fatal: no index"
       assert told.([], %{"HEAD" => {"", 0}}) == "it has no .symphony/manifest.yml"
       assert told.([base_store: nil], %{}) == "this pass has no store of them"
+    end
+
+    test "each width has a key and a set of its own, whose names say no size: one refused or missing is told by its width", ctx do
+      [head_dir, base_dir] = for name <- ["head-evidence", "base-evidence"], do: Path.join(ctx.root, name)
+      [red, blue] = for pixel <- [<<255, 0, 0, 255>>, <<0, 0, 255, 255>>], do: png(pixel)
+      yaml = manifest_drawn_with(@list)
+      {:ok, %{raw: raw}} = RepoManifest.parse(yaml)
+      git = git_with_base(yaml)
+      test = self()
+
+      command = fn
+        "git", ["rev-parse", "--verify", commit], _dir -> {commit <> "\n", 0}
+        "git", ["status", "--porcelain"], _dir -> {"", 0}
+        program, arguments, directory -> git.(program, arguments, directory)
+      end
+
+      key = fn drawing, _manifest -> {:ok, {String.replace(drawing.tree, "^{tree}", ""), drawing.width}} end
+      # What an earlier pass kept of the base at 1440 px: a name is the same however many sizes a pass draws.
+      kept_names = ["button-default@-dark-1.png", "button-default@-light-1.png"]
+
+      fetch = fn
+        {"abc", 1440} -> {:ok, Map.new(kept_names, &{&1, red})}
+        {"abc", 390} -> {:error, "none are kept"}
+        {"abc", _width} -> {:error, "damaged"}
+      end
+
+      keep = fn {_tree, width} = key, pictures ->
+        send(test, {:kept, key, pictures |> Map.keys() |> Enum.sort()})
+        if width == 390, do: {:error, "too large"}, else: :ok
+      end
+
+      two = fn directory, bytes -> drawing(directory, [{"dark.png", bytes}, {"light.png", red}]) end
+      button = {:ok, %{"entries" => [%{"component" => "Button"}]}}
+      base = %{"ui_catalog_list" => button, "ui_catalog_draw" => two.(base_dir, red)}
+      head = %{"ui_catalog_list" => button, "ui_catalog_draw" => two.(head_dir, blue)}
+
+      windows = for {name, width} <- [{"wide", 1920}, {"desktop", 1440}, {"phone", 390}], do: %{name: name, width: width, height: 900}
+      options = [product: "mac-app", catalog_draw_args: @list, catalog_needs_no_app?: true]
+      options = options ++ [catalog_appearances: ["dark", "light"], run_manifest: raw]
+      options = options ++ [command: command, base_store: %{key: key, fetch: fetch, keep: keep}]
+      options = options ++ [open_base: fn _checkout, _manifest -> FakeSessions.start(:base, base, base_dir, by_program: true) end]
+      assert {:ok, changes} = QaStepDriver.gallery_changes(driver(ctx, head, options ++ [gallery_windows: windows]))
+
+      assert changes["changed"] == for(size <- ~w(desktop phone wide), do: "button-default-#{size}-dark-1.png")
+      assert changes["same"] == for(size <- ~w(desktop phone wide), do: "button-default-#{size}-light-1.png")
+      assert changes["change_not_kept"] == "those 390 px wide: too large"
+
+      assert changes["base_pictures"] == %{
+               "read" => %{"pictures" => 2, "seconds" => 0},
+               "drawn" => %{
+                 "pictures" => 4,
+                 "seconds" => 0,
+                 "missed" => "base abc at 1920 px wide: damaged; base abc at 390 px wide: none are kept",
+                 "not_kept" => "those 390 px wide: too large"
+               }
+             }
+
+      # The base is drawn at the widths it has none of, in one start of its gallery.
+      assert [1920, 390] = for({:base, false, "ui_catalog_draw", %{"width" => width}} <- calls(), do: width) |> Enum.sort(:desc)
+      assert_received {:kept, {"HEAD", 1440}, ^kept_names}
+      one_size = driver(ctx, head, options ++ [gallery_windows: [%{width: 1440, height: 900}]])
+      assert {:ok, %{"changed" => ["button-default-dark-1.png"], "same" => ["button-default-light-1.png"]}} = QaStepDriver.gallery_changes(one_size)
+      assert_received {:kept, {"HEAD", 1440}, ^kept_names}
     end
 
     test "a base whose gallery takes no list is never started: every picture of the change is new, and the answer says why", ctx do
