@@ -76,7 +76,8 @@
           "work": {"cpu_cores": 3.5, "memory_mb": 2900},
           "serving": {"cpu_cores": 0.5, "memory_mb": 640},
           "other": {"cpu_cores": 1.5, "memory_mb": 510},
-          "other_most": [{"name": "mds_stores", "cpu_cores": 1.25, "memory_mb": 180}]
+          "other_most": [{"name": "mds_stores", "cpu_cores": 1.25, "memory_mb": 180}],
+          "work_items": [{"id": "rnr_1", "kind": "github_job", "cpu_cores": 3.5, "memory_mb": 2900}]
         }
       ]
     }

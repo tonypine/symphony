@@ -37,14 +37,20 @@ type Reading struct {
 // Reader reads the machine it runs on.
 type Reader struct {
 	Log *log.Logger
+	// WorkItemsOf tells the runs and the GitHub jobs of a Linux host apart; nil tells none.
+	WorkItemsOf WorkItemsOf
 }
+
+// WorkItemsOf is whose each of containers (Docker's ids) is, one that is no run's and no GitHub job's left out; false while
+// that is not known. It is asked with each reading of the processes, so it answers at once or soon.
+type WorkItemsOf func(ctx context.Context, containers []string) (map[string]manifest.WorkItem, bool)
 
 // Run calls taken with each reading, one at a time, until ctx ends.
 func (r Reader) Run(ctx context.Context, taken func(Reading)) {
 	processes := make(chan manifest.ProcessReading)
 	go func() {
 		defer close(processes)
-		readProcesses(ctx, r.Log, func(reading manifest.ProcessReading) {
+		readProcesses(ctx, r.Log, r.WorkItemsOf, func(reading manifest.ProcessReading) {
 			select {
 			case processes <- reading:
 			case <-ctx.Done():

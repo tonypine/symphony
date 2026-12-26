@@ -587,8 +587,10 @@ func TestAStreamThatFallsSilentIsReconnected(t *testing.T) {
 		done <- stream.Run(ctx, func(Command) error { handled++; time.Sleep(150 * time.Millisecond); return nil })
 	}()
 	deadline := time.Now().Add(3 * time.Second)
+	// The second connection opens once the command is handled, and its acknowledgement is posted beside it: both are
+	// waited for, since stopping between the two would leave the command unacknowledged.
 	for {
-		if connections, _ := fake.seen(); len(connections) >= 2 {
+		if connections, acks := fake.seen(); len(connections) >= 2 && len(acks) >= 1 {
 			break
 		}
 		if time.Now().After(deadline) {

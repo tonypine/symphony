@@ -1,7 +1,8 @@
 defmodule SymphonyElixir.Infrastructure.UsageHour do
   @moduledoc """
   An hour of what a VM or a machine used (table `usage_hours`): the lines of its minutes (`SymphonyElixir.Infrastructure.UsageMinute`),
-  under `lines`, compressed, since every row is in memory: some 5 KB an hour. `host_id` is the host whose agent read it, `vm`
+  under `lines`, compressed, since every row is in memory: some 6 KB an hour, and 1.2 KB more for each run or GitHub job
+  at work all of it. `host_id` is the host whose agent read it, `vm`
   the name and `kind` (`ticket` or `job`) of a VM a Mac made, nil for the host itself, and `cores` and `memory_mb` what it had
   then. `figures` are what a size is chosen by, so that 30 days are looked through without their lines: the minutes with
   work, those that swapped, those the processor was full, and the highest CPU and memory.

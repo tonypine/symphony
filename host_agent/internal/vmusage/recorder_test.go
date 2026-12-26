@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -60,6 +61,60 @@ func TestAMinuteIsReportedOnceItIsOverUntilSymphonyTookIt(t *testing.T) {
 	recorder.Accepted(sent)
 	if left, _ := reported(recorder, nine.Add(130*time.Second)); len(left) != 1 || left[0].Minute != "2026-12-24T09:01:00Z" {
 		t.Fatalf("reported %+v", left)
+	}
+}
+
+// A host's reading names its items; one that starts or ends within the minute is in the readings it was at work in.
+func TestAMinuteHoldsEachWorkItemsUseInTheReadingsItWasIn(t *testing.T) {
+	recorder := &Recorder{WorkIDs: func(VM) []string { return []string{"run-1"} }}
+	item := func(id, kind string) manifest.WorkItemUse {
+		return manifest.WorkItemUse{WorkItem: manifest.WorkItem{ID: id, Kind: kind}, Use: manifest.Use{CPUCores: 1, MemoryMB: 700}}
+	}
+	run, job := item("run-1", manifest.WorkItemRun), item("rnr_1", manifest.WorkItemGitHubJob)
+	for i, items := range [][]manifest.WorkItemUse{{run}, {run, job}, {job}, {}} {
+		reading := processes()
+		reading.Processes.WorkItems = &items
+		recorder.Take(VM{}, reading, nine.Add(time.Duration(5*i)*time.Second))
+	}
+	recorder.Take(VM{}, processes(), nine.Add(20*time.Second))
+	recorder.End(VM{})
+	minutes, _ := reported(recorder, nine.Add(time.Minute))
+	said, _ := json.Marshal(minutes[0].Processes)
+	for want, times := range map[string]int{`"work_items":[]`: 1, `"work_items"`: 4, `{"id":"run-1","kind":"run","cpu_cores":1,"memory_mb":700}`: 2, `{"id":"rnr_1","kind":"github_job",`: 2} {
+		if strings.Count(string(said), want) != times {
+			t.Errorf("not %d times %s in %s", times, want, said)
+		}
+	}
+	// One read a moment after who is at work was asked is named all the same.
+	if fmt.Sprint(minutes[0].WorkIDs) != "[run-1 rnr_1]" {
+		t.Fatalf("at work were %v", minutes[0].WorkIDs)
+	}
+}
+
+// All the work of a VM a Mac made is the one's it was made for; of two GitHub jobs in a job VM nobody can say whose it is.
+func TestTheWorkOfAMacsVMIsTheOnesAtWorkInIt(t *testing.T) {
+	var atWork []string
+	recorder := &Recorder{WorkIDs: func(VM) []string { return atWork }}
+	ticketVM := VM{Name: "symphony-ticket-greet-1", Kind: manifest.MacosVMForTicket}
+	use := manifest.Use{CPUCores: 1}
+	for _, one := range []struct {
+		vm     VM
+		atWork []string
+		want   *[]manifest.WorkItemUse
+	}{
+		{ticketVM, []string{"run-1"}, &[]manifest.WorkItemUse{{WorkItem: manifest.WorkItem{ID: "run-1", Kind: "run"}, Use: use}}},
+		{jobVM, []string{"rnr_1"}, &[]manifest.WorkItemUse{{WorkItem: manifest.WorkItem{ID: "rnr_1", Kind: "github_job"}, Use: use}}},
+		{jobVM, []string{}, &[]manifest.WorkItemUse{}},
+		{jobVM, []string{"rnr_1", "rnr_2"}, nil},
+	} {
+		atWork = one.atWork
+		recorder.Take(one.vm, processes(), nine)
+		recorder.End(one.vm)
+		minutes, sent := reported(recorder, nine.Add(time.Minute))
+		recorder.Accepted(sent)
+		if got := minutes[0].Processes[0].WorkItems; !reflect.DeepEqual(got, one.want) {
+			t.Errorf("of %v at work in %s: %+v", one.atWork, one.vm.Name, got)
+		}
 	}
 }
 
@@ -146,7 +201,7 @@ func TestAVMIsReadByOneReaderUntilItIsLeft(t *testing.T) {
 		many := strings.Repeat(`{"name":"`+long+`","cpu_cores":1,"memory_mb":1},`, 30)
 		problem := `{"problem":"powermetrics ended, and is started again each 1m0s:\n  not permitted"}` + "\n"
 		printed := "not JSON\n{}\n" + problem + problem + `{"cores":8,"memory_mb":6144,"whole":{"second":999,"cpu_cores":2}}` + "\n" +
-			`{"cores":8,"memory_mb":6144,"processes":{"second":0,"other_most":[` + strings.TrimSuffix(many, ",") + `]}}` + "\n"
+			`{"cores":8,"memory_mb":6144,"processes":{"second":0,"work_items":[{"id":"made up"}],"other_most":[` + strings.TrimSuffix(many, ",") + `]}}` + "\n"
 		_ = read(strings.NewReader(printed))
 		<-ctx.Done()
 		return ctx.Err()
@@ -164,7 +219,7 @@ func TestAVMIsReadByOneReaderUntilItIsLeft(t *testing.T) {
 	// The minute it was left in is said once it is over.
 	minutes, _ := reported(recorder, time.Now().Add(time.Minute))
 	last := minutes[len(minutes)-1]
-	if minutes[0].VM != "symphony-job-greet" || minutes[0].Kind != "job" || last.Cores != 8 || len(last.Processes) != 1 || len(last.Processes[0].OtherMost) != maxNamed || len(last.Processes[0].OtherMost[0].Name) != maxName {
+	if minutes[0].VM != "symphony-job-greet" || minutes[0].Kind != "job" || last.Cores != 8 || len(last.Processes) != 1 || last.Processes[0].WorkItems == nil || len(*last.Processes[0].WorkItems) != 0 || len(last.Processes[0].OtherMost) != maxNamed || len(last.Processes[0].OtherMost[0].Name) != maxName {
 		t.Fatalf("reported %+v", minutes)
 	}
 	if whole := minutes[0].Whole; len(whole) != 1 || whole[0].Second > 59 {

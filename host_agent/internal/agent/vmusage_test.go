@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,5 +95,48 @@ func TestAHostSaysWhatItUsed(t *testing.T) {
 	a.Pass(context.Background())
 	if minutes := last(fake).UsageMinutes; len(minutes) == 0 || minutes[0].VM != "" || minutes[0].MemoryMB == 0 || len(minutes[0].Whole) == 0 {
 		t.Fatalf("report %+v", minutes)
+	}
+}
+
+// A host's containers are told apart by what Symphony made them for: a going run's sandbox with its services, a GitHub job's
+// runner; a site, and a sandbox kept with no run going, are nobody's. Docker is asked once for each new container.
+func TestAHostsContainersAreItsRunsAndGitHubJobs(t *testing.T) {
+	a, logs := setup(t, &symphony{}, &docker{})
+	listings, listed := 0, "5b0c|web-issue-1|\ndb01|web-issue-1|\n9a01||rnr_1\n517e||\n4e97|web-issue-2|\n"
+	var fails error
+	a.Docker = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		listings++
+		if want := []string{"ps", "--all", "--no-trunc", "--format", containerOwnerFormat}; !slices.Equal(args, want) {
+			t.Errorf("docker %q", args)
+		}
+		return []byte(listed), fails
+	}
+	a.runs = &Runs{going: map[string]string{"web-issue-1": "run-1"}}
+	of := func(containers ...string) string {
+		items, known := a.workItemsOf(context.Background(), containers)
+		return fmt.Sprint(items, known)
+	}
+	all := []string{"4e97", "517e", "5b0c", "9a01", "buildkit", "db01"}
+	want := "map[5b0c:{run-1 run} 9a01:{rnr_1 github_job} db01:{run-1 run}] true"
+	if got := of(all...); got != want || of(all...) != want || listings != 1 {
+		t.Fatalf("they are %s after %d listings", got, listings)
+	}
+	// Another run in a sandbox that was kept: the container is known, whose it is now is asked of the runs.
+	a.runs.markGoing("web-issue-2", "run-2")
+	if got := of("4e97"); got != "map[4e97:{run-2 run}] true" || listings != 1 {
+		t.Fatalf("it is %s after %d listings", got, listings)
+	}
+	// A container Docker can't be asked of leaves nobody known, said once, until it answers.
+	listed, fails = "no daemon", errors.New("exit status 1")
+	if got := of("4e97", "9a02"); got != "map[] false" || of("4e97", "9a02") != got || strings.Count(logs.String(), "docker ps: exit status 1: no daemon") != 1 {
+		t.Fatalf("they are %s, logged %s", got, logs)
+	}
+	listed, fails = "4e97|web-issue-2|\n9a02||rnr_2\n", nil
+	if got := of("4e97", "9a02"); got != "map[4e97:{run-2 run} 9a02:{rnr_2 github_job}] true" {
+		t.Fatalf("they are %s", got)
+	}
+	a.runs = nil
+	if got := of("4e97"); got != "map[] true" {
+		t.Fatalf("they are %s before the runs are read", got)
 	}
 }

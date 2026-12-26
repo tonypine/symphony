@@ -1043,9 +1043,14 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       refute capture_log(fn -> look!() end) =~ "A GitHub job waits"
       assert waits_by_job() == %{1 => "linux-1 has 0.5 GB of memory free and a job needs 2."}
 
-      # Its cause changes: said again.
-      report!(host, [], %{github_runner: %{"problem" => "Sysbox is not installed."}})
-      assert capture_log(fn -> look!() end) =~ ~s(reason="linux-1: Sysbox is not installed.")
+      # Its cause changes: said again, at the first look after the report, which the server's own timer may make.
+      log =
+        capture_log(fn ->
+          report!(host, [], %{github_runner: %{"problem" => "Sysbox is not installed."}})
+          look!()
+        end)
+
+      assert log =~ ~s(reason="linux-1: Sysbox is not installed.")
 
       log =
         capture_log(fn ->

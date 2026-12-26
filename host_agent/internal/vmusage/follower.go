@@ -180,6 +180,8 @@ func (f *Follower) take(vm VM, output io.Reader) error {
 			continue
 		}
 		if processes := reading.Processes; processes != nil {
+			// Who is at work in it is the recorder's to say.
+			processes.WorkItems = nil
 			processes.OtherMost = processes.OtherMost[:min(maxNamed, len(processes.OtherMost))]
 			for i := range processes.OtherMost {
 				name := processes.OtherMost[i].Name

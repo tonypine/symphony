@@ -1481,6 +1481,66 @@ rest of both, and every other infrastructure route, is in `lib/symphony_elixir/i
 `system` is on each host, and on each running run or job for the VM it is in: `macos`, `windows` or `linux`, null while
 nothing says it. A job in a Mac's job VM, and a ticket's run in a VM of its own on a Mac, are `macos`.
 
+`GET /api/v1/infrastructure/hosts/:id/usage?vm=&hours=` answers what a host used in the last `hours` (1 to 720, 24 when absent), or `vm`, a VM its
+Mac made. Its `points` are a line each of `point_minutes` (1 up to 3 hours, 10 up to 24), and each says what every run and GitHub
+job at work in it used, beside `work`, the sum:
+
+```json
+{
+  "at": "2026-12-26T12:16:00Z",
+  "minutes": 1,
+  "cpu_cores": {"average": 7.75, "highest": 7.96},
+  "memory_mb": {"average": 5813.63, "highest": 6899},
+  "work": {"cpu_cores": {"average": 7.5, "highest": 7.82}, "memory_mb": {"average": 5172.08, "highest": 6350}},
+  "work_ids": ["01MAQA1E60728N4PVK0SDNG4JH-1798286654136119-114506", "rnr_01MAS3RATEVH72C9TJPJJHPXM2"],
+  "work_items": [
+    {"id": "01MAQA1E60728N4PVK0SDNG4JH-1798286654136119-114506", "kind": "run", "readings": 12,
+     "cpu_cores": {"average": 2.1, "highest": 3.4}, "memory_mb": {"average": 1790.5, "highest": 2210},
+     "repo_key": "web", "issue_identifier": "SY-1", "run_kind": "implementation"},
+    {"id": "rnr_01MAS3RATEVH72C9TJPJJHPXM2", "kind": "github_job", "readings": 12,
+     "cpu_cores": {"average": 5.4, "highest": 6.1}, "memory_mb": {"average": 3381.58, "highest": 4140}}
+  ],
+  "most_at_once": {"runs": 1, "github_jobs": 1}
+}
+```
+
+| Field | What it is |
+| --- | --- |
+| `work_items[].id` | as in `work_ids`: the run's, or the GitHub runner's that has the job |
+| `work_items[].kind` | `run`, its own services with it, or `github_job` |
+| `work_items[].readings` | how many readings it was in, 12 a minute: its average is of those alone, and so is not a share of the point's |
+| `repo_key`, `issue_identifier`, `run_kind` | a run's ticket and kind (`implementation`, `qa`, `ci_fix`...), while Symphony knew them when a minute of it came |
+| `most_at_once` | the most runs and GitHub jobs that went at once in one reading |
+
+The highest CPU is of 5 seconds, the memory is less the file cache. The items add up to `work` but for a site's use and a
+sandbox's kept with no run going. A point has no `work_items` when its agent told none apart: one from before them, a job VM with
+two GitHub jobs at work, a macOS host VM. An empty list is nothing at work.
+
+`work_summary` sums the asked hours up, from the `minutes` whose items were told apart:
+
+```json
+{
+  "minutes": 1420,
+  "runs": {
+    "count": 31,
+    "peak_memory_mb": {"median": 1890, "percentile_95": 3020, "highest": 3410},
+    "average_cpu_cores": {"median": 1.12, "percentile_95": 2.9, "highest": 3.35}
+  },
+  "github_jobs": {
+    "count": 84,
+    "peak_memory_mb": {"median": 2240, "percentile_95": 4100, "highest": 4380},
+    "average_cpu_cores": {"median": 2.61, "percentile_95": 5.7, "highest": 6.4}
+  },
+  "at_once": [
+    {"runs": 0, "github_jobs": 0, "minutes": 610, "cpu_cores": {"average": 0.21, "highest": 2.4}, "memory_mb": {"average": 905.2, "highest": 1480}},
+    {"runs": 1, "github_jobs": 2, "minutes": 95, "cpu_cores": {"average": 6.8, "highest": 8}, "memory_mb": {"average": 5120.4, "highest": 6899}}
+  ]
+}
+```
+
+A spread is of the items' own figures in those hours, by the nearest rank, so of fewer than 20 the 95th percentile is the highest;
+null for a kind with none. `at_once` is what the whole VM used, by the most that went at once in each minute.
+
 `PUT /api/v1/control/infrastructure/hosts/:id/name` gives a machine or a VM the name people read:
 
 ```json
