@@ -19,6 +19,7 @@ function fakePlaywright({ launchError, closing = {}, launched, evaluate = () => 
   const page = {
     on: (event, listener) => (listeners[event] = listener),
     mainFrame: () => ({}),
+    frames: () => [{ evaluate }],
     // By default a page whose main thread never yields: no evaluate is ever answered.
     evaluate,
     viewportSize: () => ({ width: 1280, height: 800 }),
@@ -42,6 +43,7 @@ function fakePlaywright({ launchError, closing = {}, launched, evaluate = () => 
       contextListeners.page?.(page);
       return page;
     },
+    pages: () => [page],
     close: async () => {},
   };
   const browser = {
@@ -145,6 +147,15 @@ test("an evaluate the page never answers is a bounded timeout naming the page as
     assert.match(error.detail, /not responding/);
     return true;
   });
+});
+
+test("the logs of a page that never yields are the lines it printed so far", async () => {
+  const playwright = fakePlaywright();
+  const driver = await driverWith(playwright);
+  await driver.start({ target: { base_url: "http://127.0.0.1:4173" } });
+  playwright.listeners.console({ type: () => "log", text: () => "about to hang" });
+
+  assert.deepEqual(await driver.logs(), { entries: [{ level: "info", text: "about to hang", source: "console" }] });
 });
 
 test("look at the window is the viewport; at a crop, the part of it on the page; each says the region it shows, the screen's density and the file's size", async () => {

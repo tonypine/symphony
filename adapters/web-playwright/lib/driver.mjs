@@ -338,6 +338,15 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     watched.on("requestfailed", (request) => record(request, true));
   }
 
+  // The browser answers a mouse or a key action on another way than it sends what the page printed meanwhile, so a
+  // line may come after the action is done. A frame's answer comes on the same way as its lines, behind those printed
+  // before it: once every frame of every tab answered, they are all in `logs`. A frame that does not answer in time (a
+  // stuck page) holds up nothing: its lines so far are the answer.
+  async function waitForPrintedLines() {
+    const frames = context.pages().flatMap((tab) => tab.frames());
+    await Promise.race([Promise.allSettled(frames.map((frame) => frame.evaluate(() => null))), pause(SHOWN_WITHIN_MS)]);
+  }
+
   async function record(request, failed) {
     if (!API_REQUESTS.has(request.resourceType())) return;
     const timing = request.timing();
@@ -1100,6 +1109,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
     async logs() {
       running();
+      await waitForPrintedLines();
       return { entries: [...logs] };
     },
 

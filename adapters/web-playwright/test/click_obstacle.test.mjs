@@ -83,14 +83,19 @@ addEventListener("mouseover", () => { if (document.querySelector("[data-cy=aria]
 </script>
 </body></html>`;
 
-async function started(t, html = PAGE) {
+async function serve(t, html, host = "127.0.0.1") {
   const server = createServer((_request, response) => response.writeHead(200, { "content-type": "text/html" }).end(html));
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  await new Promise((resolve) => server.listen(0, host, resolve));
   t.after(() => server.close());
+  return `http://${host}:${server.address().port}`;
+}
+
+async function started(t, html = PAGE) {
+  const baseUrl = await serve(t, html);
   const launchOptions = process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {};
   const driver = createDriver({ playwright: { chromium, selectors }, evidenceDirectory: await mkdtemp(join(tmpdir(), "web-playwright-clicks-")), launchOptions });
   t.after(() => driver.stop());
-  await driver.start({ target: { base_url: `http://127.0.0.1:${server.address().port}`, test_id_attribute: "data-cy" }, window: { width: 800, height: 600 } });
+  await driver.start({ target: { base_url: baseUrl, test_id_attribute: "data-cy" }, window: { width: 800, height: 600 } });
   return driver;
 }
 
@@ -235,6 +240,20 @@ test("a hover, a drag and a context menu reach what a person's would: disabled, 
   const { items } = await driver.context_menu({ target: await target("with-menu") });
   assert.deepEqual(items.map(({ name }) => name), ["Copy"]);
   assert.equal((await seen(driver)).at(-1), "menu with-menu");
+});
+
+// The frame is of another site. Many lines, so that they take longer than the answer to the mouse.
+test("the logs read right after an action hold every line it had the page and its frame print", async (t) => {
+  const printing = (name) => `<script>addEventListener("mouseup", () => { for (let line = 1; line <= 500; line += 1) console.log("${name} " + line); });</script>`;
+  const frameUrl = await serve(t, `<!doctype html>${printing("frame")}`, "localhost");
+  const driver = await started(t, `<!doctype html><title>Printing</title><iframe src="${frameUrl}" style="position: absolute; top: 200px; left: 0"></iframe>${printing("page")}`);
+  let printed = 0;
+  for (const [y, name] of [[50, "page"], [250, "frame"], [60, "page"], [260, "frame"], [70, "page"], [270, "frame"]]) {
+    await driver.drag({ from: { point: { x: 50, y } }, to: { point: { x: 60, y } }, steps: 1 });
+    printed += 500;
+    const lines = await seen(driver);
+    assert.deepEqual([lines.length, lines.at(-1)], [printed, `${name} 500`]);
+  }
 });
 
 test("typing without replace is refused where no text would land, and types into a field and into what takes keys", async (t) => {
