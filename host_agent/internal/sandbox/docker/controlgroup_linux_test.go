@@ -74,3 +74,13 @@ func TestTheSystemTellsItSlowedTheRunsDownAndNothingUntilThen(t *testing.T) {
 		t.Fatal("not told once watched again")
 	}
 }
+
+func TestALimitThatCannotBeWrittenSaysWhichFile(t *testing.T) {
+	folder := t.TempDir()
+	if err := writeWaiting(filepath.Join(folder, "memory.max"), "1"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("error %v", err)
+	}
+	if err := writeWaiting("/dev/full", "1"); err == nil || err.Error() != "write /dev/full: no space left on device" {
+		t.Fatalf("error %v", err)
+	}
+}

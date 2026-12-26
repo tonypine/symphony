@@ -32,3 +32,18 @@ func watchFile(events *os.File, path string) error {
 	}
 	return nil
 }
+
+// writeWaiting writes content to the control file at path and waits until the system has done what it asks. Go's own files
+// don't wait (O_NONBLOCK), and the system then only sets a lower memory.max: a sandbox above it that asks for nothing more
+// would keep all it has.
+func writeWaiting(path, content string) error {
+	descriptor, err := unix.Open(path, unix.O_WRONLY|unix.O_TRUNC|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	defer unix.Close(descriptor)
+	if _, err := unix.Write(descriptor, []byte(content)); err != nil {
+		return &os.PathError{Op: "write", Path: path, Err: err}
+	}
+	return nil
+}

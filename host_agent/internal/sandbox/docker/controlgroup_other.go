@@ -13,3 +13,5 @@ func openFileEvents() (*os.File, error) {
 }
 
 func watchFile(*os.File, string) error { return errors.ErrUnsupported }
+
+func writeWaiting(path, content string) error { return os.WriteFile(path, []byte(content), 0o644) }

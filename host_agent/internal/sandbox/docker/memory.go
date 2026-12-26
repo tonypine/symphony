@@ -238,7 +238,8 @@ func (d *Driver) StopForMemory(ctx context.Context, box sandbox.Sandbox, usedMB 
 		forgetStop()
 		return false, err
 	}
-	if err := os.WriteFile(limit, []byte(strconv.Itoa(keptMB<<20)), 0o644); err != nil {
+	lowerLimit := func() error { return writeWaiting(limit, strconv.Itoa(keptMB<<20)) }
+	if err := lowerLimit(); err != nil {
 		forgetStop()
 		return false, err
 	}
@@ -247,6 +248,8 @@ func (d *Driver) StopForMemory(ctx context.Context, box sandbox.Sandbox, usedMB 
 		if err == nil && (container == nil || container.State.Status != "running") {
 			return true, services.removeServices(ctx)
 		}
+		// A signal to the agent cuts the system's work short: it is asked again. The group of one that just ended is gone.
+		_ = lowerLimit()
 	}
 	forgetStop()
 	return false, services.resize(ctx)
