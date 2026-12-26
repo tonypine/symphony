@@ -61,6 +61,11 @@ defmodule SymphonyElixir.MainWorkflows do
     * a run of its workflow on a later commit that passes while it is still open (the check passed
       with no fix merged) adds a comment to it saying so and what it still asks for: a check that
       fails at random is a defect in the check. The fix ticket is neither closed nor moved;
+    * GitHub is asked to run the failed jobs of a run's first attempt again, once, as soon as the fix
+      ticket has the failure. Nothing else runs a workflow on `main` before the next merge, and a pull
+      request red on the same check waits for `main` to turn green (R23), so the two would wait on each
+      other for good. A rerun GitHub refuses is logged and said on the ticket's history. The `release`
+      workflow is `SymphonyElixir.ReleaseBuild`'s to rerun;
     * a rerun of the run that failed, on the same commit with no change, that passes shows the
       failure is flaky. The ticket stays open, since a flaky check is a defect to fix at its cause,
       but it is no longer red on `main`: it is retitled to name the flaky tests (`Flaky in CI: …`,
@@ -185,8 +190,27 @@ defmodule SymphonyElixir.MainWorkflows do
 
   def delivered(_event, _opts), do: :ignored
 
-  defp act(:failed, run, opts), do: read_failure(run, opts)
+  defp act(:failed, run, opts) do
+    with {outcome, identifier} when outcome in [:filed, :attached] <- read_failure(run, opts),
+         do: rerun_first_attempt(run, identifier, opts)
+  end
+
   defp act(:passed, run, opts), do: passed(run, opts)
+
+  # Only a first attempt: one that fails again is no flake, and waits for the fix.
+  defp rerun_first_attempt(%{attempt: 1} = run, identifier, opts) do
+    case PullRequest.rerun_failed(run.run_id, [repo: run.repo] ++ gh_runner(opts)) do
+      :ok ->
+        Logger.info("#{what(run)} failed on #{run.sha}: its failed jobs run again once (#{identifier})")
+
+      {:error, reason} ->
+        why = CiRefusal.sentence(reason)
+        Logger.warning("GitHub did not run the failed jobs of #{what(run)} on #{run.sha} again (#{identifier}): #{why}")
+        note(identifier, run, :rerun_refused, "Symphony asked GitHub to run the failed jobs of #{run_link(run) || "the run"} again, and it did not. #{why}", opts)
+    end
+  end
+
+  defp rerun_first_attempt(_later_attempt, _identifier, _opts), do: :ok
 
   defp outcome(conclusion) when is_binary(conclusion) do
     conclusion = String.downcase(conclusion)

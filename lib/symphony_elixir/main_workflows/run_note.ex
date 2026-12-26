@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.MainWorkflows.RunNote do
   @moduledoc """
   What a workflow did on `main` since its fix ticket was filed, kept on that ticket's own history: a
-  later failure, a rerun that passed, a pass on a later commit. `SymphonyElixir.MainWorkflows` hears
+  later failure, a rerun GitHub refused, a rerun that passed, a pass on a later commit. `SymphonyElixir.MainWorkflows` hears
   of each from GitHub's delivery and records it here, as a `note` whose key names the run, its attempt
   and how it ended, so a redelivery writes nothing.
 
@@ -26,7 +26,7 @@ defmodule SymphonyElixir.MainWorkflows.RunNote do
   how `run` ended (`outcome`), in the words of `text`, and settles the open question about the gaps of
   its plan. One that cannot be written is logged: the comment on the ticket still says it.
   """
-  @spec record(map(), map(), :failed | :passed, String.t()) :: :ok
+  @spec record(map(), map(), :failed | :passed | :rerun_refused, String.t()) :: :ok
   def record(%{id: issue_id, repo_key: repo_key} = issue, run, outcome, text) when is_binary(issue_id) and is_binary(repo_key) do
     key = "#{@key}#{Map.get(run, :run_id) || run.sha}:#{Map.get(run, :attempt) || 1}:#{outcome}"
 

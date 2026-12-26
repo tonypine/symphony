@@ -362,7 +362,7 @@ no agent run) instead of R22's rerun and R21's CI Fix: CI runs on the new head a
 so a green head goes on in its phase and only a head still red goes to CI Fix. The update is made
 once per head; until GitHub moves the head, nothing reruns. A conflict GitHub reports goes to the
 conflict rules on the next read. A head GitHub can't update (already up to date with the base, or a
-refusal) loses its mark, and R22 and R21 follow as for any failure. U1 does not cover this case:
+refusal) loses its mark and is read again a second later, and R22 and R21 follow as for any failure. U1 does not cover this case:
 GitHub reports a PR with a failing required check as `BLOCKED`, never `BEHIND`, so a red PR is never
 read as behind. The update is made whatever PRs ahead in the landing order share its files, since a
 rerun on the old head cannot pass.

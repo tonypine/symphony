@@ -53,7 +53,10 @@ defmodule SymphonyElixir.GitHubRunners do
   `:listening_since`, when Symphony started listening to the hosts (now).
   """
   @spec start_link(keyword()) :: GenServer.on_start()
-  def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+  def start_link(opts) do
+    # Idle, it lets go of what it read: a read of the store is copied into its memory, and stays there.
+    GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__), hibernate_after: 1_000)
+  end
 
   @doc "Has the process look now."
   @spec wake(GenServer.server()) :: :ok
