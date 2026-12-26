@@ -2198,7 +2198,10 @@ sandbox, the `web-playwright` adapter drives a browser on it, and the agent uses
 `ui_appearance`, `ui_logs`, and for forms and pages that need them `ui_select`, `ui_upload`,
 `ui_dialog`, `ui_tabs` and `ui_open` with `back`). The agent follows the ticket's `## User walkthrough` (or the changed
 pages), keeps a `ui_look` picture per step and reports the console in a last `console output`
-step. A console error from the changed page fails the step.
+step. A console error from the changed page fails the step. `ui_logs` answers at most about 20 KB, the
+errors and warnings first, then the newest entries of each source, and counts what it left out by level
+and source; `level`, `source` and `text` narrow it, and `all: true` answers every entry
+(`SymphonyElixir.Runner.UiLogs`).
 
 A repository with no manifest holds the pass ("No manifest"). The old Playwright MCP server and the
 `auto_review.playbooks.web.browser_mcp` setting are gone; a file that still sets `browser_mcp`

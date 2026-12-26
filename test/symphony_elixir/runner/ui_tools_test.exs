@@ -765,6 +765,26 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {_stopped, true, _state} = call!(state, "ui_stop_app")
   end
 
+  test "the logs of an app that prints a lot fit one answer, are narrowed when asked, and are whole with all", context do
+    server = web("Server", app: %App{start: step("seq -f 'request %0200g' 1 150; echo up; sleep 30"), foreground: true, ready: "true"}, ui: nil)
+    state = new_state(context, [server, web("App", app: %App{needs: ["Server"]})], %{"App" => fixture(context)})
+    {_status, true, state} = call!(state, "ui_start_app", %{"product" => "App"})
+    wait_until(fn -> match?({%{"entries" => [%{"text" => "up"}]}, true, _state}, call!(state, "ui_logs", %{"text" => "up"})) end)
+
+    {%{"entries" => entries, "left_out" => %{"entries" => left_out}}, true, state} = call!(state, "ui_logs")
+    assert hd(entries)["text"] == "fixture ready"
+    assert List.last(entries)["text"] == "up"
+    assert length(entries) + left_out == 152
+
+    {%{"entries" => whole} = answer, true, state} = call!(state, "ui_logs", %{"all" => true})
+    assert length(whole) == 152
+    refute Map.has_key?(answer, "left_out")
+
+    {%{"entries" => [%{"text" => "up"}]}, true, state} = call!(state, "ui_logs", %{"source" => "app:Server", "text" => "UP"})
+    {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_logs", %{"lines" => 5})
+    assert detail =~ "{{tool:ui_logs}} takes no `lines`. It takes `level`"
+  end
+
   test "an app whose adapter reads no logs is reused all the same", context do
     no_logs = FakeAdapter.capabilities(%{"ui_logs" => %{"status" => "unsupported", "reason" => "the platform keeps none"}})
     state = new_state(context, [web("App")], %{"App" => fixture(context, capabilities: no_logs)})

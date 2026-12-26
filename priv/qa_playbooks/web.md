@@ -65,7 +65,7 @@ and dark (step 5); (c) the console check (step 6).
    and the screen in it, or, when no Screens cover it, the design document or the existing screens
    that list names) and the viewport size.
 6. After the last step, read `{{tool:ui_logs}}` (every console message since the browser started, and what
-   the app environment printed). Add a last step named `console output` whose `details` list each
+   the app environment printed; when it says entries were `left_out`, ask again with `source: "console"`). Add a last step named `console output` whose `details` list each
    console message, errors and warnings first, with the page it came from, or "No console
    messages." when there are none.
 

@@ -91,7 +91,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Places, Product, WindowSizes}
   alias SymphonyElixir.Runner.{AppEnvironment, AppServices, QaEvidence, SecretRedaction}
-  alias SymphonyElixir.Runner.{UiElementArguments, UiPictureTarget, UiRedraw}
+  alias SymphonyElixir.Runner.{UiElementArguments, UiLogs, UiPictureTarget, UiRedraw}
   alias SymphonyElixir.ToolNames
   alias SymphonyElixir.UiDriver.{Capabilities, CatalogEntries, Element, KeyPress, NearestNames}
   alias SymphonyElixir.UiDriver.{PlaceCheck, PlaceOpening, Protocol, Session}
@@ -905,13 +905,11 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run("ui_keep_file", %{"path" => path}, state) when is_binary(path), do: keep_agent_file(state, path)
   defp run("ui_keep_file", _arguments, state), do: {{:error, "invalid_params", "{{tool:ui_keep_file}} takes a path"}, state}
 
-  defp run("ui_logs", _arguments, state) do
-    on_current(state, "ui_logs", [], fn entry, state ->
-      case request(state, entry, "logs", %{}) do
-        {{:ok, %{"entries" => entries}}, state} -> {{:ok, %{"entries" => this_starts_logs(state, entry, entries)}}, state}
-        other -> other
-      end
-    end)
+  defp run("ui_logs", arguments, state) do
+    case UiLogs.problem(arguments) do
+      nil -> logs(arguments, state)
+      problem -> {{:error, "invalid_params", problem}, state}
+    end
   end
 
   defp run("ui_catalog_list", arguments, state) do
@@ -2971,6 +2969,15 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp environment_of(state, name), do: state.environments |> Map.get(name) |> List.wrap()
 
+  defp logs(arguments, state) do
+    on_current(state, "ui_logs", [], fn entry, state ->
+      case request(state, entry, "logs", %{}) do
+        {{:ok, %{"entries" => entries}}, state} -> {{:ok, state |> this_starts_logs(entry, entries) |> UiLogs.answer(arguments)}, state}
+        other -> other
+      end
+    end)
+  end
+
   # What the app and its environment logged since the last `ui_start_app`: what a reused app logged
   # before it is an earlier step's (`leave_earlier_logs/2`).
   defp this_starts_logs(state, %{product: %{name: name}}, entries) do
@@ -3602,7 +3609,15 @@ defmodule SymphonyElixir.Runner.UiTools do
         ["path"]
       )
 
-  defp tool_spec("ui_logs"), do: spec("ui_logs", "The app's console and log entries, and what its app environment printed.", %{})
+  defp tool_spec("ui_logs"),
+    do:
+      spec(
+        "ui_logs",
+        "The app's console and log entries, and the last #{@log_lines} lines each part of its app environment printed, oldest first. The answer is one you can read whole: " <>
+          "the errors and warnings first, then the newest entries of each source, with the ones left out counted by level and source (left_out). " <>
+          "Narrow it with level, source or text; all: true answers every entry that matches.",
+        UiLogs.properties()
+      )
 
   defp tool_spec("ui_relaunch"),
     do:
