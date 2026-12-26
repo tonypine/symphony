@@ -56,6 +56,10 @@ defmodule SymphonyElixir.RunEnd do
       ci_action = pushed_head_handoff_ci_action(issue, run_context) ->
         hand_off_pushed_head(issue, ci_action, run_context)
 
+      rerun_follows?(issue, run_context) ->
+        Logger.info("Ending the CI Fix run for #{issue_context(issue)}, which changed nothing; the PR watcher reruns the failed check on #{run_context.progress.head}")
+        :ok
+
       ci_wait = ci_fix_ci_wait(issue, run_context) ->
         Logger.info("Ending the CI Fix run for #{issue_context(issue)}; waiting for CI on its PR head #{ci_wait.sha}")
         {:error, {:ci_pending, ci_wait}}
@@ -833,6 +837,20 @@ defmodule SymphonyElixir.RunEnd do
   defp handoff_emitted?(%Issue{id: issue_id} = issue, run_context) when is_binary(issue_id) do
     Handoff.emitted?(run_repo_key(issue, run_context.opts), issue_id, run_context.progress.head)
   end
+
+  # A CI Fix run sent for tests that failed for the first time on the PR started with no rerun before it.
+  # One that changed nothing found no fault of the change, so the check's one rerun is what comes next, and
+  # the PR and CI watcher does it once the workflow run finished: passing on the same commit, the test is
+  # learnt as one that fails now and then and the ticket returns (R25); red again, a CI Fix run follows
+  # (R21), which is parked as any other when it changes nothing. A head already green, or one that can't be
+  # read, takes the ways below.
+  defp rerun_follows?(%Issue{} = issue, %{progress: %{empty_turns: empty_turns, head: head, start_head: head}} = run_context) when empty_turns > 0 do
+    ci_fix_state?(issue, run_context) and is_map(run_context.opts[:ci_failure]) and is_nil(run_context.opts[:pr_conflict]) and
+      PrWatch.rerun_after_fix?(issue.id, head, pending_lookup_opts(run_context.opts)) and
+      pushed_head_ci_action(issue, run_context) not in [nil, :success]
+  end
+
+  defp rerun_follows?(_issue, _run_context), do: false
 
   # A CI Fix run whose turn changed nothing while checks run on the PR head it started on has nothing
   # to repair yet, and another turn would only find them running again (TP-1175). It ends in a CI

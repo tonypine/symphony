@@ -55,6 +55,7 @@
     "phase": "rework",
     "pr": "open",
     "pr_number": 42,
+    "new_test_failure": false,
     "pr_url": "https://github.com/acme/app/pull/42",
     "protected_files": [],
     "rate_limit": {

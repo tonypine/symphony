@@ -5,7 +5,8 @@ defmodule SymphonyElixir.EpicReview.CiRerun do
   A failed workflow run on the base branch head is not a gap yet: a flaky test or a race in a step
   fails a run that passes on its next attempt, and filing it as a follow-up costs a whole cycle (an
   implementation run, a review, CI and another epic review). The PR watcher reruns a red PR head
-  once before CI Fix (R22); this is the same rule for the default branch. The first review that
+  once before CI Fix (R22), unless its tests fail for the first time on the PR; this is the same rule for the
+  default branch, where no test is new. The first review that
   finds the commit's runs finished with a failed one:
 
     1. reads each failed run's failed jobs (`SymphonyElixir.GitHub.CiLog`) for their job and test

@@ -231,6 +231,26 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       {:ok, _machine} = Infrastructure.report_host(machine.id, machine_report())
       assert length(heard_again()) == 1
     end
+
+    test "a silent machine is recorded with its host VMs that still report, and heard again with why its reports did not come" do
+      machine = machine!()
+      {:ok, %{host: host_vm}} = Infrastructure.enrol_host_vm(machine.id)
+      {:ok, _machine} = Infrastructure.report_host(machine.id, machine_report())
+      {:ok, _host_vm} = Infrastructure.report_host(host_vm.id, vm_report([]))
+      long_ago = DateTime.utc_now() |> DateTime.add(-Placement.silent_after_seconds() - 1) |> DateTime.to_iso8601()
+      set!(machine, %{last_reported_at: long_ago})
+
+      log = capture_log(fn -> assert Infrastructure.record_silent_hosts(DateTime.utc_now()) == :ok end)
+      vm_name = host_vm.name
+      assert [%{payload: %{reporting_vms: [^vm_name]}}] = silences()
+      assert log =~ "host_silent host_id=#{machine.id} last_reported_at=#{long_ago} reporting_vms=[#{inspect(vm_name)}]"
+
+      missed = %{"count" => 3, "since" => "2026-12-25T19:43:10Z", "error" => ~s(Post "https://symphony.example/agent/report": context deadline exceeded)}
+      log = capture_log(fn -> {:ok, _machine} = Infrastructure.report_host(machine.id, Map.put(machine_report(), "missed_reports", missed)) end)
+      assert [%{payload: %{cause: cause}}] = heard_again()
+      assert cause == ~s(Its last 3 reports since 2026-12-25T19:43:10Z got no answer: Post "https://symphony.example/agent/report": context deadline exceeded)
+      assert log =~ "host_reports_missed host_id=#{machine.id}"
+    end
   end
 
   defp state_changes, do: Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.host_vm_state_changed"))

@@ -51,8 +51,12 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   starts, told to merge the base branch or to change its manifest. A base is drawn once: its pictures are read from
   `base_store` when a pass drew the same before (the same tree, sizes, appearances and all else they are drawn from,
   `SymphonyElixir.Runner.GalleryBasePictures`), and with none there, or damaged ones, it is drawn and its pictures are
-  kept there. The answer says which (`base_pictures`: `from`, its `seconds`, and for one drawn why, and why it was not kept
-  if it was not) and how long the change's took (`change_seconds`). The pairs are compared by
+  kept there. The change's pictures are kept there too, once drawn, as a base's are, by the tree of its commit: once it is
+  merged up to date with its base branch, that tree is the base of the next ticket. They are not when the workspace is not what `HEAD` holds, or
+  when the manifest the pass goes by (`run_manifest`) is not the commit's own, since no base would be drawn so. The answer says
+  where the base's came from (`base_pictures`: `from`, its `seconds`, and for one drawn why, and why it was not kept
+  if it was not), how long the change's took to draw and keep (`change_seconds`) and why they were not kept if they were not
+  (`change_not_kept`). The pairs are compared by
   bytes, then by pixels (`SymphonyElixir.Png`), and the change's pictures that
   changed or are new are copied into the pass's evidence folder (`gallery/`), for the design check.
 
@@ -65,7 +69,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   each with its `launch_settings` and `left_to_app`), `catalog_needs_no_app?` (whether its built program draws it), `workspace`, `base_branch`, `open_base` (a function of the
   base's checkout and its manifest, nil for the change's, answering `{:ok, sessions}` or `{:error, reason}`), `close_base` (ends them; `UiSessions.close/1` by default) and `command` (a function of
   a program, its arguments and the directory, answering `{output, status}`; `System.cmd/3` by
-  default), `base_store` (`t:SymphonyElixir.Runner.GalleryBasePictures.store/0`, nil for none) and `agent_socket` (the host agent's, which tells whether a person held the desktop).
+  default), `base_store` (`t:SymphonyElixir.Runner.GalleryBasePictures.store/0`, nil for none), `run_manifest` (the document of the manifest the run goes by) and `agent_socket` (the host agent's, which tells whether a person held the desktop).
   """
 
   use Agent
@@ -117,6 +121,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
         open_base: Keyword.fetch!(options, :open_base),
         close_base: Keyword.get(options, :close_base, &UiSessions.close/1),
         base_store: Keyword.get(options, :base_store),
+        run_manifest: Keyword.get(options, :run_manifest),
         command: Keyword.get(options, :command, &command/3),
         agent_socket: Keyword.get(options, :agent_socket),
         starts: 0,
@@ -165,8 +170,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
          :ok <- drawable(windows),
          {:ok, base} <- merge_base(state),
          {drawn_by, _args_or_why} = base_form when drawn_by != :error <- base_drawing(state, base),
-         {{:ok, head}, change_seconds} <- timed(fn -> head_pictures(driver, state, windows) end),
-         :ok <- all_read("change", Map.new(head, fn {name, path} -> {name, File.read(path)} end)),
+         {{:ok, head, not_kept}, change_seconds} <- timed(fn -> change_pictures(driver, state, windows) end),
          {{:ok, base_drawn, base_pictures}, base_seconds} <-
            timed(fn -> base_pictures(state, base, base_form, windows) end),
          :ok <- all_read("base", base_drawn),
@@ -185,7 +189,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
       }
 
       base_pictures = if base_pictures, do: %{"base_pictures" => Map.put(base_pictures, "seconds", base_seconds)}, else: %{}
-      {:ok, changes |> Map.merge(base_pictures) |> Map.merge(no_base(base_form))}
+      {:ok, changes |> Map.merge(not_kept) |> Map.merge(base_pictures) |> Map.merge(no_base(base_form))}
     else
       {{:error, _reason} = error, _seconds} -> error
       error -> error
@@ -463,6 +467,44 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     end
   end
 
+  # The change's pictures, and why they were not kept for the pass whose base this commit's tree will be.
+  defp change_pictures(driver, state, windows) do
+    key = change_key(state, windows)
+
+    with {:ok, head} <- head_pictures(driver, state, windows),
+         drawn = read_all(head),
+         :ok <- all_read("change", drawn) do
+      kept = with {:ok, _key} <- key, do: keep(state, key, change_key(state, windows), drawn)
+      {:ok, head, for({:error, why} <- [kept], into: %{}, do: {"change_not_kept", why})}
+    end
+  end
+
+  # The key a later pass asks for when its base's tree is this commit's. None when something else than that tree
+  # draws the change.
+  defp change_key(%{base_store: store, product: product} = state, windows) when is_nil(store) or is_nil(product),
+    do: pictures_key(state, {"change", "HEAD"}, nil, windows)
+
+  defp change_key(state, windows) do
+    with {:ok, manifest} <- manifest_drawing_a_list(state, "HEAD"),
+         :ok <- run_manifest_committed(state, manifest),
+         :ok <- workspace_committed(state) do
+      pictures_key(state, {"change", "HEAD"}, manifest, windows)
+    else
+      {_no_key, why} -> {:error, why}
+    end
+  end
+
+  defp run_manifest_committed(%{run_manifest: raw}, %RepoManifest{raw: raw}), do: :ok
+  defp run_manifest_committed(_state, _manifest), do: {:error, "this branch's #{@manifest_path} is not in every part the one this pass goes by"}
+
+  defp workspace_committed(state) do
+    case git(state, ["status", "--porcelain"]) do
+      {"", 0} -> :ok
+      {_changed, 0} -> {:error, "the workspace holds changes that are not in the commit"}
+      {output, _status} -> {:error, "whether the workspace is the commit's could not be read: #{String.trim(output)}"}
+    end
+  end
+
   defp head_pictures(driver, state, windows) do
     Agent.update(driver, &%{&1 | running: nil})
 
@@ -639,7 +681,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   defp base_pictures(_state, _base, {:no_list, _why}, _windows), do: {:ok, %{}, nil}
 
   defp base_pictures(state, base, {:ok, manifest}, windows) do
-    case base_key(state, base, manifest, windows) do
+    case pictures_key(state, {"base", base}, manifest, windows) do
       {:ok, key} -> stored_or_drawn(state, base, manifest, windows, key)
       {:error, why} -> drawn_unkept(state, base, manifest, windows, why)
     end
@@ -664,24 +706,28 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   defp drawn_and_kept(state, base, manifest, windows, {key, why}) do
     with {:ok, drawn} <- draw_checked_out_base(state, base, manifest, windows),
          :ok <- all_read("base", drawn) do
-      # What they are drawn from may have changed meanwhile, as the day does.
-      same_key? = base_key(state, base, manifest, windows) == {:ok, key}
-      kept = if same_key?, do: keep_base(state, key, drawn), else: {:error, "what they are drawn from changed meanwhile"}
+      key_after = pictures_key(state, {"base", base}, manifest, windows)
+      kept = keep(state, {:ok, key}, key_after, drawn)
       not_kept = for {:error, why_not} <- [kept], into: %{}, do: {"not_kept", why_not}
       {:ok, drawn, Map.merge(%{"from" => "drawn", "why" => why}, not_kept)}
     end
   end
 
-  defp keep_base(state, key, drawn) do
+  # What they are drawn from may have changed while they were, as the day does: the key before is then not the
+  # one after.
+  defp keep(state, {:ok, key} = same, same, drawn) do
     state.base_store.keep.(key, Map.new(drawn, fn {name, {:ok, bytes}} -> {name, bytes} end))
   end
 
-  # What the driver itself knows of what the base's pictures are drawn from; the store's key adds the rest.
-  defp base_key(%{base_store: nil}, _base, _manifest, _windows), do: {:error, "this pass has no store of them"}
-  defp base_key(_state, _base, nil, _windows), do: {:error, "the pass drives no product, and those are kept by product"}
+  defp keep(_state, _before, _after, _drawn), do: {:error, "what they are drawn from changed meanwhile"}
 
-  defp base_key(state, base, manifest, windows) do
-    case git(state, ["rev-parse", "--verify", base <> "^{tree}"]) do
+  # What the driver itself knows of what the pictures of a side, the change or the base, are drawn from; the
+  # store's key adds the rest.
+  defp pictures_key(%{base_store: nil}, _side, _manifest, _windows), do: {:error, "this pass has no store of them"}
+  defp pictures_key(_state, _side, nil, _windows), do: {:error, "the pass drives no product, and those are kept by product"}
+
+  defp pictures_key(state, {side, commit}, manifest, windows) do
+    case git(state, ["rev-parse", "--verify", commit <> "^{tree}"]) do
       {tree, 0} ->
         drawing = %{
           tree: String.trim(tree),
@@ -689,17 +735,17 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
           sizes: Enum.map(windows, &{&1[:name], &1.width, &1[:height]}),
           appearances: state.catalog_appearances,
           # Settings of an app that is not started draw nothing, and differ by ticket.
-          started_with: base_start_arguments(state, manifest)
+          started_with: gallery_start_arguments(state, manifest)
         }
 
         state.base_store.key.(drawing, manifest)
 
       {output, _status} ->
-        {:error, "the base's tree could not be read: #{String.trim(output)}"}
+        {:error, "the #{side}'s tree could not be read: #{String.trim(output)}"}
     end
   end
 
-  defp base_start_arguments(state, manifest) do
+  defp gallery_start_arguments(state, manifest) do
     if UiTools.catalog_needs_no_app?(manifest, state.product), do: nil, else: start_arguments(state)
   end
 

@@ -330,7 +330,17 @@ type Report struct {
 	// VMDiagnostics what macOS wrote in job VMs that went since.
 	UsageMinutes  []UsageMinute  `json:"usage_minutes,omitempty"`
 	VMDiagnostics []VMDiagnostic `json:"vm_diagnostics,omitempty"`
+	// MissedReports are the reports right before this one that Symphony did not take; nil for none.
+	MissedReports *MissedReports `json:"missed_reports,omitempty"`
 	Error         string         `json:"error,omitempty"`
+}
+
+// MissedReports are reports of an agent that got no answer, or a refusal: how many, when the first was sent (RFC 3339)
+// and why the last one was not taken.
+type MissedReports struct {
+	Count int    `json:"count"`
+	Since string `json:"since"`
+	Error string `json:"error"`
 }
 
 // The states of a GitHubRunner.

@@ -127,7 +127,8 @@ closest one:
   filter, a reviewer turned off) reads `paused_by_rule`, unless a run works on it. Any other skip is
   told by its `gate`, what closed: a run on it (`working`), a claim in flight (`working`,
   "Starting"), its sub-tickets (`waiting_on_sub_tickets`), Linear's relations or a plan being
-  replaced ("Waiting on Linear", "Waiting on Symphony"), the PR watcher or a `Merging` hold
+  replaced ("Waiting on Linear"), a turn of its Conductor that does not work yet (`paused_by_rule`,
+  "Waiting on the Conductor"), the PR watcher or a `Merging` hold
   (`waiting_for_ci`), a build or an update (`waiting_for_build`), its own pause by its reasons, a
   phase that is not active (`paused_by_rule`), and one the pass can't tell apart reads "Not started"
   (`unknown`).
@@ -139,7 +140,12 @@ closest one:
 - A ticket paused on a wait for CI on a commit (an epic review held for CI on its base branch), and
   one whose run ended on CI still running and starts again after it, read `waiting_for_ci` naming the
   commit and the workflows still running.
-- A ticket in `Backlog` reads `paused_by_rule`.
+- A ticket its Conductor works on outside any run (a message it answers, the Grooming a message on a
+  never-run ticket starts, a sub-ticket that ended, the final check) reads `working`: "Tracing the plan"
+  with the round while its plan is drafted and traced, else "With the Conductor". A rule, a provider or a
+  slot its next run waits for, or `Backlog`, never reads over that; a question, a pause, a blocker, open
+  sub-tickets or CI does.
+- A ticket in `Backlog` reads `paused_by_rule` while its Conductor does not work on it.
 - A ticket the dispatch pass held because the Director paused its run's provider
   (`POST /api/v1/control/providers/<provider>/pause`) and no fallback of its run can take it reads
   `waiting_for_provider`: "Waiting: you paused Anthropic", "Starts when you resume Anthropic.". It
@@ -624,7 +630,8 @@ request answers as above, and the Conductor's turn starts at once, in the backgr
 - The answer may split a ticket that has no pull request into sub-tickets and change the ones it has
   (the tree operations), and it may waive a check nobody can prove (`check.waived`).
 - A turn that fails, times out or answers something Symphony cannot read is counted on the message
-  in a status note, and the message stays owed its turn: the next poll tries again. After 3 failed
+  in a status note, and the message stays owed its turn: the next poll tries again. A turn whose task
+  stopped (an error, a kill) is counted the same way, with what stopped it, and its run ends with that cause. After 3 failed
   tries Symphony leaves its own reply under the message: "The Conductor could not read this message
   (…), 3 times, so nothing was done with it. It stays in the ticket's history. Send it again to have
   it read."
@@ -637,8 +644,9 @@ request answers as above, and the Conductor's turn starts at once, in the backgr
   with your later message, below.", `refs` the newest message). The turn reads every ask that stands and the
   newest 20 messages with their replies.
 - No run of the ticket starts while a turn on its messages is owed or works: what the Conductor reads
-  may change the plan or send the ticket elsewhere. The ticket shows "Waiting on Symphony", and is
-  dispatched as the turn ends.
+  may change the plan or send the ticket elsewhere. The ticket shows "Tracing the plan" while the
+  message's turn grooms it, "With the Conductor" while the turn answers, "Waiting on the Conductor" while
+  the turn is owed and does not work yet, and is dispatched as the turn ends.
 - While no provider of `runs.conductor` can take a run (a paused provider, a usage limit), or
   Symphony or the repository is paused, the turn waits, still owed, and is not counted as failed.
 - On a ticket in Done or Canceled the Conductor may only reply, or have a new ticket created: in

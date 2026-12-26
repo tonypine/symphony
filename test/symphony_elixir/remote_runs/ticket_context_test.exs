@@ -154,8 +154,12 @@ defmodule SymphonyElixir.RemoteRuns.TicketContextTest do
     merge = %{"step_id" => "tests", "branch" => "main", "files" => ["a.txt"], "file_count" => 1, "head_before" => "abc123"}
     record!(issue_id, "note", %{text: "Merged.", signal: PhaseSteps.base_merged_signal(), signal_details: merge}, run_id: "run-gone")
     record!(issue_id, "note", %{text: "Another.", signal: "ci_flake"}, run_id: "run-gone")
+    # And the one that names what the Format and lint step's fixes wrote, which the next run commits.
+    written = %{"step_id" => "fast_checks", "written" => [%{"path" => "lib/ação.ex", "digest" => "abc"}]}
+    record!(issue_id, "note", %{text: "Fixed.", signal: PhaseSteps.fixes_written_signal(), signal_details: written}, run_id: "run-gone")
     context = round_trip(TicketContext.gather(ticket, :implementation, run_id: "run-new", phase: "In Progress"))
-    assert [%{payload: %{signal_details: %{step_id: "tests", files: ["a.txt"]}}}] = Enum.filter(context.events, &(&1.type == "note"))
+    assert [%{payload: %{signal_details: %{step_id: "tests", files: ["a.txt"]}}}, %{payload: %{signal_details: fixed}}] = Enum.filter(context.events, &(&1.type == "note"))
+    assert %{step_id: "fast_checks", written: [%{path: "lib/ação.ex", digest: "abc"}]} = fixed
     assert context.artifacts == %{artifact_id => "1 test failed\n"}
 
     other_phase = TicketContext.gather(ticket, :implementation, run_id: "run-new", phase: "Rework")

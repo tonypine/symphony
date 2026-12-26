@@ -39,7 +39,7 @@ the head is approved (`review` is `approved`), so R27 dispatches the reviewer on
 checks running or red, and a head that turns red during the review only records the fact (R9). The
 verdict then applies CI's state: changes go to Rework whatever CI says, and an approve on a green or
 running head goes to QA, whose rules need green. An approve on a head the watcher reads as red stays
-in Code Review with the approval recorded, so the CI rules act: R22's rerun, then R21's CI Fix, and
+in Code Review with the approval recorded, so the CI rules act: R22's rerun where one is due, then R21's CI Fix, and
 back through R25 with the approval carried. R27 then carries the approval on with no second review.
 A head that turned red after the watcher's last read goes to QA, and QA's own rules send it to CI Fix.
 
@@ -78,11 +78,23 @@ reported and passed, and the checks it doesn't require that still run hold nothi
 watch summary (`still running: …`), and one that fails later turns the head red as usual. A base
 branch that requires none waits on every check, and so does a read of its required checks that fails.
 
-A failed check in a workflow run that is still going is not acted on until that run finishes (R19b):
-GitHub refuses to rerun a run in progress, and its other jobs may still fail. The head stays out of
-review and landing, its card says the checks are still running and names the check that already
-failed, and its CI label reads running. When the run ends red, R22's one rerun and then CI Fix follow
-as usual. A check GitHub left open in a run that completed counts as finished without having failed,
+A failed job is read as soon as it ends, with the rest of its workflow run still going: GitHub's
+delivery of its end has the head read, and GitHub serves the log of a job that ended. When the log
+names the tests that failed, each fails for the first time on the pull request, none is known to fail
+now and then and the check is not red on the base branch too, `CI Fix` starts at once (R21), with no
+rerun: a rerun would only repeat the failure, and the fix's push replaces the run. So does a head
+whose failed check was rerun already and names its failed tests again.
+
+Any other failure waits until that run finishes (R19b), because what comes next needs it to:
+
+- a known flake, a test that failed on an earlier head of the pull request, and a failure that names no
+  test (a lost runner, a timeout, a step that is no test, a log that could not be read) are rerun, and
+  GitHub refuses to rerun a run in progress;
+- a check red on the base branch too waits for the base, and the run's other jobs may still fail for the change.
+
+Meanwhile the head stays out of review and landing, its card says the checks are still running and names
+the check that already failed, and its CI label reads running. When the run ends red, R22's one rerun and
+then CI Fix follow. A check GitHub left open in a run that completed counts as finished without having failed,
 so it can't hold the run's failure back. Should GitHub still answer "already running" to a rerun (a
 job it hadn't created when the head was read), nothing is logged as a failure and nothing is spent:
 the decision is recorded as a wait on CI, and the next read decides again.
@@ -95,7 +107,7 @@ report, never as failed: no rerun (R22), no CI Fix run (R21), no attempt spent, 
 running, and the wait (R24, or R32 in Merging) says what happens: "The `images` check on PR #42 failed
 for the runner, not for the code, and Symphony has GitHub run it again. The job's Docker disk was full:
 17.0 of 17.0 GB." Another failed check of the same workflow run, such as a gate that sums it up, waits for
-it too (R19b), and one of another run is acted on as usual. When GitHub's word that the job failed comes before
+it too (R19b) unless it names new failed tests (R21), and one of another run is acted on as usual. When GitHub's word that the job failed comes before
 the VM's word on how the runner ended, the check waits for that, two minutes at most from the job's end;
 the notice of the runner's end has the head read again at once. A job that is not run again (its second
 attempt failed for its runner too, or GitHub refuses the rerun) leaves the head red with
@@ -150,12 +162,12 @@ The flow decision: the first rule that matches decides what happens to the ticke
 | R18 | Code Review, QA, Rework, CI Fix, Merging | Only a check a person must clear is red (`protected-paths-check`) | `decision`: allow the change (the option unlocks the protected paths the PR changes for the ticket), or drop the change in Rework |
 | R19 | Code Review, QA, Rework, CI Fix, Merging | Red only because every run of a workflow was cancelled, its newest attempt with nothing queued or running, and that run was rerun fewer than 2 times on the head | `wait` on `ci`: the upkeep (U2) reruns each new cancellation, no attempt spent |
 | R19a | Code Review, QA, Rework, CI Fix, Merging | Red only because a workflow run was cancelled again after 2 reruns on the head | `decision`: keep retrying it, or wait |
-| R19b | Code Review, QA, Rework, CI Fix, Merging | Red, and a workflow run with a failed check still has a check queued or running | `wait` on `ci` until the run finishes: GitHub refuses a rerun before that |
+| R19b | Code Review, QA, Rework, CI Fix, Merging | Red, a workflow run with a failed check still has a check queued or running, and the failure may need a rerun or is red on the base branch too: it names no failed test, or one that failed before on the PR or is known to fail now and then, and was not rerun yet | `wait` on `ci` until the run finishes: GitHub refuses a rerun before that |
 | R19c | Code Review, QA, Rework, CI Fix, Merging | Red only because a check failed for Symphony's own runner (it broke, or its disk was full), and Symphony does not run the check again: its rerun failed for its runner too, or GitHub refuses it | `decision`: run it again, or leave it to the person; no CI Fix, no attempt spent |
 | R20a | Code Review, QA, Rework, CI Fix, Merging | Red on a failure, on a head that was red on the base branch too (R23) and whose branch was not updated from the base since: the check is no longer red on the base, and the head lacks the base's fix | `update_branch` from the base, once per head, with no rerun and no CI Fix: CI runs on the new head and the rules read it; a conflict goes to the conflict rules, and a head GitHub can't update gets R22 and R21 |
 | R20 | Code Review, QA, Rework, CI Fix, Merging | Red, and the same failure 3 fix runs in a row or `red_attempts` at `max_red_attempts` | `file_fix_ticket` for the failing check, waiting on `symphony` until it is terminal |
-| R21 | Code Review, QA, Rework, CI Fix, Merging | Red after a rerun | `ci_fix` for the red head, back to the phase it came from |
-| R22 | Code Review, QA, Rework, CI Fix, Merging | Red, not rerun yet | `rerun_failed` once |
+| R21 | Code Review, QA, Rework, CI Fix, Merging | Red after a rerun, or on tests that fail for the first time on the PR, none known to fail now and then, with no CI Fix run ended on the head | `ci_fix` for the red head, back to the phase it came from |
+| R22 | Code Review, QA, Rework, CI Fix, Merging | Red on any other failure, not rerun yet | `rerun_failed` once |
 | R23 | Code Review, QA, Rework, CI Fix, Merging | Red, and the same check is red on the base branch | `wait` on `ci` until the base goes green; then R20a updates the branch from the base |
 | R24 | Code Review, QA, CI Fix | Checks are running on the head | `wait` on `ci` |
 | R25 | CI Fix | Green (or no CI) and conflict-free | `return_to_origin`, approvals carried forward |
@@ -191,6 +203,7 @@ Each fact a rule decides on, the values the table test enumerates, and when the 
 | `base_held` | `false`, `true` | `ci` is `red` and `red_kind` is `failure` |
 | `flake` | `none`, `known` | `ci` is `red` and `red_kind` is `failure` |
 | `rerun_done` | `false`, `true` | `ci` is `red` and `red_kind` is `failure` |
+| `new_test_failure` | `false`, `true` | `ci` is `red` and `red_kind` is `failure` and `flake` is `none` and `rerun_done` is `false` |
 | `red_attempts` | `9`, `10` | `ci` is `red` and `red_kind` is `failure` |
 | `same_failure_streak` | `2`, `3` | `ci` is `red` and `red_kind` is `failure` |
 | `mergeable` | `clean`, `behind`, `dirty`, `unstable`, `blocked`, `unknown` | `pr` is `open` or `draft` |
@@ -236,7 +249,8 @@ run starts: there is nothing to repair yet, and the next decision returns the ti
 a fix run (R14, R21). Nor while GitHub has yet to say whether the PR can merge (R16), unless a fix is
 pending on the head: a mergeability GitHub hasn't computed is never read as conflict-free, in any
 phase, so R25 returns a ticket only on a reading that says the PR can merge, and a timed read that
-finds it `unknown` reads the PR again within seconds.
+finds it `unknown` reads the PR again within seconds. Nor once the CI Fix run sent on the decision ended:
+the watcher reads the PR first, and its new decision says what comes next.
 
 A fix the watcher decides (R14, R21) is done when its run ends, not when the ticket moved: the
 decision is pending on the head until the ticket's ledger shows a CI Fix run that started after it
@@ -583,6 +597,12 @@ When every test that failed on a head is known to fail now and then, seen elsewh
   ticket it is, and spends an attempt. The red backstop (R20) counts it too, but never before the rerun;
 - with that second red, a test no open ticket owns gets one (`SymphonyElixir.FailingTests.FixTicket`): one per test whichever pull request
   it fails on, shared by the tests that failed together. The pull request's ticket does not wait for it.
+
+A test that fails now and then for the first time is not known to yet, so it goes to CI Fix with no rerun (R21). A run that finds
+its cause fixes it. A run that changes nothing ends without a question, and the check then gets its one rerun on the same head
+(R19b until its workflow run finishes, then R22): passing, the test is recorded as one that fails now and then and the ticket goes back
+(R25); red again, a second CI Fix run follows, and one that changes nothing either is parked with its question.
+From then on a failure with that test among those that failed is rerun first, on this ticket's pull request too.
 
 A test may be fixed by another ticket's pull request than its own ticket. The Conductor of the ticket that owns it then reads who fixed it
 (`failing_tests` in its facts), and can cancel or rewrite it. A ticket Symphony filed itself ends without a turn: when the pull request that fixed its tests

@@ -57,7 +57,11 @@ defmodule SymphonyElixir.PrWatch.Attempts do
 
   And the tests that failed on the ticket's pull request and have not passed since (`red_tests`, each with the
   head it last failed on), over its reruns and new heads, so the read where a test's job passes tells a flake from a fix
-  (`SymphonyElixir.PrWatch.TestResults`).
+  (`SymphonyElixir.PrWatch.TestResults`). And the head each test first failed on on the pull request
+  (`first_red_heads`), kept once it passes: a test that fails for the first time, and is not known to fail
+  now and then, goes to CI Fix with no rerun (`new_test_failure`), as soon as its job ends
+  (`act_before_run_ends/3`). Once that CI Fix run ended on the same head, having changed nothing, the head is
+  rerun as any failure is, so a test that then passes is learnt as one that fails now and then.
 
   Everything here is pure: the caller passes the read and the clock.
   """
@@ -111,6 +115,7 @@ defmodule SymphonyElixir.PrWatch.Attempts do
 
   @type t :: %{
           red_tests: [red_test()],
+          first_red_heads: %{optional(String.t()) => String.t()},
           red: non_neg_integer(),
           conflict: non_neg_integer(),
           reruns: %{optional(String.t()) => [String.t()]},
@@ -164,6 +169,7 @@ defmodule SymphonyElixir.PrWatch.Attempts do
   def new do
     %{
       red_tests: [],
+      first_red_heads: %{},
       red: 0,
       conflict: 0,
       reruns: %{},
@@ -188,6 +194,7 @@ defmodule SymphonyElixir.PrWatch.Attempts do
   def normalize(%{} = attempts) do
     %{
       red_tests: red_tests(Map.get(attempts, :red_tests)),
+      first_red_heads: first_red_heads(Map.get(attempts, :first_red_heads)),
       red: count(Map.get(attempts, :red)),
       conflict: count(Map.get(attempts, :conflict)),
       reruns: reruns(Map.get(attempts, :reruns)),
@@ -211,7 +218,7 @@ defmodule SymphonyElixir.PrWatch.Attempts do
 
   @doc "The facts these attempts fill, as `SymphonyElixir.PrWatch.Fetch.facts/2` takes them from the ticket."
   @spec fact_keys() :: [atom()]
-  def fact_keys, do: [:red_attempts, :conflict_attempts, :rerun_done, :base_held, :cancel_reruns, :same_failure_streak, :fix_failures, :landing_timed_out, :head_origin]
+  def fact_keys, do: [:red_attempts, :conflict_attempts, :rerun_done, :new_test_failure, :base_held, :cancel_reruns, :same_failure_streak, :fix_failures, :landing_timed_out, :head_origin]
 
   @doc """
   The attempts after this tick's `read` of the PR (nil when the ticket has none), before deciding.
@@ -352,7 +359,8 @@ defmodule SymphonyElixir.PrWatch.Attempts do
 
   @doc """
   The facts for `decide/1`: the counts, whether the head's failed checks were rerun already (always,
-  with `flaky_retry` off, but on a known flake (`read.flake`), which is always rerun), the reruns already spent on the head's newly cancelled runs
+  with `flaky_retry` off, but on a known flake (`read.flake`), which is always rerun), whether its failure is
+  new tests' (`new_test_failure`), the reruns already spent on the head's newly cancelled runs
   (`cancel_reruns/2`), the same-failure streak, the fix runs' failures, and whether the merge
   wait (`timeout_ms`) passed.
   """
@@ -363,7 +371,8 @@ defmodule SymphonyElixir.PrWatch.Attempts do
     %{
       red_attempts: attempts.red,
       conflict_attempts: attempts.conflict,
-      rerun_done: rerun_done?(attempts, read) or (not settings.flaky_retry and not match?(%{flake: :known}, read)),
+      rerun_done: rerun_done?(attempts, read, settings),
+      new_test_failure: new_test_failure?(attempts, read),
       base_held: base_held?(attempts, read),
       cancel_reruns: cancel_reruns(attempts, read),
       same_failure_streak: same_failure_streak(attempts, read),
@@ -373,8 +382,44 @@ defmodule SymphonyElixir.PrWatch.Attempts do
     }
   end
 
-  defp rerun_done?(attempts, %{head_sha: head}) when is_binary(head), do: Map.has_key?(attempts.reruns, head)
-  defp rerun_done?(_attempts, _read), do: false
+  @doc """
+  The read of a head whose failed check's workflow run is still going, as a plain failure once nothing
+  waits for that run: its failed jobs' logs name the tests that failed, it is not red on the base branch
+  too, and CI Fix comes next with no rerun to wait for (it was rerun, or its tests are new failures). A CI
+  Fix already pending on the head keeps it one. Any other read is returned as it is. `attempts` are the
+  ones `observe/4` returned for this read.
+  """
+  @spec act_before_run_ends(map() | nil, t(), ci_settings()) :: map() | nil
+  def act_before_run_ends(%{ci: :red, red_kind: :run_in_progress, base_red: nil, head_sha: head} = read, attempts, settings) do
+    attempts = normalize(attempts)
+    named? = failed_tests(attempts, head) != []
+
+    if new_test_failure?(attempts, read) or (named? and rerun_done?(attempts, read, settings)),
+      do: %{read | red_kind: :failure},
+      else: read
+  end
+
+  def act_before_run_ends(read, _attempts, _settings), do: read
+
+  # A CI Fix pending on the head answers the failure it was decided on, whatever else fails until its run ends.
+  defp new_test_failure?(attempts, %{ci: :red, head_sha: head} = read) when is_binary(head) do
+    tests = failed_tests(attempts, head)
+    fixed_on_head? = Enum.any?(attempts.fix_failures, &(&1.head_sha == head))
+
+    pending?(attempts, head, :red) or
+      (tests != [] and not fixed_on_head? and not Map.get(read, :flake_among_tests, false) and
+         Enum.all?(tests, &(Map.get(attempts.first_red_heads, &1.name) == head)))
+  end
+
+  defp new_test_failure?(_attempts, _read), do: false
+
+  defp failed_tests(%{failure: %{head_sha: head, tests: tests}}, head), do: tests
+  defp failed_tests(_attempts, _head), do: []
+
+  defp rerun_done?(attempts, read, settings), do: rerun?(attempts, read) or (not settings.flaky_retry and not match?(%{flake: :known}, read))
+
+  defp rerun?(attempts, %{head_sha: head}) when is_binary(head), do: Map.has_key?(attempts.reruns, head)
+  defp rerun?(_attempts, _read), do: false
 
   defp base_held?(%{base_held: head}, %{head_sha: head}) when is_binary(head), do: true
   defp base_held?(_attempts, _read), do: false
@@ -685,8 +730,18 @@ defmodule SymphonyElixir.PrWatch.Attempts do
   def pending(attempts, head, cause, failure, %DateTime{} = now) do
     case normalize(attempts) do
       %{pending: %{head_sha: ^head, cause: ^cause}} = attempts -> attempts
-      attempts -> %{attempts | pending: %{head_sha: head, cause: cause, since: now, failure: failure && Map.delete(failure, :tests), prepaid: false}}
+      attempts -> %{attempts | pending: %{head_sha: head, cause: cause, since: now, failure: failure && Map.drop(failure, [:tests, :job_ids]), prepaid: false}}
     end
+  end
+
+  @doc """
+  Whether a CI Fix run among `fix_runs` (`SymphonyElixir.TicketState.fix_runs/1`) already ended for the
+  fix still pending: the decision it was sent on is then older than its end, and the next read settles it.
+  """
+  @spec pending_run_ended?(t(), [fix_run()]) :: boolean()
+  def pending_run_ended?(attempts, fix_runs) do
+    pending = normalize(attempts).pending
+    pending != nil and Enum.any?(fix_runs, &ended_for?(&1, pending))
   end
 
   @doc "Whether a CI Fix for `cause` is pending on `head`: decided, and its run has not ended."
@@ -700,6 +755,15 @@ defmodule SymphonyElixir.PrWatch.Attempts do
   @doc "Records the tests that failed on the pull request and have not passed since."
   @spec put_red_tests(t(), [red_test()]) :: t()
   def put_red_tests(attempts, tests), do: %{normalize(attempts) | red_tests: tests}
+
+  @doc "Records the head of `read` for each of its failed tests that had not failed on the pull request before."
+  @spec put_first_red_heads(t(), map()) :: t()
+  def put_first_red_heads(attempts, %{failure: %{tests: [_ | _] = tests}, head_sha: head}) do
+    attempts = normalize(attempts)
+    %{attempts | first_red_heads: Map.merge(Map.new(tests, &{&1.name, head}), attempts.first_red_heads)}
+  end
+
+  def put_first_red_heads(attempts, _read), do: normalize(attempts)
 
   @doc "Restarts the red count and forgets the fix ticket: the head gets CI Fix runs again."
   @spec restart_red(t()) :: t()
@@ -756,14 +820,19 @@ defmodule SymphonyElixir.PrWatch.Attempts do
 
   defp failures(_failures), do: []
 
-  # The head's own failure keeps the tests that failed.
+  # The head's own failure keeps the tests that failed and the jobs it was read from.
   defp head_failure(failure) do
-    case {failure |> List.wrap() |> failures(), failure} do
-      {[read], %{tests: [_ | _] = tests}} -> Map.put(read, :tests, for(%{name: name} = test <- tests, is_binary(name), do: named_test(test)))
-      {[read], _unnamed} -> read
-      {[], _none} -> nil
+    case failure |> List.wrap() |> failures() do
+      [read] -> read |> put_tests(failure) |> put_job_ids(failure)
+      [] -> nil
     end
   end
+
+  defp put_tests(read, %{tests: [_ | _] = tests}), do: Map.put(read, :tests, for(%{name: name} = test <- tests, is_binary(name), do: named_test(test)))
+  defp put_tests(read, _failure), do: read
+
+  defp put_job_ids(read, %{job_ids: ids}), do: Map.put(read, :job_ids, strings(ids))
+  defp put_job_ids(read, _failure), do: read
 
   defp named_test(test), do: %{name: test.name, file: string(Map.get(test, :file)), job: string(Map.get(test, :job))}
 
@@ -772,6 +841,9 @@ defmodule SymphonyElixir.PrWatch.Attempts do
   end
 
   defp red_tests(_tests), do: []
+
+  defp first_red_heads(%{} = heads), do: for({name, head} <- heads, is_binary(name), is_binary(head), into: %{}, do: {name, head})
+  defp first_red_heads(_heads), do: %{}
 
   # A record from before TP-1518 kept the fix it sent (`sent`), its count spent at the move.
   defp pending_of(attempts) do

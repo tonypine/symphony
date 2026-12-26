@@ -10,7 +10,7 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
 
     * `events`: the ticket's events the walker reads (`step.started`, `step.completed`, the phase
       marks `phase.entered` and `ticket.moved`, the findings, Code Review's change requests that
-      stand (`SymphonyElixir.CodeReview.ChangeRequests`), the note that the base branch was merged in
+      stand (`SymphonyElixir.CodeReview.ChangeRequests`), the note that names what the Format and lint step's fixes wrote, the one that the base branch was merged in
       after a failure and any event that supersedes one), to
       skip a step that passed, run the failed tests first, go on where a run stopped and read QA's
       findings and what Code Review asked for;
@@ -190,7 +190,7 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
     ArgumentError -> key
   end
 
-  defp walker_event?(%Event{type: "note", payload: %{signal: signal}}), do: signal == PhaseSteps.base_merged_signal()
+  defp walker_event?(%Event{type: "note", payload: %{signal: signal}}), do: signal in [PhaseSteps.base_merged_signal(), PhaseSteps.fixes_written_signal()]
   defp walker_event?(%Event{type: type, supersedes: supersedes}), do: type in @walker_event_types or not is_nil(supersedes)
 
   defp newest_mark(events) do

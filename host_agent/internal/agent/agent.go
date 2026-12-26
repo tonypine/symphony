@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/hostcommand"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
+	"github.com/tonypine/symphony/host_agent/internal/reconnect"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
@@ -47,9 +49,11 @@ type Agent struct {
 	// StateDir holds the agent's identity and, under projects/, the Compose projects.
 	StateDir string
 	Interval time.Duration
-	Version  string
-	Hostname func() (string, error)
-	Docker   apply.Runner
+	// AnswerTimeout is how long a pass or a report waits for one answer of the hypervisor or Docker (answerTimeout when zero).
+	AnswerTimeout time.Duration
+	Version       string
+	Hostname      func() (string, error)
+	Docker        apply.Runner
 	// FindDocker is the path of the host's docker CLI, empty when it has none and so no container and no
 	// volume, and an error when it has one the agent may not run; nil on a host that has one for its
 	// sandboxes (Docker).
@@ -114,6 +118,8 @@ type Agent struct {
 	SetupProgram string
 
 	client *channel.Client
+	// requestTimeout is how long Symphony has to answer a request (channel.New's when zero).
+	requestTimeout time.Duration
 	// hostID is the agent's own host, from its identity: a machine's, which its host VM is made for.
 	hostID        string
 	commandStream *commands.Stream
@@ -161,13 +167,17 @@ type Agent struct {
 // that waits (on the manifest, on an image pull) does not leave the host silent: Symphony ends the
 // runs of a silent host.
 type heartbeat struct {
-	// sending is held from what a report says being read until Symphony has it: a pass and the heartbeat report from
-	// loops of their own, and the older of two that crossed would stand as how the host is until the next.
+	// reporting is held from what a host's report says being read until Symphony has it: a pass and the heartbeat report
+	// from loops of their own, and the older of two that crossed would stand as how the host is until the next.
+	reporting sync.Mutex
+	// sending is held only while a report is on its way: what ReportBeside waits for, whatever the holder of reporting reads.
 	sending sync.Mutex
 	mu      sync.Mutex
 	// last is the latest report a pass sent, which Heartbeat repeats; known once a pass reported.
 	last  manifest.Report
 	known bool
+	// read is what the latest report said that Docker, or the driver of the host's sandboxes, was asked for.
+	read manifest.Report
 	// applying is the manifest a pass is applying now, empty between applies.
 	applying string
 	// contents is what the last pass saw on the host beside its runs, and when, which every report says.
@@ -177,6 +187,8 @@ type heartbeat struct {
 	dataBytes   map[string]int64
 	dataBytesAt time.Time
 	sentAt      time.Time
+	// missed are the reports Symphony has not taken since the last it took, which the next one tells it; nil for none.
+	missed *manifest.MissedReports
 }
 
 // Run enrols when the agent has no identity yet, then holds the command stream open and passes
@@ -205,6 +217,11 @@ func (a *Agent) Run(ctx context.Context) error {
 	go func() {
 		defer beating.Done()
 		a.beat(ctx)
+	}()
+	beating.Add(1)
+	go func() {
+		defer beating.Done()
+		a.beatBeside(ctx)
 	}()
 	defer beating.Wait()
 	if a.githubRunners != nil {
@@ -311,7 +328,8 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.hostID = enrolled.HostID
 	a.machine.mu.Unlock()
 	a.commandStream = commands.New(url, enrolled.Credential, a.Log)
-	a.Trust.Apply(a.commandStream.HTTP)
+	// Its own connections, as the channel's client has: neither waits on, nor keeps up, one the other is stuck on.
+	a.commandStream.HTTP.Transport = reconnect.NewTransport(a.Trust.Transport())
 	a.commandStream.AgentStartedAt = a.StartedAt.UTC().Format(time.RFC3339)
 	a.commandStream.Answered = a.commandAnswered
 	a.commandStream.Connected = a.commandStreamHeard
@@ -369,7 +387,10 @@ func (a *Agent) loadTrust() error {
 // channel is a client of the channel at url, trusting what Trust trusts.
 func (a *Agent) channel(url, credential string) *channel.Client {
 	client := channel.New(url, credential)
-	a.Trust.Apply(client.HTTP)
+	if a.requestTimeout > 0 {
+		client.HTTP.Timeout = a.requestTimeout
+	}
+	client.HTTP.Transport = reconnect.NewTransport(a.Trust.Transport())
 	return client
 }
 
@@ -425,7 +446,7 @@ func (a *Agent) Pass(ctx context.Context) {
 	}
 	a.watchUsage(m)
 	report.ServicesReadAt = time.Now()
-	services, unread := a.applier.Health(ctx, a.services(m))
+	services, unread := a.readHealth(ctx, m)
 	a.markPaused(m, services)
 	leaveOutUndos(m, services)
 	report.Services = services
@@ -435,6 +456,17 @@ func (a *Agent) Pass(ctx context.Context) {
 		report.Status, report.Error = Status(services)
 	}
 	a.report(ctx, report)
+}
+
+// readHealth is how the services of m are, or why Docker did not say it.
+func (a *Agent) readHealth(ctx context.Context, m manifest.Manifest) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, a.answerWithin())
+	defer cancel()
+	services, err := a.applier.Health(ctx, a.services(m))
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		err = fmt.Errorf("no answer in %s for Docker's list of services: %w", a.answerWithin(), err)
+	}
+	return services, err
 }
 
 // applying reports the manifest being applied, with the services as a pass last read them, and when.
@@ -500,22 +532,27 @@ func (a *Agent) askReport() {
 // is reported applying its manifest, its services as the last pass read them; else as the last pass left it, and
 // applying before any pass reported. The report carries the host's runs and capacity as every report does.
 func (a *Agent) Heartbeat(ctx context.Context, now time.Time) {
-	a.heartbeat.sending.Lock()
-	defer a.heartbeat.sending.Unlock()
+	a.heartbeat.reporting.Lock()
+	defer a.heartbeat.reporting.Unlock()
 	a.heartbeat.mu.Lock()
 	if now.Sub(a.heartbeat.sentAt) < a.Interval {
 		a.heartbeat.mu.Unlock()
 		return
 	}
-	report := a.heartbeat.last
-	switch {
-	case a.heartbeat.applying != "":
-		report = a.heartbeat.applyingReport(a.heartbeat.applying)
-	case !a.heartbeat.known:
-		report = manifest.Report{Status: manifest.StatusApplying, Services: map[string]string{}}
-	}
+	report := a.heartbeat.passReport()
 	a.heartbeat.mu.Unlock()
 	a.send(ctx, report)
+}
+
+// passReport is what the heartbeat says of the host's environments; its caller holds mu.
+func (h *heartbeat) passReport() manifest.Report {
+	switch {
+	case h.applying != "":
+		return h.applyingReport(h.applying)
+	case !h.known:
+		return manifest.Report{Status: manifest.StatusApplying, Services: map[string]string{}}
+	}
+	return h.last
 }
 
 // reportWithoutEnvironments reports a pass of a host that runs no environments: live, or failed
@@ -588,8 +625,8 @@ func (a *Agent) report(ctx context.Context, report manifest.Report) {
 	readAt := time.Now()
 	contents := a.contents(ctx)
 	dataBytes := a.dataBytes(ctx)
-	a.heartbeat.sending.Lock()
-	defer a.heartbeat.sending.Unlock()
+	a.heartbeat.reporting.Lock()
+	defer a.heartbeat.reporting.Unlock()
 	a.heartbeat.mu.Lock()
 	a.heartbeat.contents, a.heartbeat.contentsAt = contents, readAt
 	if dataBytes != nil {
@@ -600,10 +637,39 @@ func (a *Agent) report(ctx context.Context, report manifest.Report) {
 	a.send(ctx, report)
 }
 
-// send reports the host: report with its figures, capacity and runs. Its caller holds heartbeat.sending.
+// send reports the host: report with its figures, capacity and runs. Its caller holds heartbeat.reporting.
 func (a *Agent) send(ctx context.Context, report manifest.Report) {
+	a.putKnown(&report)
+	a.putRead(ctx, &report)
+	usageAccepted, vmUsageAccepted := a.putUsage(&report), a.putVMUsage(&report)
+	answer, err := a.sendRead(ctx, report)
+	if err != nil {
+		return
+	}
+	if a.githubRunners != nil {
+		_ = a.asking(ctx, a.dockers("removal of the ended GitHub runners"), func(ctx context.Context) error {
+			a.githubRunners.Taken(ctx, report.GitHubRunners)
+			return nil
+		})
+	}
+	usageAccepted()
+	vmUsageAccepted()
+	a.runsReported(answer)
+}
+
+// sendRead delivers a report whose readings are done, and keeps what they answered for ReportBeside.
+func (a *Agent) sendRead(ctx context.Context, report manifest.Report) (channel.ReportAnswer, error) {
+	a.heartbeat.sending.Lock()
+	defer a.heartbeat.sending.Unlock()
 	a.heartbeat.mu.Lock()
-	a.heartbeat.sentAt = time.Now()
+	a.heartbeat.read = report
+	a.heartbeat.mu.Unlock()
+	return a.deliver(ctx, report)
+}
+
+// putKnown adds to report what the agent knows of the host with nobody to ask.
+func (a *Agent) putKnown(report *manifest.Report) {
+	a.heartbeat.mu.Lock()
 	if a.heartbeat.contents != nil {
 		contents := *a.heartbeat.contents
 		contents.AgeSeconds = int(time.Since(a.heartbeat.contentsAt).Seconds())
@@ -615,37 +681,86 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 		age := int(time.Since(report.ServicesReadAt).Milliseconds()) + 1
 		report.ServicesAgeMS = &age
 	}
-	figures := a.Machine.Read()
-	report.Machine = manifest.Machine(figures)
-	// A host without a sandbox driver takes no run.
-	report.Capacity = &manifest.Capacity{HostKind: a.HostKind, PlacesByRuns: true}
-	if a.Sandboxes != nil {
-		a.putRuns(ctx, &report, figures)
-	}
-	a.putDeploys(&report)
+	report.Machine = manifest.Machine(a.Machine.Read())
+	a.putDeploys(report)
 	if a.VMChecks != nil {
 		report.VMCheck = a.VMChecks.Report()
 	}
-	if a.githubRunners != nil {
-		report.GitHubRunner = a.githubRunners.Readiness(ctx)
-		report.GitHubRunners = a.githubRunners.Reported(ctx)
-	}
-	usageAccepted, vmUsageAccepted := a.putUsage(&report), a.putVMUsage(&report)
 	report.AgentVersion = a.Version
 	report.AgentStartedAt = a.StartedAt.UTC().Format(time.RFC3339)
-	a.putBuild(&report)
-	answer, err := a.client.Report(ctx, report)
-	if err != nil {
-		a.Log.Printf("report: %v", err)
-		return
+	a.putBuild(report)
+}
+
+// putRead adds to report what Docker, or the driver of the host's sandboxes, is asked for: the runs, what the host
+// offers them, and its GitHub runners. What got no answer is named in the report's error.
+func (a *Agent) putRead(ctx context.Context, report *manifest.Report) {
+	// A host without a sandbox driver takes no run.
+	report.Capacity = &manifest.Capacity{HostKind: a.HostKind, PlacesByRuns: true}
+	problems := []string{report.Error}
+	ask := func(what string, read func(ctx context.Context) error) {
+		if err := a.asking(ctx, a.dockers(what), read); err != nil {
+			a.Log.Printf("report: %v", err)
+			problems = append(problems, err.Error())
+		}
 	}
-	a.reportTaken()
+	if a.Sandboxes != nil {
+		ask("list of runs", func(ctx context.Context) error { return a.putRuns(ctx, report, machine.Figures(report.Machine)) })
+		ask("list of run images", func(ctx context.Context) error { return a.reportImages(ctx, report.Capacity) })
+	}
 	if a.githubRunners != nil {
-		a.githubRunners.Taken(ctx, report.GitHubRunners)
+		ask("readiness for GitHub jobs", func(ctx context.Context) error {
+			report.GitHubRunner = a.githubRunners.Readiness(ctx)
+			return nil
+		})
+		// With ctx itself: the ends of the runners it finds are waited for past the reading.
+		waiting := ctx
+		ask("list of GitHub runners", func(ctx context.Context) (err error) {
+			report.GitHubRunners, err = a.githubRunners.ReportedWithin(waiting, ctx)
+			return err
+		})
 	}
-	usageAccepted()
-	vmUsageAccepted()
-	a.runsReported(answer)
+	report.Error = joinProblems(problems...)
+}
+
+// dockers names what is asked of the host's Docker; of a Mac, which has none for its sandboxes, of the host.
+func (a *Agent) dockers(what string) string {
+	if a.HostKind == "macos" {
+		return "the host's " + what
+	}
+	return "Docker's " + what
+}
+
+func joinProblems(problems ...string) string {
+	return strings.Join(slices.DeleteFunc(problems, func(problem string) bool { return problem == "" }), "; ")
+}
+
+// deliver sends report to Symphony, telling it of the reports it did not take before this one, and why the last was not:
+// what kept the host silent is known only here. Its caller holds heartbeat.sending.
+func (a *Agent) deliver(ctx context.Context, report manifest.Report) (channel.ReportAnswer, error) {
+	sentAt := time.Now()
+	a.heartbeat.mu.Lock()
+	a.heartbeat.sentAt = sentAt
+	report.MissedReports = a.heartbeat.missed
+	a.heartbeat.mu.Unlock()
+	answer, err := a.client.Report(ctx, report)
+	if err == nil {
+		a.reportTaken()
+	} else {
+		a.Log.Printf("report: %v", err)
+	}
+	a.heartbeat.mu.Lock()
+	defer a.heartbeat.mu.Unlock()
+	if err == nil {
+		a.heartbeat.missed = nil
+		return answer, nil
+	}
+	missed := manifest.MissedReports{Since: sentAt.UTC().Format(time.RFC3339)}
+	if earlier := a.heartbeat.missed; earlier != nil {
+		missed = *earlier
+	}
+	missed.Count, missed.Error = missed.Count+1, err.Error()
+	a.heartbeat.missed = &missed
+	return answer, err
 }
 
 // runsReported tells the runs' keepers that Symphony has what a report said of them, and what it answered.
@@ -663,18 +778,20 @@ func (a *Agent) runsReported(answer channel.ReportAnswer) {
 }
 
 // putRuns adds to report, whose capacity is there, the host's runs and what it offers more of them.
-func (a *Agent) putRuns(ctx context.Context, report *manifest.Report, figures machine.Figures) {
+func (a *Agent) putRuns(ctx context.Context, report *manifest.Report, figures machine.Figures) error {
+	var unread error
 	report.Capacity.SlotsTotal = a.slots(figures)
 	if counting, ok := a.Sandboxes.(placeCounting); ok {
 		places, err := counting.Places(ctx)
 		if err != nil {
-			a.Log.Printf("report: the places for tickets: %v", err)
+			unread = fmt.Errorf("the places for tickets: %w", err)
 		}
 		report.Capacity.SlotsTotal = places
 	}
 	// Every sandbox on the disk is listed; a place is used only by one with a run that is going.
 	report.Capacity.Sandboxes = a.runs.SandboxKeys()
-	report.Runs, report.Capacity.SlotsUsed = a.runs.ReportedWithPlaces(ctx, time.Now())
+	runs, used, err := a.runs.ReportedWithPlaces(ctx, time.Now())
+	report.Runs, report.Capacity.SlotsUsed = runs, used
 	if figures.RAMAvailableMB > 0 {
 		available := int(figures.RAMAvailableMB)
 		report.Capacity.MemoryAvailableMB = &available
@@ -692,27 +809,28 @@ func (a *Agent) putRuns(ctx context.Context, report *manifest.Report, figures ma
 	if sharing, ok := a.Sandboxes.(desktopSharing); ok {
 		report.Desktop = sharing.DesktopTurns()
 	}
-	a.reportImages(ctx, report.Capacity)
+	return errors.Join(unread, err)
 }
 
 // reportImages adds to capacity the platform of the host's sandboxes, which picks the runner and
 // the Claude Code Symphony sends, the run images the host holds, whose runs need no pull, and how
 // it stands with the pinned Claude Code. What the driver
-// cannot tell is left out and logged.
-func (a *Agent) reportImages(ctx context.Context, capacity *manifest.Capacity) {
-	platform, err := HostPlatform(ctx, a.Sandboxes)
-	if err != nil {
-		a.Log.Printf("report: the host's platform: %v", err)
+// cannot tell is left out and is the error.
+func (a *Agent) reportImages(ctx context.Context, capacity *manifest.Capacity) error {
+	platform, unread := HostPlatform(ctx, a.Sandboxes)
+	if unread != nil {
+		unread = fmt.Errorf("the host's platform: %w", unread)
 	}
 	capacity.Platform = platform
 	if puller, ok := a.Sandboxes.(sandbox.ImagePuller); ok {
 		images, err := puller.RunImages(ctx)
 		if err != nil {
-			a.Log.Printf("report: the run images: %v", err)
+			unread = errors.Join(unread, fmt.Errorf("the run images: %w", err))
 		}
 		capacity.RunImages = images
 	}
 	capacity.ClaudeCode = a.claudeCode.Status()
+	return unread
 }
 
 // putBuild adds to report the agent's build: its program's SHA-256 and its architecture, when the

@@ -465,6 +465,7 @@ defmodule SymphonyElixir.Conductor.MessageTest do
     test "a turn that fails, runs over or crashes is counted on its message, which stays owed", ctx do
       for {turn, why} <- [
             {fn _plan, _issue, _run_id, _prompt -> {:error, :boom, 0} end, "the turn failed"},
+            {fn _plan, _issue, _run_id, _prompt -> raise "the harness\nis gone" end, "the turn failed (the harness is gone)"},
             {fn _plan, _issue, _run_id, _prompt -> Process.sleep(:infinity) end, "the turn ran past its time limit"}
           ] do
         message = say!(ctx.issue_id)
@@ -483,7 +484,7 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       assert log =~ "Conductor turn failed"
       assert events(ctx.issue_id, "conductor.update") == []
       assert %{run_id: nil, payload: %{text: text}, idempotency: key} = ctx.issue_id |> events("note") |> List.last()
-      assert text =~ "(the turn failed)"
+      assert text =~ "(the turn failed (expected a map, got: "
       assert key == "message.try:#{message.id}:1"
     end
 
@@ -1157,6 +1158,94 @@ defmodule SymphonyElixir.Conductor.MessageTest do
     test "waiting on sub-tickets", ctx do
       ticket!("MSG-SUB-#{ctx.n}", "msg-sub-#{ctx.n}", %{parent: %{identifier: ctx.record.issue_identifier}})
       answered_in_state!(ctx, %{phase: "Waiting on sub-tickets"}, fn _record -> :ok end)
+    end
+  end
+
+  describe "a turn whose task stopped" do
+    test "counts a parent's new ask before the messages, and nothing on a ticket that is owed nothing", ctx do
+      assert Message.stopped(ctx.issue_id, nil, "killed", settings: @on) == :done
+      assert Message.stopped("no-such-ticket", nil, "killed", settings: @on) == :done
+
+      {:ok, _ask} = TicketEvents.record("default", ctx.issue_id, "ask.recorded", %{source: "parent", from: "TP-1", text: "Only the list."})
+      say!(ctx.issue_id)
+      for _try <- 1..2, do: assert(Message.stopped(ctx.issue_id, nil, "killed", settings: @on) == :owed)
+      assert [%{type: "ask.recorded"}] = Message.owed(ctx.issue_id, settings: @on).asks
+      assert Message.stopped(ctx.issue_id, nil, "killed", settings: @on) == :owed
+      assert %{asks: [], messages: [_message]} = Message.owed(ctx.issue_id, settings: @on)
+      assert ctx.issue_id |> status_notes() |> List.last() == "The Conductor could not write the plan again for the new ask (killed), 3 times. The plan stays as it is."
+    end
+
+    test "counts a sub-ticket's message, which is read no more after the third", ctx do
+      child = ticket!("MSG-C#{ctx.n}", "msg-c-#{ctx.n}", %{parent: %{identifier: ctx.record.issue_identifier}})
+      plan!(child.issue_id)
+      message = say!(child.issue_id)
+      {:ok, _reply} = TicketEvents.record("default", child.issue_id, "conductor.update", %{junction: "message", text: "Read.", refs: []}, parent: message.id)
+
+      assert for(_try <- 1..3, do: Message.stopped(ctx.issue_id, nil, "killed", settings: @on)) == [:owed, :owed, :done]
+      assert [first, _second, last] = status_notes(ctx.issue_id)
+      assert first == "The Conductor could not read a message a person wrote on #{child.issue_identifier} (killed). Symphony tries again."
+      assert last == "The Conductor could not read a message a person wrote on #{child.issue_identifier} (killed). Symphony tried 3 times and tries no more."
+    end
+
+    test "at the final check is counted as one that did not finish, and at another junction only its run ends", ctx do
+      since = DateTime.utc_now()
+      {:ok, _run} = TicketEvents.record("default", ctx.issue_id, "run.started", %{run_id: "conductor-x", run_kind: "conductor", junction: "sub_ticket_ended"}, run_id: "conductor-x")
+      error = {%RuntimeError{message: "the store\n  went away."}, [{Message, :tend, 2, []}]}
+      assert Conductor.record_stopped_turn(ctx.issue_id, "sub_ticket_ended", error, since) == :done
+      assert [%{payload: %{exit: "failed (the store went away)"}}] = events(ctx.issue_id, "run.ended")
+      assert status_notes(ctx.issue_id) == []
+
+      assert Conductor.record_stopped_turn(ctx.issue_id, "final_check", :killed, since) == :done
+      assert status_notes(ctx.issue_id) == ["The final check did not finish (the turn stopped before it ended: killed). Symphony tries once more."]
+      assert Conductor.record_stopped_turn(ctx.issue_id, "final_check", :killed, since) == :done
+      assert [_question] = Questions.open({:ticket, "default", ctx.issue_id})
+      # The run is ended once.
+      assert [_ended] = events(ctx.issue_id, "run.ended")
+    end
+  end
+
+  describe "a turn whose task stopped, on a store that takes no write" do
+    setup do
+      writes = fn mode -> :mnesia.change_table_access_mode(:symphony_run_store_ticket_events, mode) end
+      on_exit(fn -> writes.(:read_write) end)
+      %{writes: writes}
+    end
+
+    test "is not counted, which is said: the ticket stays owed, and the next poll counts it before another turn", ctx do
+      conductor_on!()
+      fresh = ticket!("MSG-F#{ctx.n}", "msg-f-#{ctx.n}", %{})
+      issue_id = fresh.issue_id
+      say!(issue_id)
+      since = DateTime.utc_now()
+      {:ok, _run} = TicketEvents.record("default", issue_id, "run.started", %{run_id: "conductor-f", run_kind: "conductor", junction: "grooming"}, run_id: "conductor-f")
+
+      {:atomic, :ok} = ctx.writes.(:read_only)
+      assert {:error, _reason} = Message.stopped(issue_id, nil, "killed", settings: @on)
+
+      capture_log(fn ->
+        assert {:error, _reason} = left = Conductor.record_stopped_turn(issue_id, nil, :killed, since)
+        counting = make_ref()
+
+        state =
+          paused(%{
+            conductor_owed_read: true,
+            stopped_turns: %{issue_id => %{junction: nil, reason: :killed, since: since}},
+            tracker_tasks: %{counting => %{kind: :tree_turn, issue_ids: [issue_id], counts_stopped: true}}
+          })
+
+        {:noreply, state} = Orchestrator.handle_info({counting, {:tracker_task_result, {:ok, left}}}, state)
+        assert state.tracker_tasks == %{}
+        assert state.conductor_owed == MapSet.new([issue_id])
+        assert is_map_key(state.stopped_turns, issue_id)
+      end)
+
+      assert {status_notes(issue_id), events(issue_id, "run.ended")} == {[], []}
+
+      # The store takes writes again: the same count is made, and the run ends.
+      {:atomic, :ok} = ctx.writes.(:read_write)
+      capture_log(fn -> assert Conductor.record_stopped_turn(issue_id, nil, :killed, since) == :owed end)
+      assert status_notes(issue_id) == ["Grooming did not finish: the turn stopped before it ended: killed."]
+      assert [%{payload: %{exit: "failed (killed)"}}] = events(issue_id, "run.ended")
     end
   end
 

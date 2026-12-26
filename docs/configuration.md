@@ -1482,7 +1482,9 @@ pull_requests:
   from the PR author and the current `gh` user still count as review feedback, so your own review comments on an
   agent PR send the issue back to work on the same PR. Symphony ends every PR comment it posts
   with a hidden `<!-- symphony:agent -->` marker and skips those.
-- `checks.retry_failed_once` reruns the failed jobs of a red head once before a `CI Fix` run.
+- `checks.retry_failed_once` reruns the failed jobs of a red head once before a `CI Fix` run. Tests that
+  fail for the first time on the pull request, none known to fail now and then, go to `CI Fix` first; they are
+  rerun once only when that run changed nothing.
 - `checks.max_fix_attempts` (default 10) is a backstop for the `CI Fix` runs sent for failed
   checks, not a budget. Once that many were sent for red heads, or 3 runs in a row met the same
   failure (the same check and first error line) whatever the count, the backstop stops them: it
@@ -1518,10 +1520,10 @@ pull_requests:
     open PR in every phase, whatever this setting says, whenever no run is working on the ticket
     and the ticket holds a slot (U1 in `docs/pr-ci-decisions.md`). A ticket without a slot is
     updated, rerun and fixed once it takes one.
-  - A red head first gets one rerun of its failed jobs, with auto-merge left on. A `CI Fix` run
-    after that, or one for a merge conflict, turns auto-merge off before it starts: the fix goes
-    back through review, and the ticket's return to `Merging` turns auto-merge back on. Auto-merge
-    is never turned on while the PR conflicts. The audit log (`auto_merge_disabled`) and a ticket
+  - A rerun of a red head's failed jobs leaves auto-merge on. A `CI Fix` run for the red head, or one
+    for a merge conflict, turns auto-merge off before it starts: the fix goes back through review, and
+    the ticket's return to `Merging` turns auto-merge back on. Auto-merge is never turned on while the
+    PR conflicts. The audit log (`auto_merge_disabled`) and a ticket
     comment record it.
   - A failed `protected-paths-check` check holds the PR back even though the base branch doesn't require
     it: auto-merge goes off and the ticket waits in `Merging` on a Needs Decision hold, unless a
@@ -3955,10 +3957,10 @@ hand.
 
 **The coding runs' step list.** An Implementation run walks: `prepare` (the manifest's
 toolchain `install` and `prepare` commands, in the run's runtimes), `code` (delegated), `fast_checks`
-(the manifest's `format` and `lint` entries whose `cost` is `fast`, on the changed files), `types`
+(the manifest's `format` and `lint` entries whose `cost` is `fast`, on the changed files), `plan_checks`, `types`
 (the `types` box with the slow `format` and `lint` entries), `build` (the `generated` box), the
 tests in four tiers (`tests_last_failures`, `tests_changed`, `tests_related`, `tests_wider`),
-`e2e_tests` (only for a repository whose manifest has a scenario with a run line), `plan_checks` and
+`e2e_tests` (only for a repository whose manifest has a scenario with a run line) and
 `handoff` (delegated). Every machine step returns to `code` on failure. A Rework run reads the open
 findings first (`findings`) and enters at `code`, as a Review Feedback run does; a CI Fix run enters
 at its own agent step (`fix`), runs again what failed on GitHub after the wider tests
@@ -4090,19 +4092,29 @@ proves or waives never sends a ticket around for good, each refusal is noted on 
 when two coding runs in a row were refused with no new plan version and no waiver in between,
 Symphony asks the person: send it back for the checks, waive them and pass the ticket on to Code
 Review (the pick records each `check.waived`, then moves it), or cancel it. The Implementation,
-Rework and Review Feedback lists run it directly before `handoff`.
+Rework and Review Feedback lists run it right after `fast_checks`: it reads the ticket's record and the
+checkout, never whether a test ran, so a missing proof is said before the tests run, not after. The agent
+hears of it sooner still: the answer to the `ticket_record` call that ends its `code` step names, in a `note`,
+the `test` checks still open that it has not asked to waive. The note refuses nothing.
 
 Whatever the step list holds, Symphony does not move such a ticket to Code Review while one of
 those checks is open: the run ends with `checks_unproved` and a note on the ticket names them.
 
 The `fast_checks` step runs the fast (`cost: fast`) `format` and `lint` checks the repository's
 manifest has for the files the change touches that still exist, as the
-[`run_checks` tool](#the-run_checks-tool) runs them, changing no file; `types` runs the slower ones.
-Each runs from its entry's `dir`. The step fails back to `code` with the findings as its output (per
+[`run_checks` tool](#the-run_checks-tool) runs them; `types` runs the slower ones, changing no file.
+Each runs from its entry's `dir`. When a check finds something and an entry has a `fix`, Symphony runs the fixes
+(the format last), commits the files they rewrote on the run's branch (`style: apply the repository's format and
+lint fixes`) and checks again, with no agent turn; the step names the files (`signal_details.formatted_files`)
+and the steps after it run on that commit. Before the commit, a `note` (signal `fixes_written`) keeps each rewritten
+file with the digest of what the fixes wrote, so a run cut off in between is resumed with a commit of exactly those
+files; one changed since is left to whoever changed it. A file that already had uncommitted changes is fixed and left
+uncommitted, as is every file when git cannot list the uncommitted ones. With no `fix` nothing is rewritten. What is left then, a finding no tool fixes or a file the formatter
+cannot read, is the agent's: the step fails back to `code` with the findings as its output (per
 box, the checks that ran and their `check: file:line: message` lines). A check that checked nothing
 (the host lacks its tool, it timed out or could not start) is listed as not run, never as a finding:
 with no finding, the step ends with no result instead of failing back to the code. An entry with
-only a `fix` runs it here too, and each file it rewrote is a finding.
+only a `fix` runs it here too, and the files it rewrote are committed the same way.
 
 The `e2e_tests` step runs
 the end-to-end scenarios the change reaches. Which exist is declared in one place, the repository
@@ -4314,9 +4326,17 @@ is asked for and the product does not declare is refused, and the step ends as a
   allowed hosts, its services' images, its secrets' values (hashed inside the run with all the rest, and never sent) and the day (and, for a part that is no web page or a host with no run
   image, the host and its system's version). A pass whose key is kept checks out, prepares and draws nothing of the base. With none kept, or
   damaged ones (which are removed), it draws the base and keeps it, 500 MB at most, sent in pieces of 95 MB at most and kept once every piece and the
-  whole's SHA-256 are in. The step's output says whether the base's pictures
-  came from the store or were drawn, why, and the seconds each side took. Pictures kept two days ago are removed when the
-  next ones are sent. The pictures to judge are copied into the pass's evidence folder, kept on the
+  whole's SHA-256 are in. The change's own pictures are kept the same way, by the git tree of its commit, once drawn: a
+  pull request squashed or merged while up to date with its base branch leaves that very tree on it, so the next ticket's pass finds its
+  base drawn. One merged behind its base branch leaves another tree, which the next pass draws. They are not kept when the
+  workspace holds changes that are not in the commit, or when the manifest the pass goes by (its toolchain, checks and secrets are the
+  base branch's) is not the commit's own. The step's output says whether the base's pictures
+  came from the store or were drawn, why, whether the change's were kept, and the seconds each side took; its end on the
+  ticket says it in one line ("Change: 1128 pictures drawn in 130 s. Base: 1120 read from Symphony's store in 3 s. 6
+  changed, 14 new, 0 removed."). A repository keeps the ten sets kept or read last, and none longer than two days
+  after: the others are removed when the next ones are sent. A web gallery's entries are drawn as many at once as the run has cores, each
+  in a browser context of its own, with a CSS animation or transition that ends drawn ended and one that never ends as it is before it starts, so a picture is the same
+  whatever is drawn beside it. The two sides are drawn one after the other, since their galleries are served at the same address. The pictures to judge are copied into the pass's evidence folder, kept on the
   ticket, and named in the design check's prompt, which calls `qa_gallery` for
   none of them. A step that could not draw or compare (no width to name, no build of the base, entries that
   were not drawn, counted under each reason, a gallery that ended early, naming the entry it was on)
@@ -4939,18 +4959,17 @@ entry's `tool` (`biome`, `eslint`, `credo`, `mix-format`, `mix-compile`, `dialyz
 It returns `formatted`, the files a fix rewrote (the changed files whose contents differ afterwards,
 and any other file `git status --porcelain` lists only afterwards), which the run must commit, and
 `checks`: one per box, with the checks that ran (`ran`) and its `result`: `ok`, `findings` with its
-findings as `check: file:line: message` lines read from what the tool printed (its last 30 lines
-when nothing reads; a check that failed and printed nothing says so, with its exit status), `not_run` when its checks checked nothing, or `empty` when the manifest has
+findings as `check: file:line: message` lines read from what the tool printed (one finding
+with its last 30 lines when nothing reads; a check that failed and printed nothing says so, with its exit status), `not_run` when its checks checked nothing, or `empty` when the manifest has
 nothing in that box for the files, which is never a pass. A check that did not run (the host lacks
 its tool, a timeout, a command that cannot start) is listed in `not_run` with why, never as a
 finding.
 At most 30 findings are returned over all the checks, plus `more_findings`; never the full output. A
 run with no manifest is refused (`no_manifest`).
 
-It runs at most 3 times per round of the run's `code` step (a round as `run_tests` counts it). Each
-call that ran something records a `checks.ran` on the ticket, with its `findings` and `formatted`
-counts, and the fourth call of a round is refused: the step list checks again after the step ends,
-with the `checks` step (`symphony:static_checks`), which runs the same checks and changes no file.
+It may run as often as the agent needs. Each call that ran something records a `checks.ran` on the
+ticket, with its `findings` and `formatted` counts. The step list runs the fast `format` and `lint` checks again after the
+step ends (`fast_checks`), and applies the same fixes.
 
 On a host, `run_tests` and `run_checks` run each command with the manifest's runtimes and the ones
 added during the run (`runtime_add`'s, and the ones below), read at each command. A command whose

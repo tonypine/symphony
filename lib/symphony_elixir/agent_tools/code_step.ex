@@ -2,7 +2,7 @@ defmodule SymphonyElixir.AgentTools.CodeStep do
   @moduledoc """
   What the tools a coding run uses during its `code` step share
   (`SymphonyElixir.AgentTools.RunTests`, `SymphonyElixir.AgentTools.RunChecks`): the workspace their
-  commands run in, and the round of the step their limits count in.
+  commands run in, and the round of the step a limit on test runs counts in.
 
   A round of the `code` step starts at the latest `step.started` of the step `code` the run
   recorded, else at the run's `run.started`. Symphony's record is the only source: a tool counts

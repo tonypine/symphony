@@ -25,7 +25,7 @@ defmodule SymphonyElixir.StepListTest do
 
   test "an Implementation run of Symphony's manifest follows the central list, in order" do
     assert ids(StepList.steps(:implementation, symphony())) ==
-             ~w(prepare code fast_checks types build tests_last_failures tests_changed tests_related tests_wider e2e_tests plan_checks handoff)
+             ~w(prepare code fast_checks plan_checks types build tests_last_failures tests_changed tests_related tests_wider e2e_tests handoff)
   end
 
   test "Rework reads the findings before the code; CI Fix starts at the fix and runs the failed check after the wider tests" do

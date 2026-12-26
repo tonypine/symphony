@@ -141,6 +141,32 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePicturesTest do
     assert keep("qa-1", @key, "unwritten") == {:error, {:unwritten, :eacces}}
   end
 
+  test "a repository keeps the ten sets kept or read last: one more removes the one unused the longest, and no other repository's", %{root: root} do
+    now = System.os_time(:second)
+    key = fn n -> n |> Integer.to_string() |> String.pad_leading(64, "0") end
+    :ok = keep("qa-other", @key, "other")
+
+    for n <- 1..10 do
+      :ok = keep("qa-1", key.(n), "pictures #{n}")
+      {:ok, path} = GalleryBasePictures.fetch_path("qa-1", key.(n))
+      File.touch!(path, now - 100 + n)
+    end
+
+    # The oldest kept is the base a pass reads now.
+    assert {:ok, _path} = GalleryBasePictures.fetch_path("qa-2", key.(1))
+    :ok = keep("qa-1", key.(11), "pictures 11")
+    assert root |> Path.join("mayor") |> File.ls!() |> length() == 10
+    assert GalleryBasePictures.fetch_path("qa-1", key.(2)) == {:error, :none}
+    for n <- [1, 3, 10, 11], do: assert({:ok, _path} = GalleryBasePictures.fetch_path("qa-1", key.(n)))
+    assert {:ok, _path} = GalleryBasePictures.fetch_path("qa-other", @key)
+
+    # One that can't be read is the first to go.
+    unreadable = Path.join([root, "mayor", key.(12) <> ".gone.tar"])
+    File.ln_s!("nowhere", unreadable)
+    :ok = keep("qa-1", key.(13), "pictures 13")
+    assert {:error, :enoent} = File.lstat(unreadable)
+  end
+
   test "pieces that can't be joined are refused with the cause", %{root: root} do
     {:ok, _received} = put_piece("qa-1", @key, "1", "bytes")
     receiving = Path.join(root, ".receiving")

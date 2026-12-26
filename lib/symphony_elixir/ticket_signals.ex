@@ -62,6 +62,7 @@ defmodule SymphonyElixir.TicketSignals do
     "ci_rerun" => "Symphony reran the failed CI",
     "ci_flake" => "CI failed and then passed on the same commit, a flake",
     "stale_check" => "GitHub still shows a check as running after it finished",
+    "fixes_written" => "Symphony applied the repository's format and lint fixes",
     "base_merged_after_failure" => "Symphony merged the base branch in and gave the failure to the agent",
     "base_merged_before_push" => "Symphony merged the base branch in before the push",
     "base_conflict_before_push" => "The base branch conflicts with the work: the agent resolves it before the push",

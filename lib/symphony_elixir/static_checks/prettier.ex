@@ -20,7 +20,7 @@ defmodule SymphonyElixir.StaticChecks.Prettier do
     unreadable =
       for line <- String.split(output, ["\r\n", "\n"]),
           [file, why, number] <- [Regex.run(@unreadable, line, capture: :all_but_first)],
-          do: %{file: file, line: String.to_integer(number), message: why}
+          do: %{file: file, line: String.to_integer(number), message: why, unreadable: true}
 
     OutputAdapter.unformatted(output, @unformatted) ++ unreadable
   end

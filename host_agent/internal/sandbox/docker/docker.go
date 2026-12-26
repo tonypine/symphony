@@ -828,6 +828,8 @@ func run(ctx context.Context, env []string, stdin []byte, args ...string) ([]byt
 func runProgram(ctx context.Context, program string, env []string, stdin []byte, args ...string) ([]byte, error) {
 	command := exec.CommandContext(ctx, program, args...)
 	command.Env = env
+	// A plugin docker started may keep its output open past docker's end.
+	command.WaitDelay = 5 * time.Second
 	if stdin != nil {
 		command.Stdin = bytes.NewReader(stdin)
 	}

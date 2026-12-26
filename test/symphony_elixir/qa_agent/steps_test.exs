@@ -173,7 +173,9 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
           "new" => [],
           "removed" => [],
           "same" => ["home-1-dark.png"],
-          "files" => ["gallery/button-1-dark.png"]
+          "files" => ["gallery/button-1-dark.png"],
+          "change_seconds" => 130,
+          "base_pictures" => %{"from" => "store", "seconds" => 3}
         },
         extra
       )
@@ -619,22 +621,27 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert review.prompt =~ "drawn at the QA target, in dark, 2560 px wide: 1 changed, 1 new, 1 removed, 1 the same."
     end
 
-    test "the step says where the base's pictures came from and what each side took", ctx do
-      said = fn base_pictures ->
-        gallery({:ok, FakeDriver.gallery_changed(%{"change_seconds" => 240, "base_pictures" => base_pictures})})
+    test "the step says where the base's pictures came from, what each side took and what was kept, on its end in one line", ctx do
+      said = fn base_pictures, more ->
+        gallery({:ok, FakeDriver.gallery_changed(Map.merge(%{"change_seconds" => 240, "base_pictures" => base_pictures, "removed" => ["old-1-dark.png"]}, more))})
         answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
         assert {:ok, %{result: %{verdict: :pass}}} = run(ctx)
-        List.last(turns()).prompt
+        completed = "step.completed" |> events() |> Enum.filter(&(&1.payload.step_id == "gallery")) |> List.last()
+        {List.last(turns()).prompt, completed.payload.reason}
       end
 
-      assert said.(%{"from" => "store", "seconds" => 3}) =~
-               "The change's pictures were drawn in 240 s. The base's pictures came from Symphony's store in 3 s: a QA pass had already drawn the same base."
+      {output, on_end} = said.(%{"from" => "store", "seconds" => 3}, %{})
+      kept = "The change's pictures were drawn in 240 s and kept for the passes after it is merged."
+      assert output =~ kept <> " The base's pictures came from Symphony's store in 3 s: an earlier QA pass drew the same."
+      assert on_end == "Change: 2 pictures drawn in 240 s. Base: 3 read from Symphony's store in 3 s. 1 changed, 0 new, 1 removed."
 
-      assert said.(%{"from" => "drawn", "seconds" => 260, "why" => "none are kept"}) =~
-               "The base's pictures were drawn in 260 s (none are kept) and kept for the next pass."
+      {output, on_end} = said.(%{"from" => "drawn", "seconds" => 260, "why" => "none are kept"}, %{"change_not_kept" => "too large"})
+      assert output =~ "The change's pictures were drawn in 240 s and not kept for the passes after it is merged: too large."
+      assert output =~ "The base's pictures were drawn in 260 s (none are kept) and kept for the next pass."
+      assert on_end == "Change: 2 pictures drawn in 240 s. Base: 3 drawn in 260 s. 1 changed, 0 new, 1 removed."
 
-      assert said.(%{"from" => "drawn", "seconds" => 260, "why" => "none are kept", "not_kept" => "too large"}) =~
-               "The base's pictures were drawn in 260 s and not kept for the next pass: too large."
+      {output, _on_end} = said.(%{"from" => "drawn", "seconds" => 260, "why" => "none are kept", "not_kept" => "too large"}, %{})
+      assert output =~ "The base's pictures were drawn in 260 s and not kept for the next pass: too large."
     end
 
     test "drawn at several sizes, the step and the design check name each, and the pictures say which they are of", ctx do
@@ -690,6 +697,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert design.prompt =~ "There was no base to compare with (the base cannot be drawn: #{why})"
       assert design.prompt =~ "- gallery/button-1-dark.png"
       assert List.last(turns).prompt =~ "There was no base to compare with: the base (commit base12345678) cannot be drawn: #{why}."
+      completed = Enum.find(events("step.completed"), &(&1.payload.step_id == "gallery"))
+      assert completed.payload.reason == "Change: 1 pictures drawn in 130 s. Base: none to compare with. 0 changed, 1 new, 0 removed."
     end
 
     test "a comparison that failed fails the step with its reason, and never hands the design check every entry", ctx do

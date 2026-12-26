@@ -213,17 +213,22 @@ defmodule SymphonyElixirWeb.StreamControllerTest do
 
   test "a client that goes away ends the response and leaves no subscriber", %{port: port} do
     Application.put_env(:symphony_elixir, :stream_keep_alive_ms, 20)
+    # The stream of the test before this one may still be on its way out when this one opens.
+    earlier = subscribers(ObservabilityPubSub.ticket_events_topic())
     client = open!(port)
     recv_until!(client, ": keep-alive\n\n", 5_000)
 
-    assert [{stream, _value}] = Registry.lookup(SymphonyElixir.PubSub, ObservabilityPubSub.ticket_events_topic())
+    assert [stream] = subscribers(ObservabilityPubSub.ticket_events_topic()) -- earlier
+    assert stream in subscribers(ObservabilityPubSub.queue_topic())
     ref = Process.monitor(stream)
     :ok = :gen_tcp.close(client)
 
     assert_receive {:DOWN, ^ref, :process, ^stream, _reason}, 5_000
-    assert Registry.lookup(SymphonyElixir.PubSub, ObservabilityPubSub.ticket_events_topic()) == []
-    assert Registry.lookup(SymphonyElixir.PubSub, ObservabilityPubSub.queue_topic()) == []
+    refute stream in subscribers(ObservabilityPubSub.ticket_events_topic())
+    refute stream in subscribers(ObservabilityPubSub.queue_topic())
   end
+
+  defp subscribers(topic), do: for({pid, _value} <- Registry.lookup(SymphonyElixir.PubSub, topic), do: pid)
 
   test "other methods are not allowed" do
     assert %{"error" => %{"code" => "method_not_allowed"}} = json_response(post(build_conn(), "/api/v1/stream"), 405)

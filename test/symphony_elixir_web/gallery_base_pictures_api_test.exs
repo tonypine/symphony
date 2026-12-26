@@ -157,8 +157,8 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
       String.trim(output)
     end
 
-    # A ticket's clone: `main` with `story`, and a commit of the ticket's own on it.
-    defp clone!(root, name, story) do
+    # A ticket's clone: `main` with `story`, and a commit of the ticket's own on it, which makes the story `change`.
+    defp clone!(root, name, story, change) do
       repository = Path.join([root, name, "clone"])
       File.mkdir_p!(Path.join(repository, ".symphony"))
       git!(repository, ["init", "-q", "-b", "main"])
@@ -167,7 +167,8 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
       git!(repository, ["add", "-A"])
       git!(repository, ["commit", "-q", "-m", "main as #{name} has it"])
       git!(repository, ["update-ref", "refs/remotes/origin/main", "HEAD"])
-      git!(repository, ["commit", "-q", "--allow-empty", "-m", "the ticket's"])
+      File.write!(Path.join(repository, "story"), change)
+      git!(repository, ["commit", "-q", "-a", "-m", "the ticket's"])
       repository
     end
 
@@ -180,7 +181,8 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
     defp gallery_changes!(root, name, options) do
       token = run!(name)
       directory = Path.join(root, name)
-      repository = clone!(root, name, Keyword.get(options, :story, "one"))
+      repository = clone!(root, name, Keyword.get(options, :story, "one"), Keyword.get(options, :change, "#{name}'s"))
+      if dirty = options[:uncommitted], do: File.write!(Path.join(repository, dirty), "not in the commit")
       [buffer, client] = for part <- ~w(buffer client), do: :"gallery_#{part}_#{name}"
       start_supervised!({ReportBuffer, directory: Path.join(directory, "reports"), name: buffer}, id: buffer)
 
@@ -190,7 +192,7 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
       start_supervised!({RunApiClient, client_options ++ through_router}, id: client)
 
       {:ok, manifest} = RepoManifest.parse(@manifest)
-      spec = %{"run_id" => name, "image" => "run:1", "runner_tree" => "runner-1", "manifest" => Keyword.get(options, :spec_manifest, %{})}
+      spec = %{"run_id" => name, "image" => "run:1", "runner_tree" => "runner-1", "manifest" => Keyword.get(options, :spec_manifest, manifest.raw)}
       [red, blue] = for pixel <- [<<255, 0, 0, 255>>, <<0, 0, 255, 255>>], do: PngFixture.encode(1, 1, pixel, 2)
       {:ok, sessions} = Sessions.start(:change, blue, Path.join(directory, "evidence"), self())
       context = %{ui_sessions: sessions, workspace: repository, host: :linux, base_branch: "main", run_api: client}
@@ -206,10 +208,10 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
       end
 
       {:ok, driver} = context |> QaSteps.driver_options(job, "site") |> Keyword.merge(open_base: open_base, close_base: &GenServer.call(&1, :close)) |> QaStepDriver.start_link()
-      assert {:ok, %{"changed" => ["button-default-1.png"], "new" => [], "removed" => []} = changes} = QaStepDriver.gallery_changes(driver)
+      assert {:ok, %{"new" => [], "removed" => []} = changes} = QaStepDriver.gallery_changes(driver)
       # Nothing of the base stays, in the clone or beside it.
       assert File.ls!(directory) |> Enum.reject(&(&1 in ~w(base-evidence reports))) |> Enum.sort() == ~w(clone evidence)
-      assert git!(repository, ["status", "--porcelain"]) == ""
+      assert git!(repository, ["status", "--porcelain"]) == if(options[:uncommitted], do: "?? #{options[:uncommitted]}", else: "")
       {changes, drawn_sides()}
     end
 
@@ -235,9 +237,38 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
         assert {%{"from" => "drawn"}, [:change, :base]} = compared!(root, name, options)
       end
 
-      for kept <- Path.wildcard(Path.join(root, "kept/mayor/*")), do: File.write!(kept, "damaged")
+      assert {%{"from" => _store_or_drawn}, _sides} = compared!(root, "qa-again")
+      # Damaged in place, each with the time of its last use: that order is what decides which sets stay.
+      for kept <- Path.wildcard(Path.join(root, "kept/mayor/*")) do
+        %File.Stat{mtime: last_used} = File.stat!(kept, time: :posix)
+        File.write!(kept, "damaged")
+        File.touch!(kept, last_used)
+      end
+
       assert {%{"from" => "drawn", "why" => "the ones kept were damaged, and are removed"}, [:change, :base]} = compared!(root, "qa-damaged")
       assert {%{"from" => "store"}, [:change]} = compared!(root, "qa-after")
+    end
+
+    test "the pictures a pass drew of its change are the base's of the next ticket once it is merged, so that pass draws its change alone", %{root: root} do
+      assert {%{"changed" => ["button-default-1.png"]} = first, [:change, :base]} = gallery_changes!(root, "qa-merged", change: "two")
+      refute Map.has_key?(first, "change_not_kept")
+
+      # Squashed onto the main it was up to date with: another commit, the same tree.
+      # The double draws every change alike.
+      assert {%{"same" => ["button-default-1.png"], "base_pictures" => %{"from" => "store"}}, [:change]} = gallery_changes!(root, "qa-next", story: "two", change: "three")
+
+      # Merged behind its main, whose tree then holds another's change too: no pass drew it.
+      assert {%{"base_pictures" => %{"from" => "drawn"}}, [:change, :base]} = gallery_changes!(root, "qa-behind", story: "two and another's")
+    end
+
+    test "a change drawn from something else than its commit's tree is not kept, and the answer says why", %{root: root} do
+      for {name, options, why} <- [
+            {"qa-files", [uncommitted: "left-over"], "the workspace holds changes that are not in the commit"},
+            {"qa-manifest", [spec_manifest: %{"version" => 7}], "this branch's .symphony/manifest.yml is not in every part the one this pass goes by"}
+          ] do
+        assert {%{"change_not_kept" => ^why}, [:change, :base]} = gallery_changes!(root, name, [change: "changed by #{name}", story: "of #{name}"] ++ options)
+        assert {%{"base_pictures" => %{"from" => "drawn"}}, [:change, :base]} = gallery_changes!(root, name <> "-next", story: "changed by #{name}")
+      end
     end
 
     test "of a secret's value, what is kept, what the step answers and what is logged carry nothing but the one key", %{root: root} do

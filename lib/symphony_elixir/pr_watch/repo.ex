@@ -51,7 +51,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
   running), a failed `protected-paths-check` check (before `Merging` the head reads as its other checks; in
   `Merging` as green when the ticket's unlock decisions cover it, `SymphonyElixir.ProtectedPathsGate`),
   a red head's failure
-  (`SymphonyElixir.PrWatch.Fetch.failure/3`, read once per head, for the same-failure streak), the
+  (`SymphonyElixir.PrWatch.Fetch.failure/3`, read once per head and set of failed jobs, for the same-failure streak), the
   wait on a check that never reported (`SymphonyElixir.PrWatch.Attempts.settle/4`), with the
   person's answer when R17 asked one: a waiver for the head, a rerun of its checks, or Rework, the
   reviewer comments still to address, which the PR review poller keeps
@@ -1308,7 +1308,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
     {attempts, applied} = take_answer(attempts, applied, entry, read, now, state)
     attempts = take_runner_answer(attempts, entry)
     read = RunnerFailures.refresh(read, now)
-    read = Attempts.settle(read, attempts, settings.ci.merging_wait_timeout_ms, now)
+    read = read |> Attempts.settle(attempts, settings.ci.merging_wait_timeout_ms, now) |> Attempts.act_before_run_ends(attempts, settings.ci)
     facts = Fetch.facts(Map.merge(ticket, Attempts.facts(attempts, read, settings.ci, now)), read)
     fix = settle_fix(carried(previous, :fix, @no_fix), facts)
 
@@ -1648,7 +1648,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
 
   defp base_answer(read, applied, _entry), do: {read, applied}
 
-  # A red head's failure, read once per head: the same-failure streak compares it.
+  # A red head's failure, read once per head and set of failed jobs: the same-failure streak compares it.
   defp with_failure(nil, _attempts, _entry, _settings, _state), do: nil
 
   defp with_failure(read, attempts, entry, settings, state) do

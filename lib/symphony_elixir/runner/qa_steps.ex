@@ -184,7 +184,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
   the appearances its catalog is drawn in (those its playbook has the design judged in, else the target's, else every one it declares), and the base's own pass of sessions for the Gallery's comparison
   (`open_base`, on the base's manifest it is given, once the base's checkout has its dependencies: `{:error,
   {:not_prepared, part, output}}` when it cannot have them), whose pictures are compared and are no evidence of the pass,
-  and the store they are read from when a pass drew them before (`base_store`, `SymphonyElixir.Runner.GalleryBasePictures.store/1`).
+  and the store they are read from when a pass drew them before (`base_store`, `SymphonyElixir.Runner.GalleryBasePictures.store/1`),
+  where the change's are kept too when the manifest the run goes by (`run_manifest`) is its commit's own.
   """
   @spec driver_options(map(), map(), String.t() | nil) :: keyword()
   def driver_options(context, job, product) do
@@ -209,7 +210,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
       open_base: &open_base(context, &1, &2),
       close_base: &close_base(context, &1),
       base_store: GalleryBasePictures.store(context),
-      base_store: GalleryBasePictures.store(context),
+      run_manifest: context.spec["manifest"],
       agent_socket: context[:agent_socket]
     ]
   end

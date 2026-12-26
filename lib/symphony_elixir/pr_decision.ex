@@ -309,7 +309,9 @@ defmodule SymphonyElixir.PrDecision do
       %{
         id: "R19b",
         phases: @pr_phases,
-        when: "Red, and a workflow run with a failed check still has a check queued or running",
+        when:
+          "Red, a workflow run with a failed check still has a check queued or running, and the failure may need a rerun or is red on the base branch too: " <>
+            "it names no failed test, or one that failed before on the PR or is known to fail now and then, and was not rerun yet",
         then: "`wait` on `ci` until the run finishes: GitHub refuses a rerun before that",
         guard: &red_run_in_progress?/1,
         build: &wait_for_failed_run/1
@@ -346,12 +348,12 @@ defmodule SymphonyElixir.PrDecision do
       %{
         id: "R21",
         phases: @pr_phases,
-        when: "Red after a rerun",
+        when: "Red after a rerun, or on tests that fail for the first time on the PR, none known to fail now and then, with no CI Fix run ended on the head",
         then: "`ci_fix` for the red head, back to the phase it came from",
-        guard: &red_after_rerun?/1,
+        guard: &red_to_fix?/1,
         build: &ci_fix_red/1
       },
-      %{id: "R22", phases: @pr_phases, when: "Red, not rerun yet", then: "`rerun_failed` once", guard: &red_first?/1, build: &rerun_red/1},
+      %{id: "R22", phases: @pr_phases, when: "Red on any other failure, not rerun yet", then: "`rerun_failed` once", guard: &red_to_rerun?/1, build: &rerun_red/1},
       %{
         id: "R23",
         phases: @pr_phases,
@@ -474,8 +476,8 @@ defmodule SymphonyElixir.PrDecision do
   end
 
   defp red_base_fixed?(facts), do: red?(facts, :failure) and facts.base_held == true
-  defp red_after_rerun?(facts), do: red?(facts, :failure) and facts.rerun_done == true
-  defp red_first?(facts), do: red?(facts, :failure) and facts.rerun_done == false
+  defp red_to_fix?(facts), do: red?(facts, :failure) and (facts.rerun_done == true or facts.new_test_failure == true)
+  defp red_to_rerun?(facts), do: red?(facts, :failure) and facts.rerun_done == false and facts.new_test_failure == false
   defp red_on_base?(facts), do: red?(facts, :also_red_on_base)
   defp pending?(facts), do: ci_decides?(facts) and facts.ci == :pending
   defp green?(facts), do: clean_pr?(facts) and facts.ci in @green

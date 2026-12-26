@@ -46,6 +46,9 @@ defmodule SymphonyElixir.FailingTestsTest do
   test "a test seen to only on the asking ticket, or one of several not known to, is no known flake", ctx do
     flaked!(ctx, "A-1", "head-1")
     assert known(ctx, "A-1") == nil
+    # It is one of the repository's all the same.
+    assert FailingTests.flake_among?(ctx.repo, ["another", @test_name], opts())
+    refute FailingTests.flake_among?(ctx.repo, ["another"], opts())
     assert FailingTests.known_flake(ctx.repo, [@test_name, "another"], "A-2", opts()) == nil
     assert FailingTests.known_flake(ctx.repo, [], "A-2", opts()) == nil
 

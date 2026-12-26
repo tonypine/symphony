@@ -1,8 +1,8 @@
 defmodule SymphonyElixir.RemoteRuns.GalleryBasePictures do
   @moduledoc """
-  The pictures QA passes drew of a base's Gallery, kept by Symphony so that no later pass of any ticket, on any
-  host, draws the same base again. One tar per key under `gallery-bases/<repo_key>/` of the state folder, named
-  `<key>.<sha256 of its bytes>.tar`.
+  The pictures QA passes drew of a base's Gallery, and of a change's, whose tree is the next base once it is merged, kept by
+  Symphony so that no later pass of any ticket, on any host, draws the same base again. One tar per key under
+  `gallery-bases/<repo_key>/` of the state folder, named `<key>.<sha256 of its bytes>.tar`.
 
   The runner sends the tar as saved work is sent (`SymphonyElixir.RemoteRuns.SavedWork`): in pieces, each with its
   SHA-256 and in one request (`put_piece/5`), then names the whole by how many they are and its SHA-256 (`keep/4`), which
@@ -14,8 +14,9 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePictures do
 
   An entry is removed when, and only when:
 
-    * it was kept `@kept_days` ago or more: its key names the day it was drawn, so no pass asks for it by then
+    * it was kept, or last read, `@kept_days` ago or more: its key names the day it was drawn, so no pass asks for it by then
       (`remove_old/1`, at each piece received, the one moment the store grows, with what a sending cut off left);
+    * another is kept for its repository, and `@most_kept` of the repository's were kept or read since it was;
     * its bytes are not the ones its name says, when a run asks for it (`fetch_path/2`).
   """
 
@@ -24,8 +25,10 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePictures do
   alias SymphonyElixir.Paths
   alias SymphonyElixir.RemoteRuns.RunSpec
 
-  # The bound of the store, by age.
+  # The bounds of the store: by age, and by how many a repository has. A pass keeps two at most, its base's and its
+  # change's, and only the ones of the latest passes are asked for again. mayor-profile's take 99 MB each (2026-12-25).
   @kept_days 2
+  @most_kept 10
   # The bound of an entry: ten times the largest Gallery measured (mayor-profile's, 2026-12-25: 506 pictures, a tar of
   # 46 MB), and still what a runner can hold in memory, as it does to compare a base's pictures with the change's.
   @max_bytes 500_000_000
@@ -74,7 +77,8 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePictures do
 
   @doc """
   Keeps the `pieces` pieces run `run_id` sent, joined, as the pictures of `key` for its repository, when the SHA-256 of the
-  whole is `sha256`. The pieces are removed, kept or not. Asked again for what it kept, it answers the same.
+  whole is `sha256`. The pieces are removed, kept or not. Asked to keep pictures under a key it holds some of, it keeps
+  the ones it holds and answers the same.
   """
   @spec keep(String.t(), String.t(), pos_integer(), String.t()) ::
           :ok | {:error, refusal() | :piece_missing | :sha256_differs | {:unwritten, File.posix()}}
@@ -82,9 +86,14 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePictures do
     with {:ok, folder} <- repository_folder(run_id, key),
          :ok <- piece_count(pieces) do
       files = Enum.map(1..pieces, &piece_file(run_id, key, &1))
-      kept = Path.join(folder, "#{key}.#{sha256}.tar")
-      # `sha256` is the caller's, and names a file only once it is one.
-      answer = if sha256 =~ @key and File.exists?(kept), do: :ok, else: join(files, sha256, kept)
+      # The key says what the pictures were drawn from, so the ones already kept under it stay, used now: the same
+      # pictures packed a second later are other bytes, and a second set of them would only take another's place.
+      answer =
+        case folder |> list_files() |> Enum.find(&String.starts_with?(&1, key <> ".")) do
+          nil -> join(files, sha256, Path.join(folder, "#{key}.#{sha256}.tar"))
+          name -> stamp_used(Path.join(folder, name))
+        end
+
       Enum.each(files, &File.rm/1)
       answer
     end
@@ -96,10 +105,42 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePictures do
     answer =
       with :ok <- append_all(files, joined),
            :ok <- same_digest(joined, sha256),
-           do: move(joined, kept)
+           :ok <- move(joined, kept),
+           do: stamp_used(kept)
 
     _moved_or_removed = File.rm(joined)
+    if answer == :ok, do: remove_past_most(kept)
     answer
+  end
+
+  # A use is stamped later than every other of its folder: a file's time is in whole seconds, and the order of use is
+  # what decides which sets go.
+  defp stamp_used(path) do
+    folder = Path.dirname(path)
+    others = folder |> list_files() |> Enum.map(&Path.join(folder, &1)) |> List.delete(path)
+    latest = others |> Enum.map(&last_used/1) |> Enum.max(fn -> 0 end)
+    _stamped_or_removed_meanwhile = File.touch(path, max(System.os_time(:second), latest + 1))
+    :ok
+  end
+
+  # The ones kept or read the longest ago go, never the one just kept.
+  defp remove_past_most(kept) do
+    folder = Path.dirname(kept)
+
+    folder
+    |> list_files()
+    |> Enum.map(&Path.join(folder, &1))
+    |> List.delete(kept)
+    |> Enum.sort_by(&last_used/1, :desc)
+    |> Enum.drop(@most_kept - 1)
+    |> Enum.each(&remove/1)
+  end
+
+  defp last_used(path) do
+    case File.stat(path, time: :posix) do
+      {:ok, %File.Stat{mtime: mtime}} -> mtime
+      {:error, _removed_meanwhile} -> 0
+    end
   end
 
   defp append_all(files, joined) do
@@ -146,7 +187,7 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePictures do
     end
   end
 
-  @doc "The file of the pictures of `key` for run `run_id`'s repository. One whose bytes changed since it was kept is removed, and answered `:damaged`."
+  @doc "The file of the pictures of `key` for run `run_id`'s repository, which is from now on the last one read. One whose bytes changed since it was kept is removed, and answered `:damaged`."
   @spec fetch_path(String.t(), String.t()) :: {:ok, Path.t()} | {:error, refusal() | :none | :damaged}
   def fetch_path(run_id, key) do
     with {:ok, folder} <- repository_folder(run_id, key) do
@@ -158,7 +199,7 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePictures do
     end
   end
 
-  @doc "Removes what was kept, or was being received, `@kept_days` before `now` (a Unix time) or earlier."
+  @doc "Removes what was kept or last read, or was being received, `@kept_days` before `now` (a Unix time) or earlier."
   @spec remove_old(integer()) :: :ok
   def remove_old(now \\ System.os_time(:second)) do
     cutoff = now - @kept_days * 86_400
@@ -166,7 +207,7 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePictures do
     for folder <- list_files(root()),
         name <- list_files(Path.join(root(), folder)),
         path = Path.join([root(), folder, name]),
-        match?({:ok, %File.Stat{mtime: mtime}} when mtime <= cutoff, File.stat(path, time: :posix)),
+        last_used(path) <= cutoff,
         do: remove(path)
 
     :ok
@@ -177,6 +218,7 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePictures do
 
     case same_digest(path, sha256) do
       :ok ->
+        :ok = stamp_used(path)
         {:ok, path}
 
       {:error, :sha256_differs} ->
@@ -186,7 +228,7 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePictures do
   end
 
   defp remove(path) do
-    with {:error, reason} <- File.rm(path) do
+    with {:error, reason} when reason != :enoent <- File.rm(path) do
       Logger.warning("Couldn't remove the Gallery pictures of a base at #{path}: #{:file.format_error(reason)}")
     end
   end

@@ -78,15 +78,21 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
     return squeeze(Array.from(node.childNodes, (child) => (child.nodeType === Node.TEXT_NODE ? child.textContent : "")).join(" "));
   }
 
-  // The element's role in the protocol's list; null for an element left out of the tree.
-  function roleOf(node) {
-    const tag = node.tagName.toLowerCase();
-    if (tag === "html") return "window";
-    if (["script", "style", "template", "noscript", "head", "meta", "link"].includes(tag)) return null;
+  const isNeverShown = (node) => ["script", "style", "template", "noscript", "head", "meta", "link"].includes(node.tagName.toLowerCase());
+
+  // The role the element has of its own, explicit or implicit, in the protocol's list; null for one with none.
+  function ownRoleOf(node) {
+    if (node === document.documentElement) return "window";
+    if (isNeverShown(node)) return null;
     const explicit = (node.getAttribute("role") ?? "").trim().split(/\s+/)[0];
     if (explicit && !transparentRoles.has(explicit)) return explicitRoles[explicit] ?? "other";
-    const role = transparentRoles.has(explicit) ? null : implicitRole(node);
-    if (role) return role;
+    return transparentRoles.has(explicit) ? null : implicitRole(node);
+  }
+
+  // The element's role in the protocol's list; null for an element left out of the tree.
+  function roleOf(node) {
+    const role = ownRoleOf(node);
+    if (role || isNeverShown(node)) return role;
     if (attribute && node.hasAttribute(attribute)) return ownText(node) ? "text" : "group";
     return ownText(node) ? "text" : null;
   }
@@ -274,6 +280,9 @@ export function inPage(element, { mode, attribute, within = null, depth = null, 
   switch (mode) {
     case "describe":
       return describe(element);
+    // What a refusal says is in the way: one with no role of its own is said by its `tag`.
+    case "describe_obstacle":
+      return { ...describe(element), tag: ownRoleOf(element) ? null : element.tagName.toLowerCase() };
     case "describe_all":
       return { elements: (limit === null ? element : element.slice(0, limit)).map((node) => describe(node)), matched: element.length };
     case "tree": {

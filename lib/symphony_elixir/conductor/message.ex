@@ -47,7 +47,8 @@ defmodule SymphonyElixir.Conductor.Message do
   (`unanswered/3`, a status note under `message.try:<event id>:<n>` that says why, in plain words
   and with the exact reason of a refusal) and stays owed, so the next poll tries again; the next try
   reads each such note in its facts (`earlier_tries`, `SymphonyElixir.Conductor.Facts.turn_tries/1`),
-  so it does not give the same answer again. After 3 failed tries Symphony leaves its own reply under
+  so it does not give the same answer again. A turn whose task stopped (an error, a kill) is counted the same way,
+  with what stopped it (`stopped/4`). After 3 failed tries Symphony leaves its own reply under
   the message, which says that nothing was done with it and why the last try failed, or says that
   the plan stays as it is, and the turn is owed no more. A message is as long as an ask (100,000
   characters), and the turn reads it whole.
@@ -849,6 +850,55 @@ defmodule SymphonyElixir.Conductor.Message do
   end
 
   def unanswered(_plan, _run_id, _why), do: :ok
+
+  @doc """
+  Counts a turn whose task stopped for `why` before it could count itself, on what the ticket `issue_id` is owed
+  (`owed/2`): a step of its Grooming while it has no plan (`SymphonyElixir.Conductor.Grooming.failed/3`), else what
+  the next turn is about, as `tend/2` takes them: the parent's newest ask, then the messages (`unanswered/3`), then
+  the sub-tickets' messages, which are read no more after the third. `:owed` when something is still owed, `:done`
+  when not, `{:error, why}` when the step of Grooming could not be counted. `opts` as `due?/2`'s.
+  """
+  @spec stopped(String.t(), String.t() | nil, String.t(), keyword()) :: :owed | :done | {:error, term()}
+  def stopped(issue_id, run_id, why, opts) do
+    with true <- due?(issue_id, opts),
+         %{repo_key: repo_key} <- RunStore.get_ticket_state(issue_id),
+         owed = owed(issue_id, opts),
+         true <- owed?(owed),
+         :ok <- count_stopped(owed, %{repo_key: repo_key, issue_id: issue_id}, run_id, why) do
+      if owed?(owed(issue_id, opts)), do: :owed, else: :done
+    else
+      {:error, reason} -> {:error, reason}
+      _nothing_owed -> :done
+    end
+  end
+
+  defp count_stopped(owed, ticket, run_id, why) do
+    if TicketPlan.groomed?(ticket.issue_id),
+      do: count_stopped_turn(owed, ticket, run_id, why),
+      else: Grooming.failed(ticket.repo_key, ticket.issue_id, why)
+  end
+
+  defp count_stopped_turn(%{asks: [_ask | _rest] = asks}, ticket, run_id, why), do: unanswered(stopped_plan(ticket, List.last(asks), []), run_id, why)
+
+  defp count_stopped_turn(%{messages: [_message | _rest] = messages}, ticket, run_id, why) do
+    {earlier, [newest]} = Enum.split(messages, -1)
+    unanswered(stopped_plan(ticket, newest, Enum.map(earlier, &%{event: &1})), run_id, why)
+  end
+
+  defp count_stopped_turn(%{children: children}, ticket, run_id, why) do
+    events = Facts.events(ticket.issue_id)
+
+    for %{event: %Event{id: id}, child: child} <- children do
+      try = tries(events, id) + 1
+      left? = try < @tries
+      text = "The Conductor could not read a message a person wrote on #{child} (#{why}). " <> if(left?, do: "Symphony tries again.", else: "Symphony tried #{@tries} times and tries no more.")
+      record(ticket, "note", %{text: Facts.fit(text, 4_000), status: true}, run_id: run_id, idempotency: if(left?, do: "#{@try_key}#{id}:#{try}", else: @seen_key <> id))
+    end
+
+    :ok
+  end
+
+  defp stopped_plan(ticket, event, also), do: Map.merge(ticket, %{junction: @junction, message: %{event: event, also: also}})
 
   defp count(plan, %Event{type: type, id: id} = event, events, run_id, why) do
     try = tries(events, id) + 1

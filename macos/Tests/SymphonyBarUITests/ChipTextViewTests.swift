@@ -874,7 +874,8 @@ final class ChipTextViewTests: XCTestCase {
         XCTAssertEqual(view.textStorage?.attribute(.foregroundColor, at: 30, effectiveRange: nil) as? NSColor, NSColor.linkColor)
         view.mouseExited(with: try exited(at: outside, in: view))
         XCTAssertNil(view.hoveredLink)
-        wait(for: [told], timeout: 1)
+        // The two calls come on the main queue's next turns: the wait ends with them, so its limit is only for a runner that stalls.
+        wait(for: [told], timeout: 30)
         XCTAssertEqual(hovered, ["1", nil])
 
         view.mouseDown(with: try mouse(.leftMouseDown, at: point, in: view))

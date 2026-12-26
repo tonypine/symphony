@@ -4,18 +4,20 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
   alias SymphonyElixir.{
     CiWait,
     Infrastructure,
+    Messages,
     Pauses,
     Questions,
     RunStore,
     SelfHeal,
     Situation,
     TicketEvents,
+    TicketPlan,
     TicketSignals,
     TicketState
   }
 
-  alias SymphonyElixir.Conductor.Tree
-  alias SymphonyElixir.Config.Cache
+  alias SymphonyElixir.Conductor.{Message, Tree}
+  alias SymphonyElixir.Config.{Cache, Schema}
   alias SymphonyElixir.PrWatch.{Competitors, Sweep}
   alias SymphonyElixir.RemoteRuns.HostRun
 
@@ -845,7 +847,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
       assert %{gate: :conductor_turn, reason: "the Conductor reads the sub-ticket that ended before it runs again"} = state.dispatch_skipped[parent.id]
       record = TicketState.normalize(RunStore.get_ticket_state(parent.id))
       live = Situation.live_facts(snapshot_of(state))
-      assert %{kind: "waiting_for_ci", word: "Waiting on Symphony"} = Situation.compute(record, [], live, [%{issue_identifier: "MT-51", phase: "Done"}])
+      assert %{kind: "paused_by_rule", word: "Waiting on the Conductor"} = Situation.compute(record, [], live, [%{issue_identifier: "MT-51", phase: "Done"}])
 
       # The turn read it: the ticket starts again where the turn left it, at the turn's end and not at the next poll.
       :ok = Tree.seen("default", done, ["Done", "Canceled"])
@@ -884,7 +886,259 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
       assert state.next_poll_due_at_ms <= System.monotonic_time(:millisecond)
       assert Orchestrator.should_dispatch_issue_for_test(ticket, state)
     end
+
+    # MA-82: messaged while it waited behind its sibling, it read "Waiting on Symphony" (`waiting_for_ci`) for
+    # the eleven minutes its Conductor groomed it.
+    test "a never-run ticket groomed for a message reads as groomed, from the first turn to the reply, whatever pass goes by" do
+      path = Workflow.symphony_file_path()
+      File.write!(path, File.read!(path) <> "conductor:\n  enabled: true\n")
+      Cache.clear()
+      on_exit(fn -> RunStore.clear() end)
+
+      sibling = issue("ma-81", "MA-81", "In Progress")
+      ticket = issue("ma-82", "MA-82", "Todo")
+      tracked([sibling, ticket])
+      for issue <- [sibling, ticket], do: record!(issue)
+
+      # One slot, which the sibling's run holds. No provider takes the turns the orchestrator itself starts, so
+      # this test runs each turn in its place.
+      providers = for profile <- Config.runs(Config.settings!(), :conductor), into: MapSet.new(), do: profile.provider
+      state = run(%{orchestrator_state() | max_concurrent_agents: 1, conductor_owed_read: true}, sibling)
+      state = Orchestrator.dispatch_chosen_issues_for_test([ticket], state)
+      assert %{kind: "waiting_for_slot"} = shown(state, ticket)
+
+      {:ok, message} = Messages.send_message("default", ticket.id, "Keep the search text too.")
+      # A pass goes by while the turn is owed.
+      state = Orchestrator.dispatch_chosen_issues_for_test([ticket], %{state | conductor_owed: MapSet.new([ticket.id])})
+      assert %{gate: :conductor_turn, reason: "the Conductor reads what was written to it before its next run"} = state.dispatch_skipped[ticket.id]
+      assert %{kind: "paused_by_rule", word: "Waiting on the Conductor", cause: "The Conductor reads what was written to it before its next run."} = shown(state, ticket)
+
+      # The turn starts, and no run of it works yet.
+      state = %{state | paused_providers: providers}
+      {:noreply, state} = Orchestrator.handle_cast({:conductor_owed, ticket.id}, state)
+      ref = turn_in_flight(state)
+      assert %{word: "Waiting on the Conductor"} = shown(state, ticket)
+
+      # The first draft: that pass's skip still stands, and the ticket reads as one groomed at its dispatch does.
+      assert {:again, [{"grooming", drafting}]} = conduct(state, ticket)
+      assert %{kind: "working", word: "Tracing the plan", cause: "Round 1 of the plan's trace.", next: "The Conductor answers the message once the plan is written."} = drafting
+
+      # Between two steps, and through the trace.
+      {:noreply, state} = Orchestrator.handle_info({ref, {:tracker_task_result, {:ok, :again}}}, state)
+      ref = turn_in_flight(state)
+      assert state.dispatch_skipped[ticket.id].gate == :conductor_turn
+      assert %{kind: "working", word: "Tracing the plan"} = shown(state, ticket)
+      assert {:again, [{"plan_trace", tracing}]} = conduct(state, ticket)
+      assert %{kind: "working", word: "Tracing the plan", cause: "Round 1 of the plan's trace."} = tracing
+
+      # The plan is written, and the message answered.
+      {:noreply, state} = Orchestrator.handle_info({ref, {:tracker_task_result, {:ok, :again}}}, state)
+      ref = turn_in_flight(state)
+      assert {:done, [{"message", answering}]} = conduct(state, ticket)
+      assert %{kind: "working", word: "With the Conductor", cause: "The Conductor is answering what was written to it."} = answering
+      message_id = message.id
+      assert [%{parent: ^message_id}] = TicketEvents.query(ticket.id, types: ["conductor.update"], limit: :all) |> Enum.filter(& &1.parent)
+
+      # The hold ends with the turn, before any pass: the ticket waits for its slot again.
+      {:noreply, state} = Orchestrator.handle_info({ref, {:tracker_task_result, {:ok, :done}}}, state)
+      refute Map.has_key?(state.dispatch_skipped, ticket.id)
+      assert %{kind: "waiting_for_slot"} = shown(state, ticket)
+      state = Orchestrator.dispatch_chosen_issues_for_test([ticket], %{state | paused_providers: MapSet.new()})
+      assert %{kind: "waiting_for_slot"} = shown(state, ticket)
+
+      changes = for %{payload: payload} <- TicketEvents.query(ticket.id, types: ["situation.changed"], limit: :all), do: payload.to
+      assert changes == ["waiting_for_slot", "paused_by_rule", "working", "waiting_for_slot"]
+    end
   end
+
+  describe "a Conductor turn whose task stops" do
+    setup do
+      path = Workflow.symphony_file_path()
+      File.write!(path, File.read!(path) <> "conductor:\n  enabled: true\n")
+      Cache.clear()
+      on_exit(fn -> RunStore.clear() end)
+      # No provider takes the turns the orchestrator itself starts: each test runs them in its place.
+      providers = for profile <- Config.runs(Config.settings!(), :conductor), into: MapSet.new(), do: profile.provider
+      %{state: %{orchestrator_state() | paused_providers: providers}}
+    end
+
+    defp messaged!(phase, planned?) do
+      ticket = issue("stops", "MA-90", phase)
+      tracked([ticket])
+      record!(ticket)
+
+      if planned? do
+        {:ok, _asked} = TicketPlan.record_ask("default", ticket.id, "Keep my filter.")
+        check = %{id: "c1", kind: "evidence", statement: "The filter survives a reload.", proof: "test"}
+
+        plan = %{
+          shape: "single",
+          layers: ["logic"],
+          summary: "It keeps its filter.",
+          text: "Store it.",
+          checks: [check],
+          size: %{tokens: 1, runs: 1},
+          reason: "Grooming",
+          by: "grooming"
+        }
+
+        {:ok, _written} = TicketPlan.write("default", ticket.id, plan)
+      end
+
+      {:ok, message} = Messages.send_message("default", ticket.id, "Keep the search text too.")
+      {ticket, message}
+    end
+
+    # The poll starts the owed turn, whose task is killed at work: the state once the orchestrator counted the try.
+    defp stopped_at_work(state, ticket) do
+      {:noreply, state} = Orchestrator.handle_cast({:conductor_owed, ticket.id}, state)
+      ref = turn_in_flight(state)
+
+      task =
+        Task.Supervisor.async_nolink(SymphonyElixir.TaskSupervisor, fn ->
+          owner = self()
+          Message.tend(ticket.id, turn_opts(fn _plan, _issue, _run_id, _prompt -> Process.exit(owner, :kill) end))
+        end)
+
+      %{ref: task_ref, pid: pid} = task
+      assert_receive {:DOWN, ^task_ref, :process, ^pid, reason}, 5_000
+
+      {:noreply, state} = Orchestrator.handle_info({:DOWN, ref, :process, pid, reason}, state)
+      # The count is no turn of the Conductor's.
+      assert [{counting, %{counts_stopped: true}}] = Map.to_list(state.tracker_tasks)
+      assert snapshot_of(state).conductor_turns == []
+      assert_receive {^counting, {:tracker_task_result, result}}, 5_000
+      {:noreply, state} = Orchestrator.handle_info({counting, {:tracker_task_result, result}}, state)
+      assert state.stopped_turns == %{}
+      state
+    end
+
+    defp notes(ticket), do: for(%{payload: %{status: true, text: text}} <- TicketEvents.query(ticket.id, types: ["note"], limit: :all), do: text)
+    defp conductor_ends(ticket), do: for(%{payload: %{run_kind: "conductor", exit: exit}} <- TicketEvents.query(ticket.id, types: ["run.ended"], limit: :all), do: exit)
+
+    test "leaves the message owed, with the cause on the ticket, and the next turn answers it, in Backlog too", %{state: state} do
+      {ticket, message} = messaged!("Backlog", true)
+
+      # A start of Symphony finds the message owed, with nothing written since.
+      state = Orchestrator.tend_owed_turns_for_test(state)
+      assert state.conductor_owed == MapSet.new([ticket.id])
+      assert %{kind: "paused_by_rule", cause: "It is in Backlog."} = shown(state, ticket)
+
+      state = stopped_at_work(state, ticket)
+      assert state.conductor_owed == MapSet.new([ticket.id])
+      assert conductor_ends(ticket) == ["failed (killed)"]
+      assert ["The Conductor could not answer a message (the turn stopped before it ended: killed). Symphony tries again."] = notes(ticket)
+      assert %{cause: "It is in Backlog."} = shown(state, ticket)
+
+      {:noreply, state} = Orchestrator.handle_cast({:conductor_owed, ticket.id}, state)
+      ref = turn_in_flight(state)
+      assert {:done, [{"message", %{kind: "working", word: "With the Conductor"}}]} = conduct(state, ticket)
+      {:noreply, state} = Orchestrator.handle_info({ref, {:tracker_task_result, {:ok, :done}}}, state)
+      assert %{kind: "paused_by_rule", cause: "It is in Backlog."} = shown(state, ticket)
+      message_id = message.id
+      assert [%{parent: ^message_id, payload: %{text: "The plan holds it already."}}] = TicketEvents.query(ticket.id, types: ["conductor.update"], limit: :all)
+      assert Message.owed_tickets() == []
+    end
+
+    test "every time is tried three times, then Symphony says on the message what stopped it", %{state: state} do
+      {ticket, message} = messaged!("Todo", true)
+      state = Enum.reduce(1..3, state, fn _try, state -> stopped_at_work(state, ticket) end)
+
+      assert state.conductor_owed == MapSet.new()
+      assert Message.owed_tickets() == []
+      assert conductor_ends(ticket) == ["failed (killed)", "failed (killed)", "failed (killed)"]
+      message_id = message.id
+      assert [%{parent: ^message_id, payload: %{text: text}}] = TicketEvents.query(ticket.id, types: ["conductor.update"], limit: :all)
+      assert text =~ "What went wrong the last time: the turn stopped before it ended: killed."
+    end
+
+    test "at Grooming is a failed step of it: the Director is asked after the second, and the message stays owed", %{state: state} do
+      {ticket, message} = messaged!("Todo", false)
+      state = Enum.reduce(1..2, state, fn _try, state -> stopped_at_work(state, ticket) end)
+
+      assert state.conductor_owed == MapSet.new([ticket.id])
+      assert ["Grooming did not finish: the turn stopped before it ended: killed." | _second] = notes(ticket)
+      assert {:done, []} = conduct(state, ticket)
+      assert [%{title: "The plan could not be finished"}] = Questions.open({:ticket, "default", ticket.id})
+      refute Enum.any?(TicketEvents.query(ticket.id, types: ["conductor.update"], limit: :all), &(&1.parent == message.id))
+    end
+
+    test "is counted before another turn starts, and one that never started, or a read of what is owed that failed, is made again", %{state: state} do
+      {ticket, _message} = messaged!("Todo", true)
+      {:noreply, state} = Orchestrator.handle_cast({:conductor_owed, ticket.id}, state)
+      ref = turn_in_flight(state)
+      error = {%RuntimeError{message: "boom"}, []}
+      {:noreply, state} = Orchestrator.handle_info({:DOWN, ref, :process, self(), error}, state)
+      assert [{counting, _context}] = Map.to_list(state.tracker_tasks)
+      assert_receive {^counting, _counted}, 5_000
+
+      # The count itself stopped: nothing starts at once, and the next poll counts first.
+      {:noreply, state} = Orchestrator.handle_info({:DOWN, counting, :process, self(), :killed}, state)
+      assert state.tracker_tasks == %{}
+      assert state.conductor_owed == MapSet.new([ticket.id])
+      {:noreply, state} = Orchestrator.handle_cast({:conductor_owed, ticket.id}, state)
+      assert [{counting, %{counts_stopped: true}}] = Map.to_list(state.tracker_tasks)
+      assert_receive {^counting, {:tracker_task_result, result}}, 5_000
+      {:noreply, state} = Orchestrator.handle_info({counting, {:tracker_task_result, result}}, state)
+      assert {state.stopped_turns, state.conductor_owed} == {%{}, MapSet.new([ticket.id])}
+      assert List.first(notes(ticket)) =~ "the turn stopped before it ended: boom"
+
+      reading = make_ref()
+      state = %{state | conductor_owed_read: true, tracker_tasks: %{reading => %{kind: :conductor_owed, issue_ids: []}}}
+      {:noreply, state} = Orchestrator.handle_info({:DOWN, reading, :process, self(), :killed}, state)
+      refute state.conductor_owed_read
+    end
+  end
+
+  # What the ticket reads now, as `/api/v1/state` serves it, and its `situation.changed` as the recorder writes it.
+  defp shown(state, %Issue{id: issue_id}) do
+    live = Situation.live_facts(snapshot_of(state))
+    record = RunStore.get_ticket_state(issue_id)
+    _written_or_unchanged = Situation.sync(record, live)
+    Situation.read(record, live)
+  end
+
+  # The Conductor turn the orchestrator started on the ticket, once its own task (which no provider takes) ended.
+  defp turn_in_flight(state) do
+    assert [{ref, %{kind: :tree_turn}}] = Map.to_list(state.tracker_tasks)
+    assert_receive {^ref, {:tracker_task_result, _owed}}, 5_000
+    ref
+  end
+
+  # Runs the turns the ticket is owed now, and what it read during each, by junction.
+  defp conduct(state, ticket) do
+    test = self()
+
+    turn = fn %{junction: junction}, _issue, _run_id, _prompt ->
+      send(test, {:conducted, junction, shown(state, ticket)})
+      {:ok, [Jason.encode!(turn_answer(junction))], 10}
+    end
+
+    {Message.tend(ticket.id, turn_opts(turn)), conducted()}
+  end
+
+  defp turn_opts(turn), do: [settings: %Schema.Conductor{enabled: true}, turn: turn, worker_host: "elsewhere", start: fn task -> task.() end, running: fn _id -> nil end]
+
+  defp conducted do
+    receive do
+      {:conducted, junction, situation} -> [{junction, situation} | conducted()]
+    after
+      0 -> []
+    end
+  end
+
+  defp turn_answer("grooming") do
+    check = %{"kind" => "outcome", "statement" => "The filter survives a reload.", "type" => "test"}
+    plan = %{"shape" => "single", "layers" => ["logic"], "summary" => "The list keeps its filter.", "text" => "Store it.", "checks" => [check], "size" => %{"tokens" => 1, "runs" => 1}}
+    %{"plan" => plan, "update" => "One small change."}
+  end
+
+  defp turn_answer("plan_trace") do
+    segment = %{"id" => "p1", "name" => "The list", "where" => "the app", "exists" => "yes", "evidence" => "read", "owner" => "c1", "tested_by" => "a test"}
+    %{"segments" => [segment], "gaps" => []}
+  end
+
+  defp turn_answer("message"), do: %{"update" => "The plan holds it already."}
 
   describe "a repository's pause (TP-1237)" do
     @focus "focusing on Symphony this week"

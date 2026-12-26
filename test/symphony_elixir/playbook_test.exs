@@ -180,7 +180,9 @@ defmodule SymphonyElixir.PlaybookTest do
     assert flat =~ "**A new head.**"
     assert flat =~ "**A move to `Rework`.**"
     assert flat =~ "**A request for a person.**"
-    assert flat =~ "Deciding that a failure is flaky, or that it is not this ticket's, is not an ending"
+    assert flat =~ "A failed check is yours to repair while other checks of the head still run"
+    assert flat =~ "Symphony reruns the check once if it was not rerun yet"
+    assert flat =~ "Once it was rerun and failed again, deciding that a failure is flaky, or that it is not this ticket's, is not an ending"
 
     refute flat =~ "flaky/retryable"
     refute flat =~ "rerun of a flaky check"

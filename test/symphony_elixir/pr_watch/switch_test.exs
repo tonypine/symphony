@@ -8,11 +8,11 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
 
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{CiFix, FailingTests, Handoff, Inbox, Pauses, PrWatch, Questions}
+  alias SymphonyElixir.{CiFix, FailingTests, Handoff, Inbox, Pauses, PrWatch, PrWatchParity, Questions}
   alias SymphonyElixir.GitHubRunners.{Jobs, Reruns, Runners}
   alias SymphonyElixir.Infrastructure.{Entity, GitHubJob, Runner, Store}
   alias SymphonyElixir.Pauses.Dependencies
-  alias SymphonyElixir.PrWatch.{Attempts, Competitors, Repo}
+  alias SymphonyElixir.PrWatch.{Attempts, Competitors, Ingest, Repo}
   alias SymphonyElixir.{TicketEvents, TicketPullRequest, TicketState}
   alias SymphonyElixirWeb.WatchPayload
 
@@ -2678,19 +2678,39 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
     test "seen before, it is rerun, and red twice goes to CI Fix and gets one ticket, which ends when that fix merges" do
       clear_failing_tests!()
       fails!([@flaky])
-      first = ticket!("1", "QA", red_test())
+      first = ticket!("1", "QA", ci: :pending)
       {test_pid, gh} = {self(), commits_gh("head-2-1", "head-2-2")}
       cancel = fn identifier, reason -> send(test_pid, {:cancel, identifier, reason}) && {:ok, %{}} end
       pid = start!(gh_runner: gh, cancel: cancel)
 
-      # Nothing is known yet: the check is rerun, and the Conductor reads that it is.
+      # Nothing is known yet: GitHub's word that the job failed starts CI Fix, with no rerun and its run still going.
       tick!(pid)
-      assert %{rule: "R22", reason: "The `specs` check failed on PR #1: rerunning it once before CI Fix"} = decision(first)
-      assert [%{test: @flaky, failing_on: [%{ticket: "TP-1", under_way: "a rerun of the check"}]}] = facts(first)
+      pr!("1", red_test(red_kind: :run_in_progress, base_red: nil))
+      :ok = Ingest.deliver(PrWatchParity.check_failed("1", "head-1-1"), "https://github.com/acme/app", watchers: [pid])
+      send(pid, :confirm)
+      _state = :sys.get_state(pid)
+      assert %{rule: "R21", kind: :ci_fix, reason: fix_reason} = decision(first)
+      assert fix_reason == "The `specs` check failed on PR #1: CI Fix run 1 of 10"
+      assert [%{test: @flaky, failing_on: [%{ticket: "TP-1", under_way: "a CI Fix run"}]}] = facts(first)
+      assert moves(first) == ["CI Fix"]
+      assert World.calls(:rerun) == []
 
-      # Green on the same commit: a flake, on the ticket and for the repository.
+      # The fix run changed nothing: the check is rerun once its workflow run finishes.
+      record_fix_run!(first)
+      tick!(pid)
+      assert %{rule: "R19b"} = decision(first)
+      pr!("1", red_kind: :failure)
+      tick!(pid)
+      assert %{rule: "R22", reason: rerun_reason} = decision(first)
+      assert rerun_reason == "The `specs` check failed on PR #1: rerunning it once before CI Fix"
+      assert [%{failing_on: [%{under_way: "a rerun of the check"}]}] = facts(first)
+      assert %{red: 1, pending: nil} = attempts(first)
+
+      # Green on the same commit: a flake, on the ticket and for the repository, and the ticket goes back.
       pr!("1", green_checks())
       tick!(pid)
+      assert moves(first) == ["CI Fix", "QA"]
+      assert deciding(first) == nil
       assert [%{details: %{sha: "head-1-1", jobs: ["specs"], tests: [@flaky]}}] = Enum.filter(Handoff.signals(@repo_key, first), &(&1.name == "ci_flake"))
       assert %{red_tests: []} = attempts(first)
       assert facts(first) == []
@@ -2745,7 +2765,6 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       issue_id = ticket!("1", "QA", red_test())
       World.update(:fix_tickets, &Map.put(&1, "TP-57", "Todo"))
       pid = start!(gh_runner: commits_gh("head-1-1", "head-1-2"))
-      tick!(pid)
       :ok = FailingTests.filed(@repo_key, [%{name: @flaky}], "TP-57", now: now())
       tick!(pid)
 
@@ -2759,6 +2778,41 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       assert [%{ticket: "TP-57", fixed_by: %{ticket: "TP-1", commit: "head-1-2", pull_request: "https://github.com/acme/app/pull/1"}} = fact] = facts("fix-TP-57")
       refute Map.has_key?(fact, :failing_on)
       assert Enum.filter(Handoff.signals(@repo_key, issue_id), &(&1.name == "ci_flake")) == []
+    end
+
+    test "a fix pushed while the old workflow run still goes starts the new head clean: the old run spends and asks nothing" do
+      clear_failing_tests!()
+      fails!([@flaky])
+      issue_id = ticket!("1", "QA", red_test(red_kind: :run_in_progress, base_red: nil))
+      pid = start!()
+      tick!(pid)
+      assert %{rule: "R21"} = decision(issue_id)
+
+      # The run pushed; the old head's run goes on, then GitHub cancels it for the new one.
+      record_fix_run!(issue_id)
+      pr!("1", [head_sha: "head-1-2", ci: :pending] ++ Keyword.take(green_checks(), [:failing_check, :failed_checks, :failure_causes]))
+      tick!(pid)
+      assert %{rule: "R24"} = decision(issue_id)
+      {:ci, old_run} = PrWatchParity.check_failed("1", "head-1-1")
+      :ok = Ingest.deliver({:ci, %{old_run | conclusion: "cancelled"}}, "https://github.com/acme/app", watchers: [pid])
+      send(pid, :confirm)
+      _state = :sys.get_state(pid)
+      assert %{rule: "R24", head_sha: "head-1-2"} = decision(issue_id)
+      assert %{red: 1, pending: nil, reruns: reruns, cancels: nil} = attempts(issue_id)
+      assert reruns == %{}
+
+      # The same test on the new head is no first failure: it waits for the run, then one rerun. Another one is.
+      pr!("1", red_test(red_kind: :run_in_progress, base_red: nil))
+      tick!(pid)
+      assert %{rule: "R19b"} = decision(issue_id)
+      fails!(["src/other.test.ts > removes"])
+      other = %{name: "specs", run_id: "78", job_id: 771, workflow_name: "ci", conclusion: "FAILURE"}
+      pr!("1", failed_checks: [other], failure_causes: ["771"])
+      tick!(pid)
+      assert %{rule: "R21"} = decision(issue_id)
+      assert %{red: 1, pending: %{head_sha: "head-1-2"}} = attempts(issue_id)
+      assert World.calls(:rerun) == []
+      assert deciding(issue_id) == nil
     end
   end
 

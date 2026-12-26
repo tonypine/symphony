@@ -14,7 +14,9 @@ defmodule SymphonyElixir.PrWatch.TestResults do
 
   `recognize/3` puts on the read what the repository knows of the tests that failed: `flake: :known` when each is known to fail
   now and then, which the rules read (R22, R20), and `known_flake`, which their sentences and the prompts name. A known flake
-  that is red on the base branch too is read as a plain failure, so it is rerun rather than held until the base is green.
+  that is red on the base branch too is read as a plain failure, so it is rerun rather than held until the base is green; one whose
+  workflow run is still going stays so, since GitHub reruns it only once that run finishes. `flake_among_tests` says that at least
+  one of the tests is known to, so its first failure on the pull request is not taken for the change's.
 
   `act/5` follows the watcher's own actions: what is under way for the tests, the ticket of a known flake that is red after its
   rerun too, and the end of that ticket once the pull request that fixed the test merged (`SymphonyElixir.FailingTests.FixTicket`).
@@ -55,7 +57,7 @@ defmodule SymphonyElixir.PrWatch.TestResults do
     record_flakes(flaked, read, ticket, opts)
     unknown = Enum.filter(on_new_head, &(settle(&1, read, ticket, opts) == :unknown))
     record_failures(read, ticket, opts)
-    Attempts.put_red_tests(attempts, with_failures(red ++ unknown, read))
+    attempts |> Attempts.put_red_tests(with_failures(red ++ unknown, read)) |> Attempts.put_first_red_heads(read)
   end
 
   defp record_flakes([], _read, _ticket, _opts), do: :ok
@@ -137,13 +139,19 @@ defmodule SymphonyElixir.PrWatch.TestResults do
   @doc "The read with what the repository knows of the tests that failed on its head, as the moduledoc says."
   @spec recognize(Fetch.read() | nil, ticket(), keyword()) :: Fetch.read() | nil
   def recognize(%{failure: %{tests: [_ | _] = tests}} = read, ticket, opts) do
-    case FailingTests.known_flake(ticket.repo_key, Enum.map(tests, & &1.name), ticket.identifier, store_opts(opts)) do
+    names = Enum.map(tests, & &1.name)
+    read = Map.put(read, :flake_among_tests, FailingTests.flake_among?(ticket.repo_key, names, store_opts(opts)))
+
+    case FailingTests.known_flake(ticket.repo_key, names, ticket.identifier, store_opts(opts)) do
       nil -> read
-      known -> Map.merge(read, %{known_flake: known, flake: :known, red_kind: :failure, base_red: nil})
+      known -> read |> Map.merge(%{known_flake: known, flake: :known, base_red: nil}) |> plain_when_finished()
     end
   end
 
   def recognize(read, _ticket, _opts), do: read
+
+  defp plain_when_finished(%{red_kind: :run_in_progress} = read), do: read
+  defp plain_when_finished(read), do: %{read | red_kind: :failure}
 
   @doc """
   Records what an action the watcher applied starts for the tests that fail on the ticket's pull request, and settles their ticket as the

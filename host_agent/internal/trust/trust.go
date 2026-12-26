@@ -80,9 +80,9 @@ func (t *Trust) HasCA() bool { return t != nil && len(t.CA) > 0 }
 
 // Transport is http.DefaultTransport's settings (its proxy from the environment among them), trusting
 // the system's roots and the CA; http.DefaultTransport itself when there is no CA.
-func (t *Trust) Transport() http.RoundTripper {
+func (t *Trust) Transport() *http.Transport {
 	if !t.HasCA() {
-		return http.DefaultTransport
+		return http.DefaultTransport.(*http.Transport)
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = &tls.Config{RootCAs: t.pool, MinVersion: tls.VersionTLS12}

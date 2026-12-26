@@ -10,8 +10,10 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/console"
+	"github.com/tonypine/symphony/host_agent/internal/download"
 )
 
 // PowerShell runs scripts with Windows PowerShell (Path, `powershell.exe` by default), the script
@@ -49,6 +51,8 @@ func (p PowerShell) command(ctx context.Context, script string) *exec.Cmd {
 	}
 	command := exec.CommandContext(ctx, path, arguments()...)
 	command.Stdin = strings.NewReader(script)
+	// What it started may keep its output open past its end.
+	command.WaitDelay = 5 * time.Second
 	console.HideWindow(command)
 	return command
 }
@@ -87,11 +91,19 @@ func Download(ctx context.Context, image Image, path string) error {
 // the server does not say) as they arrive.
 func DownloadReporting(progress func(done, total int64)) Fetcher {
 	return func(ctx context.Context, image Image, path string) error {
-		return download(ctx, image, path, progress)
+		return downloadImage(ctx, image, path, 0, progress)
 	}
 }
 
-func download(ctx context.Context, image Image, path string, progress func(done, total int64)) error {
+// downloadImage takes as long as bytes come: it ends only once none came for stall (download.StallTimeout when zero). What
+// a download that failed left is removed, and the next try starts over.
+func downloadImage(ctx context.Context, image Image, path string, stall time.Duration, progress func(done, total int64)) error {
+	return download.Guarded(ctx, stall, "the download of "+image.URL, func(ctx context.Context, moved func()) error {
+		return fetchImage(ctx, image, path, progress, moved)
+	})
+}
+
+func fetchImage(ctx context.Context, image Image, path string, progress func(done, total int64), moved func()) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, image.URL, nil)
 	if err != nil {
 		return err
@@ -110,14 +122,14 @@ func download(ctx context.Context, image Image, path string, progress func(done,
 		return err
 	}
 	hash := sha256.New()
-	var body io.Reader = response.Body
+	var body io.Reader = download.Progress{Reader: response.Body, Moved: moved}
 	if progress != nil {
 		total := response.ContentLength
 		if total < 0 {
 			total = 0
 		}
 		progress(0, total)
-		body = &counting{reader: response.Body, total: total, progress: progress}
+		body = &counting{reader: body, total: total, progress: progress}
 	}
 	_, err = io.Copy(io.MultiWriter(file, hash), body)
 	if closeErr := file.Close(); err == nil {
