@@ -267,6 +267,23 @@ defmodule SymphonyElixir.Dispatch.Slots do
   end
 
   @doc """
+  The number of the slot `issue_id` shares as it takes one: its slot owner's (`owner/3`, of the
+  tickets `in_progress`), when the only `holders` (issue id to a holder with `slot`) with that number
+  are the tickets it runs through. Nil when it runs through no ticket's slot, when the owner's number
+  is not known, or when another ticket works on that number (a sibling: `issue_id` then takes a slot
+  of its own). So the sub-ticket that starts after the one sharing its parent's slot is done takes
+  the parent's number, whichever of its siblings still work on theirs.
+  """
+  @spec shared_number(String.t(), %{String.t() => map()}, Enumerable.t(), %{String.t() => String.t()}) ::
+          pos_integer() | nil
+  def shared_number(issue_id, holders, in_progress, parents) when is_map(holders) and is_map(parents) do
+    chain = through_chain(issue_id, MapSet.new(in_progress), parents)
+    number = chain != [] && get_slot_number(holders, List.last(chain))
+    alone? = is_integer(number) and Enum.all?(holders, fn {id, holder} -> Map.get(holder, :slot) != number or id == issue_id or id in chain end)
+    if alone?, do: number
+  end
+
+  @doc """
   The tickets in line `issue_ids` (in queue order) in the order the slots go to them, with the tickets
   `in_progress` in `total` slots (`parents` as for `through/3`): the one answer to which ticket is
   next while no slot is free.
