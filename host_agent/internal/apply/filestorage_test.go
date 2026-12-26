@@ -397,6 +397,23 @@ func TestTheFilesAreCopiedWholeAndACopyIsOnlyCopiedOver(t *testing.T) {
 	}
 }
 
+func TestAFileThatCameWhileACopyCameIsKept(t *testing.T) {
+	from, to := newCopyOfFiles(t)
+	way := newRelay()
+	if _, err := from.copier(way).send(context.Background(), copyOfFiles); err != nil {
+		t.Fatal(err)
+	}
+	copier := to.copier(way)
+	copier.Alone = func(do func() error) error {
+		to.put("files/late", "a site's")
+		return do()
+	}
+	_, err := copier.receive(context.Background(), copyOfFiles)
+	if err == nil || !strings.Contains(err.Error(), "are no copy's, and is kept") || to.read("files/late") != "a site's" || to.containers[0].state != "running" || exists(filepath.Join(to.data(), incomingFolder)) {
+		t.Fatalf("%v, late %q, server %s", err, to.read("files/late"), to.containers[0].state)
+	}
+}
+
 func TestACopyOfFilesCutShortLeavesTheBucketAsItWas(t *testing.T) {
 	from, to := newCopyOfFiles(t)
 	before := readStored(t, filepath.Join(from.data(), bucketsFolder))

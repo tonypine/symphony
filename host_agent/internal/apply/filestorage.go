@@ -432,18 +432,16 @@ func (c *DataCopier) receiveFiles(ctx context.Context, of dataService, incoming 
 	if err != nil {
 		return err
 	}
-	buckets := filepath.Join(data, bucketsFolder)
-	if _, err := os.Stat(filepath.Join(data, fileStorageCopyMark)); errors.Is(err, os.ErrNotExist) {
-		if holds, err := holdsFiles(ctx, buckets); err != nil {
+	if err := checkHoldsNoSitesFiles(ctx, data); err != nil {
+		return err
+	}
+	// An earlier copy goes first: the volume may have no room for two.
+	if marked, err := hasCopyMark(data); err != nil {
+		return err
+	} else if marked {
+		if err := emptyFolder(filepath.Join(data, bucketsFolder)); err != nil {
 			return err
-		} else if holds {
-			return errors.New("the file storage here already holds files that are no copy's, and is kept")
 		}
-	} else if err != nil {
-		return err
-	} else if err := emptyFolder(buckets); err != nil {
-		// An earlier copy goes first: the volume may have no room for two.
-		return err
 	}
 	folder := filepath.Join(data, incomingFolder)
 	// What an earlier copy that was cut short left.
@@ -471,13 +469,37 @@ func (c *DataCopier) receiveFiles(ctx context.Context, of dataService, incoming 
 	return nil
 }
 
+// checkHoldsNoSitesFiles is why the buckets in data are kept: they hold files, and no mark says that a copy brought them.
+func checkHoldsNoSitesFiles(ctx context.Context, data string) error {
+	if marked, err := hasCopyMark(data); err != nil || marked {
+		return err
+	}
+	holds, err := holdsFiles(ctx, filepath.Join(data, bucketsFolder))
+	if err == nil && holds {
+		return errors.New("the file storage here already holds files that are no copy's, and is kept")
+	}
+	return err
+}
+
+func hasCopyMark(data string) (bool, error) {
+	_, err := os.Stat(filepath.Join(data, fileStorageCopyMark))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // putFilesInPlace puts what came in the place of the buckets, the server stopped meanwhile: one that runs goes on in the
 // folder it started in.
 func (a Applier) putFilesInPlace(ctx context.Context, container, data string) error {
 	if output, err := a.Run(ctx, "", "stop", "-t", "30", container); err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(output)))
 	}
-	replaced := replaceBuckets(data)
+	// Asked again now that nothing can write: a file that came since the copy began is a site's.
+	replaced := checkHoldsNoSitesFiles(ctx, data)
+	if replaced == nil {
+		replaced = replaceBuckets(data)
+	}
 	// Started again whatever came of it, and the agent's own stop: the next copy needs it.
 	after, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
