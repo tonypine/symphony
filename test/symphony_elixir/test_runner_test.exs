@@ -290,6 +290,9 @@ defmodule SymphonyElixir.TestRunnerTest do
             %{counts: %{passed: 0, failed: 1}, broken: ["test/app_test.exs"], errors: [%{reason: "`mix ecto.reset` failed before the tests (exit status 1)", lines: ["no database"], ended: :failed}]}} =
              run.({:ok, {"no database\n", 1}}, [before])
 
+    killed = "Killed\n\nThe system stopped a process of this command for memory: this run may use 3,345 MB.\n"
+    assert {:ok, %{errors: [%{reason: "`mix ecto.reset` was stopped for memory before the tests: this run may use 3,345 MB"}]}} = run.({:ok, {killed, 137}}, [before])
+
     assert {:ok, %{errors: [%{reason: "`mix ecto.reset` stopped before the tests with no result", lines: ["waiting"], ended: :no_result}]}} =
              run.({:timeout, "waiting\n"}, [before])
 
@@ -648,6 +651,20 @@ defmodule SymphonyElixir.TestRunnerTest do
         assert error.reason == "the command ended with exit status #{status}, and its results do not show that it reached test/a_test.exs"
         assert %{ended: :no_result, exit_status: ^status, lines: [_ | _]} = error
       end
+    end
+
+    test "a command a process of which was killed for memory says so, whatever its results", ctx do
+      files = ["test/app_test.exs", "test/a_test.exs"]
+
+      run = fn output ->
+        ended(ctx, "exunit", "mix test {files}", files, {output <> "\n\nThe system stopped a process of this command for memory: this run may use 3,345 MB while 2 tickets run on this host.\n", 137})
+      end
+
+      reason = "stopped for memory: this run may use 3,345 MB while 2 tickets run on this host"
+
+      assert %{failures: [_failed], errors: [killed, %{ended: :no_result}]} = run.(@ex_unit_output)
+      assert %{reason: ^reason, ended: :failed, stopped_for_memory: true, exit_status: 137} = killed
+      assert %{failures: [], counts: %{failed: 1}, errors: [%{reason: ^reason}]} = run.("Killed")
     end
 
     test "a failure of a test file the command was not given is that file's, beside the given ones", ctx do

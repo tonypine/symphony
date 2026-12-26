@@ -696,7 +696,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
 
     test "a ticket that left the watched states with its CI pending gets the event of its new kind when the watcher drops its facts",
          %{repo_key: repo_key, issue: issue, recorder: recorder} do
-      issues!([issue])
+      issues!([%{issue | state: "CI Fix"}])
       pid = start_repo!(repo_key)
       assert {:ok, _summary} = Repo.poll(pid)
       publish_snapshot(recorder)
@@ -720,8 +720,8 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       publish_snapshot(recorder, %{running: [%{issue_id: "1", run_kind: "rework", started_at: @now}]})
       assert situation_kinds() == ["working"]
 
-      # Handed off with a run still on the ticket: the head now waits for its checks.
-      issues!([issue])
+      # Sent to Merging with a run still on the ticket: the head now waits for its checks.
+      issues!([%{issue | state: "Merging"}])
       assert {:ok, _summary} = Repo.poll(pid)
       settle_recorder(recorder)
 
@@ -794,7 +794,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
   end
 
   test "TP-1073: keeps how a red head compared with the base for 10 minutes, and names the base run R23 waits on", %{repo_key: repo_key} do
-    issues!([repo_key |> with_pr(issue("1", "QA"), 1)])
+    issues!([repo_key |> with_pr(issue("1", "Rework"), 1)])
     key = {"https://github.com/acme/app/actions/runs/100/job/4", "74"}
     base_red = %{check: "specs", sha: "c1c4ae62", run_id: "38988095659", basis: :tests}
     red = %{ci: :red, red_kind: :also_red_on_base, failing_check: "specs", base_red: base_red, comparisons: %{key => :tests}}
@@ -1058,7 +1058,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
     end
 
     test "TP-1196: a failed check in a run still going waits on CI, and the CI label says running", %{repo_key: repo_key, pid: pid} do
-      issues!([repo_key |> with_pr(issue("1", "QA"), 1)])
+      issues!([repo_key |> with_pr(issue("1", "CI Fix"), 1)])
       reads!(%{pr_url(1) => {:ok, read_of(pr_url(1), %{ci: :red, red_kind: :run_in_progress, failing_check: "coverage (4/4)"})}})
 
       assert {:ok, _summary} = Repo.poll(pid)
@@ -1099,7 +1099,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
     end
 
     test "a wait on CI keeps since when it began and is listed past ci.merging_wait_timeout_ms", %{repo_key: repo_key, clock: clock, pid: pid} do
-      issues!([repo_key |> with_pr(issue("1", "QA"), 1)])
+      issues!([repo_key |> with_pr(issue("1", "CI Fix"), 1)])
       reads!(%{pr_url(1) => {:ok, read_of(pr_url(1), %{ci: :pending})}})
 
       assert {:ok, _summary} = Repo.poll(pid)
@@ -1112,8 +1112,8 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       assert %{bound: "ci.merging_wait_timeout_ms", since: @now} = silent
       assert decided_at != @now
 
-      # Green: a new decision, standing since this tick.
-      reads!(%{})
+      # In QA the same head waits for nothing: a new decision, standing since this tick.
+      issues!([%{issue("1", "QA") | repo_key: repo_key}])
       advance!(clock, 30_000)
       assert {:ok, _summary} = Repo.poll(pid)
       assert %{decision: %{rule: "R27", since: since}} = watch(repo_key, "1")
@@ -1193,7 +1193,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
   describe "a check red on the base too, once the base is green (TP-1587)" do
     test "the branch is updated from the base with no rerun and no CI Fix; the new head's checks decide", %{repo_key: repo_key} do
       write_workflow_file!(Workflow.workflow_file_path(), ci: %{enabled: true})
-      issues!([repo_key |> with_pr(issue("1", "QA"), 1)])
+      issues!([repo_key |> with_pr(issue("1", "Rework"), 1)])
       pid = start_repo!(repo_key, github: BaseFixGitHub)
       url = pr_url(1)
 
@@ -1220,10 +1220,10 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       refute_received {:moved, "1", _state}
       assert %{decision: %{rule: "R20a"}} = watch(repo_key, "1")
 
-      # The updated head is green: QA goes on in its phase, with no CI Fix.
+      # The updated head is green: the rework goes on in its phase, with no CI Fix.
       reads!(%{url => {:ok, read_of(url, %{head_sha: "sha-updated", ci: :green})}})
       assert {:ok, _summary} = Repo.poll(pid)
-      assert %{decision: %{rule: "R27", kind: :dispatch}, facts: %Facts{base_held: false}} = watch(repo_key, "1")
+      assert %{decision: %{rule: "R26", kind: :dispatch}, facts: %Facts{base_held: false}} = watch(repo_key, "1")
       refute_received {:moved, "1", _state}
 
       # A head still red after the update is a plain failure: the rerun first, then CI Fix.
@@ -1639,7 +1639,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       assert dispatch_reason(repo_key, "1", "QA") == nil
     end
 
-    test "TP-1163: a rework run that pushed and ended has the PR read at once, and the reviewer then waits only on CI", %{repo_key: repo_key} do
+    test "TP-1163: a rework run that pushed and ended has the PR read at once, and QA then starts beside its CI", %{repo_key: repo_key} do
       workflow!()
       observed!(repo_key, with_pr(repo_key, issue("1", "QA"), 1))
       :ok = RunStore.put_run(%{repo_key: repo_key, run_id: "run-1", issue_id: "1", status: "running"})
@@ -1659,7 +1659,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
 
       assert_received {:read, "https://github.com/acme/app/pull/1", _opts}
       refute match?(%{decision: %{rule: "R9"}}, watch(repo_key, "1"))
-      assert dispatch_reason(repo_key, "1", "QA") =~ "Checks"
+      assert dispatch_reason(repo_key, "1", "QA") == nil
     end
 
     test "TP-1163: a read Symphony asks for costs nothing for a ticket the watcher doesn't follow", %{repo_key: repo_key} do

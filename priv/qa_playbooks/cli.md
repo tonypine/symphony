@@ -1,7 +1,7 @@
 ### Playbook: cli
 
 Exercise the command-line entry points this change touches, the way a user would.
-Do not run the project's test suite, `make all`, coverage or Dialyzer: CI already ran them.
+Do not run the project's test suite, `make all`, coverage or Dialyzer: CI runs them.
 Judge the change only by what the commands do.
 
 1. Find how the project builds and runs its CLI: read `AGENTS.md`, `README.md` and the

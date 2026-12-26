@@ -2,7 +2,9 @@ package docker
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -19,12 +21,12 @@ const (
 	memoryMarginMB = 512
 )
 
-// memoryUsedMB is what the ticket's sandbox uses of the host's memory, in MB, false when it can't be read. The files
+// memoryUsedMB is what container (a ticket's sandbox, or an app service of it) uses of the host's memory, in MB, false when it can't be read. The files
 // it read and has not touched since (inactive_file) are not counted: the system drops them when memory is asked for.
-func memoryUsedMB(ctx context.Context, ticket string) (int, bool) {
+func memoryUsedMB(ctx context.Context, container string) (int, bool) {
 	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
 	defer cancel()
-	output, err := run(ctx, nil, nil, "exec", containerName(ticket), "cat", memoryCurrent, memoryStat)
+	output, err := run(ctx, nil, nil, "exec", container, "cat", memoryCurrent, memoryStat)
 	if err != nil {
 		return 0, false
 	}
@@ -49,7 +51,7 @@ func (d *Driver) MemoryNeededMB(ctx context.Context, box sandbox.Sandbox) (int, 
 	if !held {
 		return 0, false
 	}
-	used, read := memoryUsedMB(ctx, box.Key)
+	used, read := memoryUsedMB(ctx, containerName(box.Key))
 	if !read {
 		return 0, false
 	}
@@ -61,11 +63,12 @@ func (d *Driver) MemoryNeededMB(ctx context.Context, box sandbox.Sandbox) (int, 
 }
 
 // HoldMemory is sandbox.MemoryShares. The sandbox keeps its reserve, or all of a part smaller than it.
-func (d *Driver) HoldMemory(ctx context.Context, box sandbox.Sandbox, memoryMB int) error {
+func (d *Driver) HoldMemory(ctx context.Context, box sandbox.Sandbox, memoryMB, goingRuns int) error {
 	d.agentMu.Lock()
 	limits, held := d.limits[box.Key]
 	if held {
 		limits.MemoryMB, limits.MemoryReservationMB = memoryMB, min(limits.MemoryReservationMB, memoryMB)
+		limits.GoingRuns = goingRuns
 		d.limits[box.Key] = limits
 	}
 	d.agentMu.Unlock()
@@ -74,6 +77,18 @@ func (d *Driver) HoldMemory(ctx context.Context, box sandbox.Sandbox, memoryMB i
 	}
 	services, _ := d.heldServices(box.Key)
 	return services.resize(ctx)
+}
+
+// serveMemoryShare answers uisession.MemorySharePath for the ticket's sandbox: how many runs share the host's memory with
+// it, itself included, zero on a host that shares none.
+func (d *Driver) serveMemoryShare(ticket string) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		d.agentMu.Lock()
+		goingRuns := d.limits[ticket].GoingRuns
+		d.agentMu.Unlock()
+		writer.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(writer).Encode(map[string]int{"going_runs": goingRuns})
+	})
 }
 
 // heldServices are the ticket's app services by the limits its sandbox is held to now, false for a sandbox this agent

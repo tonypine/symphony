@@ -17,8 +17,11 @@ defmodule SymphonyElixir.PrDecisionTest do
   defp decide(attrs), do: attrs |> facts() |> PrDecision.decide()
   defp upkeep(attrs), do: attrs |> facts() |> PrDecision.upkeep()
 
-  # An approved head in Code Review, red on the `test` check after a rerun.
+  # A head bound for QA, approved in Code Review, red on a failure of the `test` check after a rerun.
   defp red(attrs), do: decide(Keyword.merge([phase: :code_review, review: :approved, ci: :red, rerun_done: true, failing_check: "test", max_red_attempts: 10], attrs))
+
+  # The same head in Merging, where every reading of CI decides.
+  defp red_in_merging(attrs), do: red([phase: :merging] ++ attrs)
 
   # Each of `combinations` decided once: how many, the ones no rule matches, the waits
   # without an owner or a clearing condition, and the first facts each rule fired for.
@@ -103,27 +106,49 @@ defmodule SymphonyElixir.PrDecisionTest do
       assert decide(phase: :qa, run: :active).reason == "A run is working on the ticket"
     end
 
-    test "an approved head takes the CI rules, in Code Review as in QA" do
+    test "a QA pass runs beside CI, in QA as on an approved head: only a failure of its own is rerun or fixed first" do
       for phase <- [:code_review, :qa] do
         facts = [phase: phase, review: :approved, failing_check: "test"]
 
-        assert %Action{rule: "R24"} = decide(facts ++ [ci: :pending])
+        for ci <- [[ci: :green], [ci: :none]] ++ @not_green, ci[:ci] != :red or ci[:red_kind] != :failure do
+          assert %Action{rule: "R27", kind: :dispatch, args: %{phase: ^phase}} = decide(facts ++ ci), inspect(ci)
+        end
+
         assert %Action{rule: "R22"} = decide(facts ++ [ci: :red])
 
         assert %Action{rule: "R21", kind: :ci_fix, args: %{origin: ^phase, cause: :red}} =
                  decide(facts ++ [ci: :red, rerun_done: true])
 
         assert %Action{rule: "R20"} = decide(facts ++ [ci: :red, red_attempts: 10])
-        assert %Action{rule: "R17"} = decide(facts ++ [ci: :required_missing, missing_checks: ["build"]])
-        assert %Action{rule: "R23"} = decide(facts ++ [ci: :red, red_kind: :also_red_on_base])
+      end
+
+      assert decide(phase: :qa, ci: :pending).reason == "The QA agent tests PR #42 while CI runs beside it; checks still running, and the merge needs it green"
+
+      assert decide(phase: :qa, ci: :red, red_kind: :cancelled, failing_check: "macos build").reason ==
+               "The QA agent tests PR #42 while CI runs beside it; CI red on `macos build`, and the merge needs it green"
+    end
+
+    test "a failure that arrives while QA runs waits for the pass to end: no rerun, no CI Fix, no backstop" do
+      for ci <- [[ci: :red], [ci: :red, rerun_done: true], [ci: :red, red_attempts: 10]] do
+        assert %Action{rule: "R9", kind: :wait, owner: :agent} = decide([phase: :qa, run: :active] ++ ci)
+        assert upkeep([phase: :qa, run: :active] ++ ci) == []
       end
     end
 
-    test "CI Fix returns an approved head to Code Review, which carries the approval on once green" do
+    test "the merge needs CI green: every CI rule acts in Merging, with a QA pass on record or not" do
+      facts = [phase: :merging, failing_check: "test"]
+      assert %Action{rule: "R17"} = decide(facts ++ [ci: :required_missing, missing_checks: ["build"]])
+      assert %Action{rule: "R21", kind: :ci_fix, args: %{origin: :merging}} = decide(facts ++ [ci: :red, rerun_done: true])
+      assert %Action{rule: "R22"} = decide(facts ++ [ci: :red])
+      assert %Action{rule: "R23"} = decide(facts ++ [ci: :red, red_kind: :also_red_on_base])
+      assert %Action{rule: "R29", kind: :merge_now} = decide(facts ++ [ci: :green])
+    end
+
+    test "CI Fix returns an approved head to Code Review, which carries the approval on" do
       assert %Action{rule: "R25", kind: :return_to_origin, args: %{origin: :code_review}} =
                decide(phase: :ci_fix, origin: :code_review)
 
-      assert %Action{rule: "R27", kind: :dispatch, reason: "The head is green: Code Review's approval carries on, with no second review"} =
+      assert %Action{rule: "R27", kind: :dispatch, reason: "Code Review's approval carries on, with no second review; CI green"} =
                decide(phase: :code_review, review: :approved)
 
       assert %Action{rule: "R27", kind: :dispatch} = decide(phase: :code_review, review: :approved, ci: :none)
@@ -162,19 +187,19 @@ defmodule SymphonyElixir.PrDecisionTest do
                decide(phase: :code_review, mergeable: :behind, ahead: [@tp948], ci: :red)
     end
 
-    test "QA is never dispatched, and Merging never arms auto-merge, on a red head" do
-      for phase <- [:qa, :merging], attrs <- @not_green, attrs[:ci] == :red do
-        action = decide([phase: phase, mergeable: :clean] ++ attrs)
-        refute action.kind in [:dispatch, :arm, :merge_now], inspect({phase, attrs, action})
+    test "Merging never arms auto-merge or merges on a red head" do
+      for attrs <- @not_green, attrs[:ci] == :red do
+        action = decide([phase: :merging, mergeable: :clean] ++ attrs)
+        refute action.kind in [:dispatch, :arm, :merge_now], inspect({attrs, action})
       end
     end
 
     test "the review fact means nothing outside Code Review and Rework" do
-      assert decide(phase: :qa, ci: :pending, review: :pending).rule == "R24"
-      assert decide(phase: :qa, ci: :pending, review: :approved).rule == "R24"
+      assert decide(phase: :ci_fix, ci: :pending, review: :pending).rule == "R24"
+      assert decide(phase: :ci_fix, ci: :pending, review: :approved).rule == "R24"
     end
 
-    test "a Rework head no changes verdict stands on keeps the CI rules" do
+    test "a Rework head no changes verdict or QA fail stands on keeps the CI rules" do
       assert decide(phase: :rework, ci: :red, review: :pending).rule == "R22"
       assert decide(phase: :rework, ci: :red, rerun_done: true, review: :pending).rule == "R21"
       assert decide(phase: :rework, ci: :required_missing, review: :pending).rule == "R17"
@@ -182,7 +207,7 @@ defmodule SymphonyElixir.PrDecisionTest do
       assert [%Action{rule: "U2"}] = upkeep(phase: :rework, ci: :red, red_kind: :cancelled, cancel_reruns: 1)
     end
 
-    test "a changes verdict standing in Rework spends no CI work: R26 dispatches whatever CI says" do
+    test "a changes verdict or a QA fail standing in Rework spends no CI work: R26 dispatches whatever CI says" do
       changes = [phase: :rework, review: :changes_requested]
 
       exhausted = [ci: :red, red_attempts: 10, max_red_attempts: 10]
@@ -426,7 +451,7 @@ defmodule SymphonyElixir.PrDecisionTest do
     end
 
     test "G10: only protected paths red asks a person instead of waiting silently (R18)" do
-      action = decide(phase: :code_review, review: :approved, ci: :red, red_kind: :human_only, failing_check: "protected-paths-check")
+      action = decide(phase: :merging, ci: :red, red_kind: :human_only, failing_check: "protected-paths-check")
       assert %Action{rule: "R18", kind: :decision, owner: :person} = action
       assert action.args.options == ["Allow the change", "Drop the change in Rework"]
     end
@@ -443,7 +468,7 @@ defmodule SymphonyElixir.PrDecisionTest do
                  decide([ci: :green] ++ facts)
 
         # Still red on it (in Merging, before an unlock): a person decides, never CI Fix or a rerun.
-        assert %Action{rule: "R18", kind: :decision} = decide([ci: :red, review: :approved] ++ facts)
+        assert %Action{rule: "R18", kind: :decision} = decide([ci: :red] ++ Keyword.put(facts, :phase, :merging))
       end
     end
 
@@ -584,9 +609,9 @@ defmodule SymphonyElixir.PrDecisionTest do
 
     test "a first red is rerun once, a cancelled run is rerun, a base that is red too is waited on" do
       assert %Action{rule: "R22", kind: :rerun_failed} = red(rerun_done: false)
-      assert %Action{rule: "R19", kind: :wait, owner: :ci} = red(red_kind: :cancelled)
+      assert %Action{rule: "R19", kind: :wait, owner: :ci} = red_in_merging(red_kind: :cancelled)
       assert [%Action{rule: "U2", kind: :rerun_failed}] = upkeep(phase: :code_review, ci: :red, red_kind: :cancelled)
-      assert %Action{rule: "R23", kind: :wait, owner: :ci} = red(red_kind: :also_red_on_base)
+      assert %Action{rule: "R23", kind: :wait, owner: :ci} = red_in_merging(red_kind: :also_red_on_base)
     end
 
     test "TP-1587: a head held red on the base too takes the base's fix by a branch update once the base is green (R20a)" do
@@ -605,7 +630,7 @@ defmodule SymphonyElixir.PrDecisionTest do
     test "TP-1587: without the mark, or while the base is still red, the rules stay as they were" do
       assert %Action{rule: "R22", kind: :rerun_failed} = red(rerun_done: false)
       assert %Action{rule: "R21", kind: :ci_fix} = red([])
-      assert %Action{rule: "R23", kind: :wait} = red(red_kind: :also_red_on_base, base_held: true)
+      assert %Action{rule: "R23", kind: :wait} = red_in_merging(red_kind: :also_red_on_base, base_held: true)
 
       # Code Review yet to judge the head, and a changes verdict in Rework, stand back as for every CI rule.
       assert %Action{rule: "R27", kind: :dispatch} = decide(phase: :code_review, ci: :red, base_held: true)
@@ -629,22 +654,22 @@ defmodule SymphonyElixir.PrDecisionTest do
       again = "The `images` check on PR #42 failed for the runner, not for the code, and Symphony has GitHub run it again. #{@full}"
       awaited = [ci: :pending, runner_failure: runner_failure(%{})]
 
-      in_qa = decide([phase: :qa] ++ awaited)
-      assert %Action{rule: "R24", kind: :wait, owner: :ci, reason: ^again, clears_when: "the rerun reports"} = in_qa
+      in_ci_fix = decide([phase: :ci_fix] ++ awaited)
+      assert %Action{rule: "R24", kind: :wait, owner: :ci, reason: ^again, clears_when: "the rerun reports"} = in_ci_fix
       in_merging = decide([phase: :merging, auto_merge: :armed] ++ awaited)
       assert %Action{rule: "R32", kind: :wait, owner: :ci, reason: merging} = in_merging
       assert merging == "#{again} Auto-merge lands it when its checks pass"
 
       two = runner_failure(%{checks: ["images", "e2e"]})
-      assert decide(phase: :qa, ci: :pending, runner_failure: two).reason =~ "and Symphony has GitHub run them again."
+      assert decide(phase: :ci_fix, ci: :pending, runner_failure: two).reason =~ "and Symphony has GitHub run them again."
 
       assert %Action{rule: "R24", owner: :ci, clears_when: "the VM says how the runner ended, or two minutes pass", reason: unknown} =
-               decide(phase: :qa, ci: :pending, runner_failure: runner_failure(%{reason: nil}))
+               decide(phase: :ci_fix, ci: :pending, runner_failure: runner_failure(%{reason: nil}))
 
       assert unknown =~ "The `images` check"
       assert unknown =~ "the VM has not said yet how the runner ended"
 
-      beside = red(red_kind: :run_in_progress, failing_check: "gate", runner_failure: runner_failure(%{}))
+      beside = red_in_merging(red_kind: :run_in_progress, failing_check: "gate", runner_failure: runner_failure(%{}))
       assert %Action{rule: "R19b", owner: :ci, clears_when: "the workflow run finishes"} = beside
       assert beside.reason == "#{again} The `gate` check failed too: Symphony acts on it once its workflow run finishes"
     end
@@ -652,7 +677,7 @@ defmodule SymphonyElixir.PrDecisionTest do
     test "a check that failed for Symphony's runner and is not run again asks a person, with no rerun and no CI Fix (R19c)" do
       failure = runner_failure(%{no_rerun: "it had been run again already"})
 
-      for phase <- [:qa, :rework, :ci_fix, :merging] do
+      for phase <- [:rework, :ci_fix, :merging] do
         facts = [phase: phase, ci: :red, red_kind: :runner_failure, failing_check: "images", red_attempts: 10]
         action = decide(facts ++ [runner_failure: failure])
         assert %Action{rule: "R19c", kind: :decision, owner: :person, clears_when: "a person answers", args: args} = action
@@ -665,8 +690,8 @@ defmodule SymphonyElixir.PrDecisionTest do
       end
     end
 
-    test "TP-1196: a failed check in a run still going waits on CI in every phase with a PR, naming the check (R19b)" do
-      for phase <- [:code_review, :qa, :rework, :ci_fix, :merging], rerun_done <- [false, true] do
+    test "TP-1196: a failed check in a run still going waits on CI in every phase CI decides in, naming the check (R19b)" do
+      for phase <- [:rework, :ci_fix, :merging], rerun_done <- [false, true] do
         facts = [
           phase: phase,
           review: :approved,
@@ -683,7 +708,7 @@ defmodule SymphonyElixir.PrDecisionTest do
       end
 
       # Neither the backstop nor the count of fix runs bears on it, and the branch isn't updated under it.
-      assert %Action{rule: "R19b"} = red(red_kind: :run_in_progress, red_attempts: 10, same_failure_streak: 3)
+      assert %Action{rule: "R19b"} = red_in_merging(red_kind: :run_in_progress, red_attempts: 10, same_failure_streak: 3)
       assert upkeep(phase: :code_review, ci: :red, red_kind: :run_in_progress, mergeable: :behind) == []
     end
 
@@ -696,14 +721,15 @@ defmodule SymphonyElixir.PrDecisionTest do
       assert [%Action{reason: "Every run of a check was cancelled: rerunning it (rerun 2 of 2), no attempt spent"}] = upkeep(phase: :qa, ci: :red, red_kind: :cancelled, cancel_reruns: 1)
       assert upkeep(phase: :qa, ci: :red, red_kind: :cancelled, cancel_reruns: 2) == []
 
-      action = red(red_kind: :cancelled, failing_check: "install script")
+      action = red_in_merging(red_kind: :cancelled, failing_check: "install script")
       assert %Action{rule: "R19", kind: :wait, owner: :ci, clears_when: "the rerun reports", reason: reason} = action
       assert reason == "Every run of the `install script` check was cancelled: Symphony reruns each new cancellation, up to 2 times on the head, with no attempt spent"
 
       # Neither the red count nor the rerun of R22 bears on a cancellation.
-      assert %Action{rule: "R19"} = red(red_kind: :cancelled, red_attempts: 10, rerun_done: true, same_failure_streak: 3)
+      cancelled_again = [red_kind: :cancelled, red_attempts: 10, rerun_done: true, same_failure_streak: 3]
+      assert %Action{rule: "R19"} = red_in_merging(cancelled_again)
 
-      action = red(red_kind: :cancelled, cancel_reruns: 2, failing_check: "install script", pr_number: 640)
+      action = red_in_merging(red_kind: :cancelled, cancel_reruns: 2, failing_check: "install script", pr_number: 640)
       assert %Action{rule: "R19a", kind: :decision, owner: :person, clears_when: "a person answers"} = action
       assert action.args == %{question: "GitHub cancelled the `install script` check on PR #640 again after 2 reruns", options: ["Keep retrying", "Wait"]}
     end
@@ -711,13 +737,13 @@ defmodule SymphonyElixir.PrDecisionTest do
     test "R23 names the base's run and commit it compared the check with, and how" do
       base_red = %{check: "test", sha: "c1c4ae62d2b0d1f6", run_id: "38988095659", basis: :tests}
 
-      assert red(red_kind: :also_red_on_base, base_ref: "main", base_red: base_red).reason ==
+      assert red_in_merging(red_kind: :also_red_on_base, base_ref: "main", base_red: base_red).reason ==
                "The `test` check is red on the base branch too: it failed the same tests on main at c1c4ae62 (run 38988095659)"
 
-      assert red(red_kind: :also_red_on_base, base_red: %{base_red | basis: :name, sha: nil}).reason ==
+      assert red_in_merging(red_kind: :also_red_on_base, base_red: %{base_red | basis: :name, sha: nil}).reason ==
                "The `test` check is red on the base branch too: the check of that name failed on the base branch (run 38988095659), compared by name only"
 
-      assert red(red_kind: :also_red_on_base).reason == "The `test` check is red on the base branch too"
+      assert red_in_merging(red_kind: :also_red_on_base).reason == "The `test` check is red on the base branch too"
     end
 
     test "TP-920: a red head in Code Review goes to CI Fix instead of waiting for green" do
@@ -761,7 +787,7 @@ defmodule SymphonyElixir.PrDecisionTest do
       assert %Action{rule: "R12", kind: :dispatch} = decide(phase: :in_progress)
       assert %Action{rule: "R6", kind: :decision} = decide(phase: :qa, pr: :missing)
       assert %Action{rule: "R9", kind: :wait, owner: :agent} = decide(phase: :code_review, run: :active)
-      assert %Action{rule: "R24", kind: :wait, owner: :ci} = decide(phase: :qa, ci: :pending)
+      assert %Action{rule: "R24", kind: :wait, owner: :ci} = decide(phase: :ci_fix, ci: :pending)
     end
   end
 
@@ -802,14 +828,14 @@ defmodule SymphonyElixir.PrDecisionTest do
       assert %Action{rule: "R18", kind: :decision} = decide(attrs)
     end
 
-    test "a PR behind main waiting on CI is updated; the CI wait stands" do
+    test "a PR behind main waiting on CI is updated; the CI wait stands in Merging, and QA waits for the updated head" do
       on_base = [phase: :merging, mergeable: :behind, ci: :red, red_kind: :also_red_on_base, failing_check: "test"]
       assert [%Action{rule: "U1"}] = upkeep(on_base)
       assert %Action{rule: "R23", owner: :ci} = decide(on_base)
 
       running = [phase: :qa, mergeable: :behind, ci: :pending]
       assert [%Action{rule: "U1"}] = upkeep(running)
-      assert %Action{rule: "R24", owner: :ci} = decide(running)
+      assert %Action{rule: "R28", kind: :wait, owner: :symphony} = decide(running)
     end
 
     test "a Merging PR behind main waiting on its competitors, with no PR ahead sharing its files, is updated" do

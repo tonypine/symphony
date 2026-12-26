@@ -633,15 +633,17 @@ defmodule SymphonyElixir.CodeReview do
   # recorded so the audit trail shows no reviewer ran a second time, and carries the reviewer's own
   # reason for the merge-confirmation summary.
   #
-  # An approve on a head the watcher reads as red moves nothing: QA and Merging need green. The ticket
-  # stays here with the approval recorded, which the watcher reads (`review: :approved`) to apply CI's
-  # state, and which carries the ticket on once the head is green (`carried_approval/3`). A head that
-  # turned red after the watcher's last read goes to QA, whose own rules send it to CI Fix.
+  # QA starts whatever CI's state is, so an approve goes on while checks run. One on a head the watcher
+  # reads as red on a failure of its own moves nothing: the rerun or the fix comes first, since QA would
+  # walk code about to change. The ticket stays here with the approval recorded, which the watcher reads
+  # (`review: :approved`) to apply the rerun or CI Fix, and which carries the ticket on after it
+  # (`carried_approval/3`). A head that failed after the watcher's last read goes to QA, whose own rules
+  # do the same.
   defp approve(issue, workspace, opts, settings, extra) do
     head = workspace_head(workspace, opts)
 
-    if PrWatch.red_on?(issue.id, head, Keyword.take(opts, [:run_store])) do
-      Logger.info("Code Review approved #{issue_label(issue)} head=#{head} on red CI; the PR watcher applies CI's state next")
+    if PrWatch.failed_on?(issue.id, head, Keyword.take(opts, [:run_store])) do
+      Logger.info("Code Review approved #{issue_label(issue)} head=#{head} on failed CI; the PR watcher reruns it or sends CI Fix next")
       TicketSignals.record(repo_key(issue, opts), issue.id, @approved_on_red_signal, %{head: head})
     else
       route_approve(issue, workspace, opts, settings, extra)

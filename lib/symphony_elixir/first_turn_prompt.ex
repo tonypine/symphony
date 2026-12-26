@@ -126,7 +126,7 @@ defmodule SymphonyElixir.FirstTurnPrompt do
 
   defp pending_reviewer_comments(_issue, _opts), do: []
 
-  defp pending_ci_failure(%Issue{id: issue_id} = issue, opts) when is_binary(issue_id), do: PrWatch.pending_ci_failure(issue_id, lookup_opts(issue, opts))
+  defp pending_ci_failure(%Issue{id: issue_id} = issue, opts) when is_binary(issue_id), do: PrWatch.ci_failure_for_run(issue_id, lookup_opts(issue, opts))
   defp pending_ci_failure(_issue, _opts), do: nil
 
   defp pending_pr_conflict(%Issue{id: issue_id} = issue, opts) when is_binary(issue_id), do: PrWatch.pending_pr_conflict(issue_id, lookup_opts(issue, opts))

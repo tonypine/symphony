@@ -1,7 +1,7 @@
 ### Playbook: macos_app
 
 Use the macOS app the way a user would and judge what is on screen, not what the code says. Do not
-run the project's test suite, `make all`, coverage or static analysis: CI already ran them. The
+run the project's test suite, `make all`, coverage or static analysis: CI runs them. The
 runner drives the app in your sandbox through the `{{tool_family:ui_}}` tools: {{tools}}. `{{tool:ui_start_app}}` builds the
 change once per tree, starts the app's environment (the products it needs, from the repository's
 manifest) and the app, in QA mode (private settings and secrets, never the real ones), with the

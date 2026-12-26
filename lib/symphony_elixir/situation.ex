@@ -111,7 +111,8 @@ defmodule SymphonyElixir.Situation do
   # A retry that follows a run's normal end, or a wait on something that is not broken, is no retry
   # to a person: only a failure, or a usage limit, reads as `retrying`.
   @quiet_retries [:continuation, :linear_wait, :ci_wait, :host_restart]
-  @handed_off [:code_review, :qa, :merging, :ci_fix]
+  # The phases whose next step waits for CI: the review and QA run beside it.
+  @ci_gated [:merging, :ci_fix]
   @max_cause 300
   # The watcher's decisions a run carries out, which the orchestrator starts.
   @run_kinds [:dispatch, :ci_fix, :land_agent]
@@ -728,23 +729,27 @@ defmodule SymphonyElixir.Situation do
   defp listed(tickets) when is_function(tickets, 0), do: tickets.()
   defp listed(tickets), do: tickets
 
-  # A head handed off waits for its checks whatever else runs on the ticket; a run still writing the
-  # next head on a ticket not yet handed off is working, not waiting.
+  # A head on its way to the merge waits for its checks whatever else runs on the ticket; a run still
+  # writing the next head is working, not waiting, and so is a fix run: the checks of the head it
+  # pushed a moment ago, or of the one it replaces, are not what the ticket waits for while it works.
   defp waiting_for_ci?(%{slot: %{ci_wait: true}}), do: true
 
-  # A head Code Review has yet to judge waits for no check: the review reads the code whatever CI says.
-  defp waiting_for_ci?(%{facts: %{phase: :code_review, review: :pending}}), do: false
+  # A ticket in Code Review or QA waits for no check: the reviewer and the QA agent work whatever CI says.
+  defp waiting_for_ci?(%{facts: %{phase: phase}}) when phase in [:code_review, :qa], do: false
 
-  # Nor does a head a changes verdict stands on: the code is about to change, and the rework run is next.
+  # Nor does a head a changes verdict or a QA fail stands on: the code is about to change, and the rework run is next.
   defp waiting_for_ci?(%{facts: %{phase: :rework, review: :changes_requested}}), do: false
 
   defp waiting_for_ci?(%{facts: %{pr: pr, ci: :pending} = facts} = ctx) when pr in [:open, :draft],
-    do: facts.phase in @handed_off or ctx.running == nil
+    do: ci_gated?(facts.phase, ctx) or ctx.running == nil
 
   defp waiting_for_ci?(%{facts: %{pr: pr, ci: :red, red_kind: :run_in_progress} = facts} = ctx) when pr in [:open, :draft],
-    do: facts.phase in @handed_off or ctx.running == nil
+    do: ci_gated?(facts.phase, ctx) or ctx.running == nil
 
   defp waiting_for_ci?(_ctx), do: false
+
+  defp ci_gated?(:ci_fix, %{running: %{}}), do: false
+  defp ci_gated?(phase, _ctx), do: phase in @ci_gated
 
   defp situation("waiting_on_you", ctx) do
     case open_questions(ctx) do
@@ -1435,13 +1440,17 @@ defmodule SymphonyElixir.Situation do
     number = ticket_pr_number(ctx)
     subject = if number, do: "PR ##{number}", else: "its PR"
 
-    cause = describe_awaited_rerun(ctx) || "Checks are running on #{subject}."
+    cause = describe_awaited_rerun(ctx) || if(passed_qa?(ctx), do: "QA passed. Checks are still running on #{subject}.", else: "Checks are running on #{subject}.")
 
     base("waiting_for_ci", "Waiting for CI", cause, "#{next_phase(ctx)} starts when they pass.", checks_started(ctx), %{
       pr: number,
       check: first_check(ctx.facts)
     })
   end
+
+  # In Merging, QA's newest verdict is its pass: CI is all the merge still waits on.
+  defp passed_qa?(%{phase: "merging", events: events}), do: match?([%{outcome: "pass"} | _], events |> TicketState.verdicts_in() |> Enum.filter(&(&1.kind == "qa")))
+  defp passed_qa?(_ctx), do: false
 
   # A check that failed for Symphony's own runner and is run again: the watcher's words, which say it.
   defp describe_awaited_rerun(%{record: %{pr_watch: %{facts: %{runner_failure: %{}}, decision: %{owner: :ci, reason: reason}}}}), do: sentence(reason)
@@ -1455,12 +1464,10 @@ defmodule SymphonyElixir.Situation do
     end
   end
 
-  # The phase that starts when the checks pass: the one the ticket is in, once it was handed off; a
-  # CI Fix returns where it came from.
+  # The phase that starts when the checks pass: a CI Fix returns where it came from.
   defp next_phase(%{slot: %{ci_wait: true}}), do: "Merging"
-  defp next_phase(%{facts: %{phase: :code_review, review: :approved}}), do: "QA"
   defp next_phase(%{facts: %{phase: :ci_fix}} = ctx), do: ctx.record.ci_fix_origin || "Code Review"
-  defp next_phase(%{facts: %{phase: phase}} = ctx) when phase in @handed_off, do: ctx.record.phase || "Code Review"
+  defp next_phase(%{facts: %{phase: :merging}}), do: "Merging"
   defp next_phase(_ctx), do: "Code Review"
 
   # The push of the head under check is when its checks started; a head no push of Symphony's

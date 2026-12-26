@@ -116,6 +116,86 @@ defmodule SymphonyElixir.QaPolicyTest do
     end
   end
 
+  describe "fix_decision/3" do
+    # A clone with a ticket's branch: `main` as its base, and one commit QA passed on the branch.
+    defp clone! do
+      dir = Path.join(System.tmp_dir!(), "qa-policy-fix-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf(dir) end)
+      git!(dir, ["init", "-q", "-b", "main"])
+      commit!(dir, "lib/symphony_elixir/cli.ex", "one\n")
+      git!(dir, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+      git!(dir, ["checkout", "-q", "-b", "ticket"])
+      {dir, commit!(dir, "lib/symphony_elixir/cli.ex", "two\n")}
+    end
+
+    defp commit!(dir, path, content) do
+      File.mkdir_p!(Path.dirname(Path.join(dir, path)))
+      File.write!(Path.join(dir, path), content)
+      git!(dir, ["add", "."])
+      git!(dir, ["commit", "-q", "-m", path])
+      git!(dir, ["rev-parse", "HEAD"])
+    end
+
+    defp git!(dir, args) do
+      {output, 0} = System.cmd("git", ["-c", "user.email=t@example.com", "-c", "user.name=t"] ++ args, cd: dir, stderr_to_stdout: true)
+      String.trim(output)
+    end
+
+    # `main` moved by one commit on `path`, fetched into the clone.
+    defp main_moves!(dir, path, content) do
+      git!(dir, ["checkout", "-q", "main"])
+      commit!(dir, path, content)
+      git!(dir, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+      git!(dir, ["checkout", "-q", "ticket"])
+    end
+
+    defp fix_decision(dir, passed_head, issue \\ issue(), opts \\ []) do
+      read_manifest = fn _workspace, _sha -> {:ok, QaMap.manifest()} end
+      heads = [passed_head: passed_head, sha: git!(dir, ["rev-parse", "HEAD"])]
+      opts = [workspace: dir, repo_key: "repo", read_manifest: read_manifest] ++ heads ++ opts
+      QaPolicy.fix_decision(issue, settings!(), opts)
+    end
+
+    test "keeps the pass when the fix touched only a test, even on a ticket labelled for a pass" do
+      {dir, passed} = clone!()
+      commit!(dir, "test/cli_test.exs", "fixed\n")
+
+      assert {:keep, reason} = fix_decision(dir, passed)
+      assert is_binary(reason)
+      assert {:keep, ^reason} = fix_decision(dir, passed, issue(%{labels: ["qa:cli"]}))
+    end
+
+    test "walks the head again when the fix reaches a client, or a file the map does not place" do
+      {dir, passed} = clone!()
+      commit!(dir, "lib/symphony_elixir/cli.ex", "three\n")
+      assert {:walk, "the change reaches cli"} = fix_decision(dir, passed)
+
+      {dir, passed} = clone!()
+      commit!(dir, "Makefile", "all:\n")
+      assert {:walk, reason} = fix_decision(dir, passed)
+      assert is_binary(reason)
+    end
+
+    test "leaves out what the base branch brought in, and counts how a conflict with it was resolved" do
+      {dir, passed} = clone!()
+      main_moves!(dir, "bin/symphony", "main's own\n")
+      git!(dir, ["merge", "-q", "--no-edit", "main"])
+      assert {:keep, "the pushes since changed nothing of their own"} = fix_decision(dir, passed)
+
+      {dir, passed} = clone!()
+      main_moves!(dir, "lib/symphony_elixir/cli.ex", "main's line\n")
+      git!(dir, ["merge", "-q", "--no-commit", "-X", "ours", "main"])
+      commit!(dir, "lib/symphony_elixir/cli.ex", "both lines\n")
+      assert {:walk, "the change reaches cli"} = fix_decision(dir, passed)
+    end
+
+    test "walks the head again when the pushes since the pass cannot be read" do
+      {dir, _passed} = clone!()
+      assert {:walk, "the paths changed since QA's pass could not be read (" <> _rest} = fix_decision(dir, "0000000000000000000000000000000000000000")
+    end
+  end
+
   describe "decide/3" do
     test "runs QA on a change that delivers a user journey" do
       settings = settings!()

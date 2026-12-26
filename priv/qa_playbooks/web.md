@@ -10,7 +10,7 @@ A target can be a locator (`{"test_id": "save"}`) instead of a handle; use a han
 locator matches several elements.
 
 Do not start a second server: use the one `{{tool:ui_start_app}}` started.
-Do not run the project's test suite, `make all`, coverage or static analysis: CI already ran them.
+Do not run the project's test suite, `make all`, coverage or static analysis: CI runs them.
 
 QA does three things, in this order: (a) the walkthrough steps marked `Proved by: QA` (no test can
 drive them), steps 1 to 4 below; (b) the `Design check` of every UI deliverable, by sight, in light

@@ -152,6 +152,21 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
       assert Task.await(task) == :ok
     end
 
+    test "answering a QA fail on a head whose CI failed too is told the CI failure in its prompt" do
+      rework = %{@issue | state: "Rework"}
+      :ok = RunStore.update_ticket_state(@issue.id, %{phase: "Rework"})
+      :ok = put_verdict("default", @issue.id, "qa", "abc1234", "fail")
+      failure = %{commit_sha: "abc1234", failed_checks: [%{name: "specs"}], log_excerpt: "ERROR: specs failed", approved: false}
+
+      SymphonyElixir.PrWatchSupport.update_watch!("default", @issue.id, fn _none ->
+        %{facts: %SymphonyElixir.PrDecision.Facts{phase: :rework, ci: :red}, head_sha: "abc1234", qa_head_failure: failure}
+      end)
+
+      prompt = FirstTurnPrompt.build(rework, run_opts("run-host-rework", run_profile: %{kind: :rework}))
+      assert prompt =~ "CI failure:\n\nFailed checks: specs\nCommit SHA: abc1234"
+      assert prompt =~ "ERROR: specs failed"
+    end
+
     test "of red CI carries each failed check's read for the host's failed-check step, which cannot read GitHub" do
       ci_failure = %{commit_sha: "abc1234", failed_checks: [%{name: "tests"}], log_excerpt: "", approved: false}
       task = Task.async(fn -> HostRun.run(@issue, nil, run_opts("run-host-ci", ci_failure: ci_failure, run_profile: %{kind: :ci_fix})) end)

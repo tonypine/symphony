@@ -8,8 +8,10 @@ defmodule SymphonyElixir.QaVerification do
   (the prompt of `SymphonyElixir.QaAgent` and its playbook selection) runs on a host, through the
   runner's `ui_*` tools (`SymphonyElixir.RemoteRuns.QaPass`), from the user's point of view.
 
-  The run is only ever started on a green head (the orchestrator gates dispatch on the ticket's
-  recorded CI state) and its verdict is recorded bound to the head SHA it judged, then performed
+  The run starts whatever CI's state is: CI runs beside it and gates the merge, which needs both
+  green CI and a pass. Only a head red on a failure of its own is rerun or fixed first
+  (`SymphonyElixir.PrDecision`), and CI failing while the pass runs never ends it. Its verdict is
+  recorded bound to the head SHA it judged, then performed
   through the one writer, `SymphonyElixir.TransitionGuard`:
 
     * `pass` -> `Merging`
@@ -50,10 +52,16 @@ defmodule SymphonyElixir.QaVerification do
       `needs_dev_server` block on such a pass makes its blocked steps unprovable instead of filing a
       dev-server repair. A block that names its own cause (a person to ask, the ticket that covers
       it, a QA tool's own failure, the project's server) stays that block
-    * a `fail` or a block on a head the PR and CI watcher reads as rejected by CI (red checks, a
-      required check that never reported, a conflict with the base branch) -> `blocked` with the
+    * a `fail` on a head whose CI failed too -> `Rework` as any fail: the one rework run answers QA's
+      findings and is told the CI failure (`SymphonyElixir.PrWatch.ci_failure_for_run/2`)
+    * a block, or an `inconclusive` pass, on a head the PR and CI watcher reads as red on a failure of
+      its own, and any of the three on a head that conflicts with the base branch -> `blocked` with the
       component `ci`, the ticket left in `QA` for the watcher to route (a rerun, then CI Fix, or a
-      conflict fix): a CI or merge state is not a defect of the change, so it never goes to `Rework`
+      conflict fix)
+    * a pass on an earlier head of the pull request, when what was pushed since reaches no client QA
+      walks (`SymphonyElixir.QaPolicy.fix_decision/3`) and the plan has no open check only QA proves ->
+      carried to the new head and on to `Merging` with no session, its proofs kept; a push that does
+      reach one is walked again
     * a provider usage limit, or a model API the agent could not reach -> no verdict and no report:
       the run comes back as `{:error, {:usage_limited, info}}`, and the orchestrator holds it until
       the limit resets (SPEC §8.4.1)
@@ -230,24 +238,12 @@ defmodule SymphonyElixir.QaVerification do
   def qa_run?(_issue, _settings), do: false
 
   @doc """
-  Re-binds this module's carrying verdict — a `pass` — to `head`, so a mechanical CI Fix that pushed
-  a new commit leaves the pass valid on the head the ticket now has instead of invalidating it
-  (`SymphonyElixir.CiFix`). The ticket's newest `qa` verdict must be the pass: a newer `fail` or
-  `blocked` is the verdict, and nothing is carried.
-
-  Best-effort, like every ledger write, and a no-op when the pass already binds to `head` or there is
-  no head to bind it to.
+  Whether the ticket's newest `qa` verdict is a pass that judged another head than `head`: whether it
+  covers `head` too is for the QA state to decide (`SymphonyElixir.CiFix.return_state/5`).
   """
-  @spec carry_verdict(String.t() | nil, String.t() | nil, String.t() | nil) :: :ok
-  def carry_verdict(repo_key, issue_id, head) do
-    case latest_verdict(repo_key, issue_id) do
-      %{outcome: "pass", head_sha: judged} when is_binary(head) and judged != head ->
-        TicketSignals.record_verdict(repo_key, issue_id, @verdict_kind, head, "pass")
-        :ok
-
-      _no_carry ->
-        :ok
-    end
+  @spec passed_other_head?(String.t() | nil, String.t() | nil, String.t() | nil) :: boolean()
+  def passed_other_head?(repo_key, issue_id, head) do
+    is_binary(head) and match?(%{outcome: "pass", head_sha: judged} when judged != head, latest_verdict(repo_key, issue_id))
   end
 
   @doc """
@@ -286,10 +282,9 @@ defmodule SymphonyElixir.QaVerification do
   defp journey_for(_issue, label), do: %{source: "#{label}'s walkthrough and acceptance criteria", text: nil, steps: []}
 
   defp verify_change(issue, workspace, opts, settings, head, pr_url) do
-    if carried_pass?(issue, opts, head) do
-      carry(issue, opts, settings, head)
-    else
-      decide(issue, workspace, opts, settings, head, pr_url)
+    case pass_covering(issue, workspace, opts, settings, head) do
+      nil -> decide(issue, workspace, opts, settings, head, pr_url)
+      reason -> carry(issue, opts, settings, head, reason)
     end
   end
 
@@ -373,32 +368,72 @@ defmodule SymphonyElixir.QaVerification do
     end
   end
 
-  # A pass already valid on this head is the ticket's verdict, so no second QA run happens. That is
-  # how a mechanical CI Fix's return is carried forward: the lane re-binds the pass it carries to
-  # whatever head the repair left (`SymphonyElixir.CiFix.carry_verdict/5`), and this module carries
-  # the ticket on instead of verifying it again. The run/skip policy is not consulted: the pass
-  # already decided the journey, and the report says the pass was carried rather than re-earned.
-  defp carried_pass?(issue, opts, head) do
-    case verdict_for_head(repo_key(issue, opts), issue.id, head) do
-      %{outcome: "pass"} -> true
-      _none -> false
+  # Why a pass the ticket already has covers `head`, or nil when QA has to walk it. One on this very head
+  # does. So does the ticket's newest verdict when it is a pass on an earlier head and what was pushed
+  # since, by a CI Fix or a rework, reaches no client QA walks: the verdict and its proofs are QA's, and
+  # only a change of what they were taken on revokes them. A check only QA proves that is open (the plan
+  # was rewritten, a finding reopened it) is not covered by any earlier pass.
+  defp pass_covering(issue, workspace, opts, settings, head) do
+    repo_key = repo_key(issue, opts)
+
+    if match?(%{outcome: "pass"}, verdict_for_head(repo_key, issue.id, head)),
+      do: "QA already passed this head",
+      else: earlier_pass_covering(latest_verdict(repo_key, issue.id), issue, workspace, opts, settings, head)
+  end
+
+  defp earlier_pass_covering(%{outcome: "pass", head_sha: passed_head}, issue, workspace, opts, settings, head) when is_binary(passed_head) do
+    policy = Keyword.get(opts, :qa_policy, QaPolicy)
+    policy_opts = [workspace: workspace, repo_key: repo_key(issue, opts), sha: head, passed_head: passed_head]
+
+    with [] <- TicketJourney.owed_by_qa(issue),
+         {:keep, reason} <- policy.fix_decision(issue, settings, policy_opts) do
+      "QA passed #{short(passed_head)}, and the pushes since do not touch what it tested: #{reason}"
+    else
+      {:walk, reason} ->
+        Logger.info("QA walks #{issue_label(issue)} again head=#{head}: the pushes since its pass on #{passed_head} touch what it tested: #{reason}")
+        nil
+
+      [_ | _] ->
+        nil
     end
   end
 
-  defp carry(issue, opts, settings, head) do
-    Logger.info("QA carried the earlier pass for #{issue_label(issue)} head=#{head}; not verifying again")
-    publish_report(issue, opts, head, carried_outcome(), "Merging", false)
+  defp earlier_pass_covering(_verdict, _issue, _workspace, _opts, _settings, _head), do: nil
 
-    merge_entry(issue, opts, settings, :qa_pass, %{reason: "the earlier QA pass still covers this head", carried: true}, %{
+  defp short(head), do: String.slice(head, 0, 8)
+
+  # The pass is recorded on the head it now covers, so the next push is compared with that one. A merge
+  # a person already confirmed under this pass is not asked again.
+  defp carry(issue, opts, settings, head, reason) do
+    Logger.info("QA carried the earlier pass for #{issue_label(issue)} head=#{head}; not verifying again: #{reason}")
+    confirmed? = merge_confirmed?(issue, opts)
+    repo_key = repo_key(issue, opts)
+    # No run gave the carried verdict, so it names none.
+    if passed_other_head?(repo_key, issue.id, head), do: TicketSignals.record_verdict(repo_key, issue.id, @verdict_kind, head, "pass", %{carried: true, reason: reason})
+    publish_report(issue, opts, head, carried_outcome(reason), "Merging", false)
+
+    merge_entry(issue, opts, settings, :qa_pass, %{reason: "the earlier QA pass still covers this head", carried: true, confirmed: confirmed?}, %{
       recommendation: "the earlier QA pass still covers this head; ready to merge",
-      qa: "carried forward: QA already passed this change; the repair that followed was mechanical"
+      qa: "carried forward: #{reason}"
     })
   end
 
-  defp carried_outcome do
+  # Whether the ticket entered Merging since its newest QA pass.
+  defp merge_confirmed?(issue, opts) do
+    issue
+    |> qa_events(opts)
+    |> Enum.reverse()
+    |> Enum.find(&(entered_merging?(&1) or qa_verdict?(&1)))
+    |> then(&(&1 != nil and entered_merging?(&1)))
+  end
+
+  defp entered_merging?(%{type: type, payload: payload}), do: type == "phase.entered" and Map.get(payload, :to) == TransitionGuard.target(:qa_pass, %{})
+  defp qa_verdict?(%{type: type, payload: payload}), do: type == "verdict.recorded" and Map.get(payload, :kind) == @verdict_kind
+
+  defp carried_outcome(reason) do
     %{
       verdict: :pass,
-      summary: "carried forward: QA already passed this change; the repair that followed was mechanical and re-bound the pass to the new head",
+      summary: "carried forward: #{reason}",
       steps: [],
       findings: [],
       reason: nil,
@@ -966,10 +1001,10 @@ defmodule SymphonyElixir.QaVerification do
     end
   end
 
-  # A pass that did not get through on a head CI rejects says nothing about the change, so neither
-  # a fail nor a block of the environment is recorded: the head is the PR watcher's to route.
+  # QA's findings stand whatever CI says of the head: the ticket goes to Rework, whose run answers them
+  # and the CI failure together. Only a conflict with the base branch goes first, as the watcher's fix.
   defp fail(issue, opts, settings, head, outcome) do
-    case ci_rejection(issue, opts, head) do
+    case conflict_rejection(issue, opts, head) do
       nil -> fail_to_rework(issue, opts, settings, head, outcome)
       rejection -> ci_blocked(issue, opts, settings, head, outcome, rejection)
     end
@@ -1198,7 +1233,7 @@ defmodule SymphonyElixir.QaVerification do
   defp escalation_why(reason, false),
     do: "The last run ended with: #{PlainWords.scrub(reason)}. No QA tool reported a broken part of the QA environment, so the machine files no fix ticket for it."
 
-  defp escalation_recommendation(:merge), do: "QA can never prove these steps on this repo, so another run would end the same way; the review and CI already judged the change."
+  defp escalation_recommendation(:merge), do: "QA can never prove these steps on this repo, so another run would end the same way; the review judged the change and CI gates the merge."
 
   defp escalation_recommendation(:rework),
     do: "QA ended the same way after the last rerun you asked for, so one more run would likely end the same way. A rework can change what stops QA."
@@ -1211,26 +1246,34 @@ defmodule SymphonyElixir.QaVerification do
   defp issue_mention(%Issue{identifier: identifier, title: title}) when is_binary(identifier) and is_binary(title), do: "#{identifier} (#{PlainWords.scrub(title)})"
   defp issue_mention(issue), do: issue_label(issue)
 
-  # A head the PR and CI watcher reads as rejected by CI: its checks red, a required check that never
-  # reported, or a conflict with the base branch (which runs no workflow at all). A QA pass that did
-  # not get through there failed for a CI or merge state, not for the change's behaviour, and those
-  # cases are the watcher's own: a rerun, then CI Fix with the failed log (R22, R21), or a conflict
-  # fix (R14), each bounded. So the pass is recorded `blocked` with the component `ci`, its report is
-  # published, and the ticket stays in QA: the dispatch gate holds QA back on that head, and the
-  # watcher's next read routes it. No blocked attempt is spent and no fix ticket is filed. Only the
-  # watcher's record of this same head counts; with none, the outcome is applied as it is.
-  defp ci_rejection(issue, opts, head) do
+  # A head the PR and CI watcher reads as rejected by CI: red on a failure of its own, or in conflict
+  # with the base branch (which runs no workflow at all). A QA pass that reached no result there may owe
+  # that to the CI or merge state, and those cases are the watcher's own: a rerun, then CI Fix with the
+  # failed log (R22, R21), or a conflict fix (R14), each bounded. So the pass is recorded `blocked` with
+  # the component `ci`, its report is published, and the ticket stays in QA: the dispatch gate holds QA
+  # back on that head, and the watcher's next read routes it. No blocked attempt is spent and no fix
+  # ticket is filed. Any other reading of CI (a cancelled run, a check red on the base too) holds no QA
+  # pass back, so a block there is counted as any block. Only the watcher's record of this same head
+  # counts; with none, the outcome is applied as it is.
+  defp ci_rejection(issue, opts, head), do: issue |> watched_facts(opts, head) |> rejection()
+
+  defp conflict_rejection(issue, opts, head) do
+    case watched_facts(issue, opts, head) do
+      %{mergeable: :dirty} = facts -> rejection(facts)
+      _no_conflict -> nil
+    end
+  end
+
+  defp watched_facts(issue, opts, head) do
     case PrWatch.watch(issue.id, repo_key: repo_key(issue, opts)) do
-      %{head_sha: ^head, facts: facts} -> rejection(facts)
+      %{head_sha: ^head, facts: facts} -> facts
       _none_or_other_head -> nil
     end
   end
 
   defp rejection(%{mergeable: :dirty}), do: "the PR conflicts with its base branch, so CI cannot run on this head"
-  defp rejection(%{ci: :red, red_kind: :runner_failure, failing_check: check}), do: "the check #{check} failed on this head for its runner, not for the code"
-  defp rejection(%{ci: :red, failing_check: check}) when is_binary(check), do: "CI is red on this head: #{check} failed"
-  defp rejection(%{ci: :red}), do: "CI is red on this head"
-  defp rejection(%{ci: :required_missing}), do: "a required check never reported on this head"
+  defp rejection(%{ci: :red, red_kind: :failure, failing_check: check}) when is_binary(check), do: "CI is red on this head: #{check} failed"
+  defp rejection(%{ci: :red, red_kind: :failure}), do: "CI is red on this head"
   defp rejection(_facts), do: nil
 
   defp ci_blocked(issue, opts, settings, head, outcome, rejection) do
@@ -1291,7 +1334,7 @@ defmodule SymphonyElixir.QaVerification do
   # for a ticket with no repo key, which records none.
   defp qa_events(issue, opts) do
     with repo_key when is_binary(repo_key) <- repo_key(issue, opts),
-         events when is_list(events) <- RunStore.list_ticket_events(issue.id, types: ["verdict.recorded", "run.ended", "question.asked", "question.answered"]) do
+         events when is_list(events) <- RunStore.list_ticket_events(issue.id, types: ["verdict.recorded", "phase.entered", "run.ended", "question.asked", "question.answered"]) do
       events
     else
       _none -> []
@@ -1411,9 +1454,10 @@ defmodule SymphonyElixir.QaVerification do
   # The step into `Merging`. With the repo's manual review `on`, the verdict pauses the ticket where
   # it is on a Needs Decision hold carrying the summary and waits for a person's confirmation
   # (`SymphonyElixir.MergeConfirmation`); with it `off` — the default — the verdict moves the ticket
-  # as it always did. The gate itself is the guard's edge table, not a check here.
+  # as it always did, as does one a person confirmed before (`extra.confirmed`). The gate itself is
+  # the guard's edge table, not a check here.
   defp merge_entry(issue, opts, settings, signal, extra, parts) do
-    if TransitionGuard.confirmation_required?(signal, %{settings: settings}) do
+    if TransitionGuard.confirmation_required?(signal, %{settings: settings}) and not Map.get(extra, :confirmed, false) do
       confirm_merge(issue, opts, parts)
     else
       issue |> move(opts, settings, signal, extra) |> checks_open(issue, opts, settings, {signal, extra})
@@ -1702,9 +1746,8 @@ defmodule SymphonyElixir.QaVerification do
     TicketSignals.record(repo_key(issue, opts), issue.id, @verdict_kind, details)
   end
 
-  # The ticket's newest `qa` verdict, whatever head it judged: `carry_verdict/3` reads it to re-bind a
-  # carrying pass, and requires it to be the pass — a newer fail or blocked is the verdict and nothing
-  # is carried.
+  # The ticket's newest `qa` verdict, whatever head it judged: a pass is carried only while it is the
+  # newest, since a newer fail or blocked is the verdict.
   defp latest_verdict(repo_key, issue_id), do: List.first(Handoff.verdicts(repo_key, issue_id, @verdict_kind))
 
   # The newest verdict bound to `head`, or nil. `head` is the workspace's real head — an unreadable

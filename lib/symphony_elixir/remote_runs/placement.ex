@@ -16,7 +16,8 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   held (no `places_by_runs` in its report) takes the run back into the sandbox it lists however full
   it is, since that folder is the ticket's place there. A sandbox removed since
   (a `run.removed` that names that run: the ticket ended or started over) is nowhere any more, so
-  the ticket is placed afresh like any other: on the enrolled host of the kind with the most free
+  the ticket is placed afresh like any other: on the enrolled host of the kind with a free slot where
+  the run gets the most memory (`Places.run_memory_mb/2`, for Linux VMs), then the one with the most free
   slots, the oldest first on a tie, one that holds the pinned Claude Code before any that is still to
   fetch it. A run with a sandbox of its own (a pull request's run, whose
   sandbox is made for it and removed at its end) has no host to go back to, and is placed afresh too.
@@ -82,7 +83,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
 
   @doc """
   The host for the next run of `ticket` (`issue_id`) on a host of `host_kind`: the ticket's last
-  host while its sandbox is there, else the host of the kind with the most free slots. `:no_host`
+  host while its sandbox is there, else the host of the kind where it gets the most memory, then the most free slots. `:no_host`
   when no enrolled host that still reports takes runs of the kind (a host VM draining for its
   machine's new settings takes none), `:no_free_slot` when every one
   is full. Options: `now` (the time host reports are measured against, now by default) and
@@ -120,7 +121,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   The host for the next run of `ticket` among `entries`, tried in order
   (`SymphonyElixir.RepoManifest.placement/2`), with the host kind it was found for. The ticket's last
   host comes first while it still meets any entry (its sandbox is there), else the first entry with
-  a host that meets it and has a free slot, the roomiest of them; hosts that hold the pinned Claude Code
+  a host that meets it and has a free slot, the one that gives it the most memory; hosts that hold the pinned Claude Code
   (`SymphonyElixir.ClaudeCode.Release.ready_on?/1`) are tried for every entry before the others. A host meets an entry when it takes
   runs of the entry's kind and offers every capability the entry requires, its `vm_platform` (the
   machine's report: `hyperv`, `orbstack` or `none`) counted as one. `:no_free_slot` when hosts meet
@@ -718,10 +719,20 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
     {host, {free, reason}} =
       hosts
       |> Enum.map(&{&1, &1 |> Places.free(:ticket, held) |> less_job_before(&1, held, issue_id)})
-      |> Enum.max_by(fn {_host, {free, reason}} -> {free, nearness(reason)} end)
+      |> Enum.max_by(&room_rank(&1, held))
 
     if free > 0, do: {:ok, host.id}, else: {:error, named(reason, host)}
   end
+
+  defp room_rank({host, {free, _}}, held) when free > 0, do: {1, memory_rank(host, held), free}
+  defp room_rank({_host, {_full, reason}}, _held), do: {0, nearness(reason), 0}
+
+  # The runs of a Linux VM share its memory, so the one with fewer tickets on it gives a run more. A ticket's VM on a
+  # Mac has a size of its own whatever else runs there: the free slots alone tell those hosts apart.
+  defp memory_rank(%{last_report: %{"capacity" => %{"host_kind" => "linux"}}} = host, held),
+    do: Places.run_memory_mb(host, held)
+
+  defp memory_rank(_mac, _held), do: 0
 
   # A Mac's free places less the one of the job VM that jobs before the ticket in the queue wait for. The Mac holds
   # one job VM, so with one there they wait for no place.

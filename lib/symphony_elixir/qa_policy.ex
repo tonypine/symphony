@@ -13,6 +13,9 @@ defmodule SymphonyElixir.QaPolicy do
   (`SymphonyElixir.QaVerification`), so a skipped ticket never starts an agent and every skip is
   auditable in the ticket's ledger.
 
+  A pass is kept across a later push unless that push reaches the product: `fix_decision/3` reads the
+  push's own paths by the same decision, so a fix to a test or a CI file starts no second pass.
+
   A groomed ticket's plan can ask for QA itself: while a check only QA proves (`proof: qa` or
   `design`) is open, a `qa:skip` label or a docs-only diff does not skip the run
   (`SymphonyElixir.TicketJourney.owed_by_qa/1`); every enabled playbook runs then.
@@ -92,6 +95,54 @@ defmodule SymphonyElixir.QaPolicy do
     log_selection(issue, sha, decision, settings, selection)
     record_reach(issue, repo_key, {changed, sha}, decision, {settings, manifest})
     decision
+  end
+
+  @doc """
+  Whether a QA pass on `opts[:passed_head]` still covers the head `opts[:sha]`, for the pushes made in
+  between: `{:keep, reason}` when what they changed reaches no client QA walks, by the same decision
+  that sends a change to QA (`SymphonyElixir.QaAgent.Selection.decide_by_paths/4`), and
+  `{:walk, reason}` when it does or cannot be read. `opts` are those of `decide/3`.
+  """
+  @spec fix_decision(Issue.t(), map(), keyword()) :: {:keep, String.t()} | {:walk, String.t()}
+  def fix_decision(%Issue{} = issue, settings, opts) do
+    workspace = Keyword.fetch!(opts, :workspace)
+    sha = Keyword.fetch!(opts, :sha)
+    manifest = manifest(workspace, sha, Keyword.get(opts, :read_manifest, &RepoManifest.read/2))
+    selection = [live_server?: manifest != nil and RepoManifest.macos_app_needs_server?(manifest), manifest: manifest]
+
+    case fix_paths(workspace, Keyword.get(opts, :repo_key), {Keyword.fetch!(opts, :passed_head), sha}, opts) do
+      {:ok, []} ->
+        {:keep, "the pushes since changed nothing of their own"}
+
+      {:ok, paths} ->
+        case Selection.decide_by_paths(issue, paths, settings.auto_review, selection_opts(settings, selection)) do
+          {:skip, reason} -> {:keep, reason}
+          {:run, playbooks} -> {:walk, reached_reason(playbooks)}
+          {:run, _playbooks, reason} -> {:walk, reason}
+        end
+
+      {:error, reason} ->
+        {:walk, "the paths changed since QA's pass could not be read (#{format_reason(reason)})"}
+    end
+  end
+
+  # The paths the pushes between `passed_head` and `sha` changed themselves. The base branch may have
+  # been merged in between, whose changes are not the fix's: git merges the base commit `sha` holds into
+  # `passed_head` in memory, and what `sha` differs in from that is the fix's own. A file that merge
+  # conflicts in always differs, so a conflict's resolution counts as changed. `merge-tree` exits 1 on a
+  # conflict and names the tree on its first line either way.
+  defp fix_paths(workspace, repo_key, {passed_head, sha}, opts) do
+    git = Keyword.get(opts, :git, &default_git/2)
+    base = "origin/" <> Config.base_branch(repo_key)
+
+    with {merge_base, 0} <- git.(["merge-base", base, sha], workspace),
+         {merged, status} when status in [0, 1] <- git.(["merge-tree", "--write-tree", passed_head, String.trim(merge_base)], workspace),
+         tree = merged |> String.split("\n") |> hd() |> String.trim(),
+         {output, 0} <- git.(["diff", "--name-only", "--no-renames", tree, sha], workspace) do
+      {:ok, output |> String.split("\n", trim: true) |> Enum.map(&String.trim/1)}
+    else
+      {output, status} -> {:error, {:git_failed, status, to_string(output)}}
+    end
   end
 
   # The reach the decision read, kept on the ticket (`reach.traced`) for the later stages and the

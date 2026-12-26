@@ -2,7 +2,6 @@ defmodule SymphonyElixir.QaVerificationTest do
   use SymphonyElixir.TestSupport
   import SymphonyElixir.QaVerificationSupport
 
-  alias SymphonyElixir.CiFix
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Handoff
   alias SymphonyElixir.Linear.Issue
@@ -225,12 +224,9 @@ defmodule SymphonyElixir.QaVerificationTest do
       assert request =~ "QA: a deprecation warning shows"
     end
 
-    test "a pass the CI Fix lane re-bound to this head carries the ticket on without a second run" do
+    test "a pass already on this head carries the ticket on without a second run" do
       {workspace, head} = git_workspace!()
-
-      # A mechanical repair pushed this head; the lane re-binds the pass it carries to it.
-      :ok = put_verdict(@repo_key, @issue_id, "qa", "the-repaired-head", "pass")
-      assert :ok = CiFix.carry_verdict(@repo_key, @issue_id, "QA", head, settings!())
+      :ok = put_verdict(@repo_key, @issue_id, "qa", head, "pass")
 
       assert :ok = run(workspace, [])
 
@@ -238,8 +234,10 @@ defmodule SymphonyElixir.QaVerificationTest do
       assert_received {:memory_tracker_state_update, @issue_id, "Merging"}
       assert_received {:memory_tracker_comment, @issue_id, report}
       assert report =~ "**Verdict:** pass → Merging"
+      assert report =~ "carried forward: QA already passed this head"
 
-      assert [%{kind: "qa", head_sha: ^head, outcome: "pass"} | _] = verdicts()
+      # The verdict on record already covers the head: none is added.
+      assert [%{kind: "qa", head_sha: ^head, outcome: "pass"}] = verdicts()
 
       assert [%{name: "qa", details: %{signal: "qa_pass", target: "Merging", carried: true}} | _] =
                Handoff.signals(@repo_key, @issue_id)

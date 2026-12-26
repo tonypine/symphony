@@ -5123,10 +5123,10 @@ defmodule SymphonyElixir.Orchestrator do
   # An issue in any active phase waits until every blocker is terminal
   # (`Issue.blocked?/2`), a ticket with a hold waits for it to lift, and a `breakdown` parent waits
   # on its sub-issues (see `issue_held?/2`). The review flow parks a Code Review ticket whose repo has no reviewer
-  # enabled, and a Code Review or QA ticket whose head is not green yet: the reviewer and
-  # the QA agent only run on a green head. A `Merging` issue waits for CI after its landing run, or
-  # is landed by GitHub auto-merge. Symphony's own pause starts no pass at all; a repository's pause
-  # is the first gate of its candidates.
+  # enabled, and a Code Review or QA ticket the PR watcher holds back: the reviewer and the QA agent
+  # run beside CI, but not on a conflict, a branch about to be updated or, for QA, a failure to fix
+  # first. A `Merging` issue waits for CI after its landing run, or is landed by GitHub auto-merge.
+  # Symphony's own pause starts no pass at all; a repository's pause is the first gate of its candidates.
   defp dispatch_gate_closed(%Issue{} = issue, %State{} = state, active_states, terminal_states) do
     if candidate_issue?(issue, active_states, terminal_states) do
       pause_gate(issue, state, terminal_states) || flow_gate(issue, state) || taken_gate(issue, state) ||
@@ -12731,11 +12731,11 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   # A retry or a continuation passes the same review-flow gate as the poll (`review_flow_reason/2`'s
-  # reviewer and watcher parts): a Code Review or QA run starts only on a green, conflict-free head,
+  # reviewer and watcher parts): a Code Review or QA run starts only on the watcher's `dispatch`,
   # and with auto-merge on the PR and CI watcher lands a `Merging` issue without an agent, the
   # landing agent running only when its decision hands the PR to one
   # (`SymphonyElixir.PrWatch.dispatch_reason/2`). Without it, the continuation of a reviewer run
-  # that approved reads the ticket again, now in QA, and starts QA on a red head.
+  # that approved reads the ticket again, now in QA, and starts QA on a head a fix is owed on.
   defp flow_gated?(%Issue{} = issue) do
     if code_review_reviewer_disabled?(issue) or watch_gate_reason(issue) != nil do
       Logger.debug("Skipping dispatch; the review flow holds #{issue_context(issue)} back on its PR")
@@ -12746,7 +12746,7 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   # Why the PR and CI watcher's decision holds the issue's run back: a Code Review or QA run starts
-  # on a green, conflict-free head (the decision `dispatch`), and a `Merging` landing agent only when
+  # on a conflict-free head whatever CI says (the decision `dispatch`), and a `Merging` landing agent only when
   # the decision hands the PR to one. Nil in every other phase.
   defp watch_gate_reason(%Issue{} = issue) do
     case issue_repo_key(issue) do
@@ -12761,9 +12761,7 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # The reviewer run starts only on a green, conflict-free head (the PR watcher's `dispatch`). A
-  # verdict binds to the head it judged, so a verdict on a red head is not actionable; a head whose
-  # checks are still running, or that has none yet, is not green either.
+  # The reviewer run starts only on the PR watcher's `dispatch`: a conflict-free head, whatever CI says.
   defp code_review_head_blocked?(%Issue{} = issue) do
     code_review_issue?(issue) and watch_gate_reason(issue) != nil
   end
@@ -12814,7 +12812,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp ticket_ci_state(_issue), do: nil
 
-  # The QA run starts only on a green, conflict-free head, exactly as the reviewer run does.
+  # The QA run starts only on the PR watcher's `dispatch` too: CI runs beside it and gates the merge.
   defp qa_head_blocked?(%Issue{} = issue) do
     qa_issue?(issue) and watch_gate_reason(issue) != nil
   end
@@ -12839,7 +12837,7 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   # Records the no-dispatch event when a gate closed because a Code Review or QA
-  # ticket is held back (a head that is not green, or a repo with no reviewer); a no-op for every
+  # ticket is held back (by the watcher's decision, or a repo with no reviewer); a no-op for every
   # other blocked ticket.
   defp note_blocked_flow_head(%State{} = state, %Issue{} = issue) do
     cond do

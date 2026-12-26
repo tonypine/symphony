@@ -232,7 +232,9 @@ defmodule SymphonyElixir.TicketState do
   that called for each arrived, and `silent` the ticket's silence (`SymphonyElixir.PrWatch.SilentWait`),
   nil while something is under way or it waits with a reason. `protected_files` lists, for a head
   red only on a check a person clears (R18), the protected paths its PR changes, read once per
-  head; nil for any other head. `upkeep_failure` is the upkeep action GitHub refused on the last
+  head; nil for any other head. `qa_head_failure` is the CI failure of a red head QA is on or failed, as a run's prompt
+  renders it, which the rework run of a QA fail is told (`SymphonyElixir.PrWatch.ci_failure_for_run/2`);
+  nil for any other head. `upkeep_failure` is the upkeep action GitHub refused on the last
   read (`SymphonyElixir.PrDecision.upkeep/1`: its rule, kind, head, the error and when), nil when
   the read's upkeep had none. `stale_checks_noted` names the checks of a head whose signal says
   GitHub still reads them as running though they finished, so each is recorded once per head.
@@ -258,6 +260,7 @@ defmodule SymphonyElixir.TicketState do
           actions: [map()],
           silent: SymphonyElixir.PrWatch.SilentWait.t() | nil,
           protected_files: %{head_sha: String.t() | nil, paths: [String.t()]} | nil,
+          qa_head_failure: map() | nil,
           upkeep_failure: upkeep_failure() | nil,
           stale_checks_noted: %{head_sha: String.t() | nil, names: [String.t()]} | nil
         }
@@ -1294,6 +1297,12 @@ defmodule SymphonyElixir.TicketState do
   @spec verdicts(map()) :: [verdict()]
   def verdicts(record), do: record |> events(types: ["verdict.recorded"]) |> verdicts_in()
 
+  @doc "Whether the newest QA verdict on `head` is a `fail`: its findings are the next run's to answer."
+  @spec qa_failed?(map(), String.t() | nil) :: boolean()
+  def qa_failed?(record, head) do
+    is_binary(head) and match?(%{outcome: "fail"}, record |> verdicts() |> Enum.find(&(&1.kind == "qa" and &1.head_sha == head)))
+  end
+
   @doc """
   The verdicts `events` (oldest first) record, newest first: each machine `verdict.recorded` of a
   verdict (`SymphonyElixir.TicketSignals.record_verdict/7`), bound to the head it judged, with the
@@ -1543,6 +1552,7 @@ defmodule SymphonyElixir.TicketState do
       actions: watch |> Map.get(:actions) |> maps() |> Enum.take(5),
       silent: normalize_silent(Map.get(watch, :silent)),
       protected_files: normalize_protected_files(Map.get(watch, :protected_files)),
+      qa_head_failure: map_or_nil(Map.get(watch, :qa_head_failure)),
       upkeep_failure: normalize_upkeep_failure(Map.get(watch, :upkeep_failure)),
       stale_checks_noted: Map.get(watch, :stale_checks_noted)
     }

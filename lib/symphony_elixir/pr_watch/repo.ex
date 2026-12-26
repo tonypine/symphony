@@ -1311,6 +1311,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
     read = read |> Attempts.settle(attempts, settings.ci.merging_wait_timeout_ms, now) |> Attempts.act_before_run_ends(attempts, settings.ci)
     facts = Fetch.facts(Map.merge(ticket, Attempts.facts(attempts, read, settings.ci, now)), read)
     fix = settle_fix(carried(previous, :fix, @no_fix), facts)
+    known_failure = carried(previous, :qa_head_failure, nil)
 
     ctx = %{
       repo_key: state.repo_key,
@@ -1325,6 +1326,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
       links: entry.links
     }
 
+    qa_head_failure = qa_head_failure(Map.merge(ctx, %{attempts: attempts, applied: applied}), entry, known_failure)
     {upkept, upkeep_failure, attempts, applied} = upkeep(ctx, attempts, applied, entry, state)
 
     case decide(facts, entry) do
@@ -1346,7 +1348,8 @@ defmodule SymphonyElixir.PrWatch.Repo do
           attempts: attempts,
           fix: result.fix,
           links: result.links,
-          protected_files: protected_files
+          protected_files: protected_files,
+          qa_head_failure: qa_head_failure
         }
 
       :none ->
@@ -1360,10 +1363,44 @@ defmodule SymphonyElixir.PrWatch.Repo do
           attempts: attempts,
           fix: fix,
           links: entry.links,
-          protected_files: protected_files
+          protected_files: protected_files,
+          qa_head_failure: qa_head_failure
         }
     end
   end
+
+  # The CI failure of a head QA is on or failed, read once per head and kept: a QA fail sends the ticket to
+  # Rework, whose run may start before the next read and answers the failure too
+  # (`SymphonyElixir.PrWatch.ci_failure_for_run/2`). A log GitHub won't give leaves the failed checks named without it.
+  defp qa_head_failure(%{facts: %{ci: :red, red_kind: kind}, read: %{head_sha: head} = read} = ctx, entry, known) when kind in [:failure, :run_in_progress] do
+    cond do
+      not qa_head?(entry, head) ->
+        nil
+
+      match?(%{commit_sha: ^head}, known) and same_failed_checks?(known, read) ->
+        known
+
+      true ->
+        case Apply.ci_failure(ctx) do
+          {:ok, failure} ->
+            failure
+
+          {:error, reason} ->
+            Logger.warning("PR watch could not read the failed log of the head QA is on issue_id=#{entry.issue.id} issue_identifier=#{entry.issue.identifier} head_sha=#{head}: #{inspect(reason)}")
+            {:ok, failure} = Apply.ci_failure(%{ctx | read: Map.put(read, :failed_log, %{excerpt: "", error: nil})})
+            failure
+        end
+    end
+  end
+
+  defp qa_head_failure(_ctx, _entry, _known), do: nil
+
+  defp qa_head?(%{phase: :qa}, _head), do: true
+  defp qa_head?(%{phase: :rework, record: %{} = record}, head), do: TicketState.qa_failed?(record, head)
+  defp qa_head?(_entry, _head), do: false
+
+  # A check that failed since, in a workflow run still going, is read too.
+  defp same_failed_checks?(known, read), do: Enum.map(known.failed_checks, & &1.name) == read.failed_checks |> Fetch.failures() |> Enum.map(& &1.name)
 
   # The upkeep the facts call for (`SymphonyElixir.PrDecision.upkeep/1`), applied before the flow
   # decision on the same read, which it never changes: each action's attempts and ledger carry into
@@ -1484,13 +1521,15 @@ defmodule SymphonyElixir.PrWatch.Repo do
   defp stay(%{stay: stay}) when is_atom(stay) and not is_nil(stay), do: stay
   defp stay(previous), do: previous.facts.phase
 
-  # Code Review's judgement of the head the read found, from its newest verdict on that head: in Code
-  # Review whether it approved, in Rework whether its changes verdict stands. A new head has no verdict
-  # until a CI Fix or the upkeep's update carries the approval to it.
+  # The judgement of the head the read found, from the newest verdict on that head: in Code Review
+  # whether it approved, in Rework whether its changes verdict or a QA fail stands. A new head has no
+  # verdict until a CI Fix or the upkeep's update carries the approval to it.
   defp review(%{phase: :code_review}, _head, true), do: :approved
 
   defp review(%{phase: phase, record: %{} = record}, head, _carried?) when phase in [:code_review, :rework] and is_binary(head) do
-    review_of(phase, code_review_verdict(record, head))
+    if phase == :rework and TicketState.qa_failed?(record, head),
+      do: :changes_requested,
+      else: review_of(phase, code_review_verdict(record, head))
   end
 
   defp review(_entry, _head, _carried?), do: :pending

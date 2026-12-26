@@ -1,7 +1,7 @@
 ### Playbook: android_app
 
 Use the Android app the way a user would and judge what is on screen, not what the code says.
-Do not run the project's test suite, `make all`, coverage or static analysis: CI already ran them.
+Do not run the project's test suite, `make all`, coverage or static analysis: CI runs them.
 The `android-appium` adapter boots the emulator in your sandbox and installs the product's app;
 drive it with `{{tool:ui_start_app}}`, `{{tool:ui_look}}`, `{{tool:ui_find}}`, `{{tool:ui_click}}`, `{{tool:ui_type}}`. `{{tool:ui_stop_app}}` stops
 it; `{{tool:ui_look}}` takes a picture with the screen's element tree; `{{tool:ui_find}}` asks the app itself for
