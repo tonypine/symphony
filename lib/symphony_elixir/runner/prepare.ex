@@ -505,7 +505,7 @@ defmodule SymphonyElixir.Runner.Prepare do
   addresses reach it; one that failed for the sandbox's memory says so
   (`SymphonyElixir.Runner.MemoryKills`). Answers a runner of the shape `t:SymphonyElixir.TestRunner.command_runner/0`.
   `added` reads the runtimes added so far (default `SymphonyElixir.Runner.Runtimes.added/1`), and `agent_socket` is the
-  host agent's, which says how many runs share the host's memory.
+  host agent's, which says what of the host's memory is guaranteed to the run.
   """
   @spec command_runner(Toolchain.t() | nil, step_command(), (-> added_runtimes()), Path.t() | nil) ::
           SymphonyElixir.TestRunner.command_runner()

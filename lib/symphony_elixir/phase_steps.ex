@@ -69,7 +69,8 @@ defmodule SymphonyElixir.PhaseSteps do
   as the step's output and, when a failure came back, ends the step `paused` on a Question before
   any code is written. A step that runs only that holds on to the run's slot. The failed-check
   command of a CI Fix run (`Phases.failed_check_command/0`, `SymphonyElixir.PhaseSteps.FailedCheck`)
-  runs again what failed on GitHub, read from the check's own result, running its shell lines
+  runs again what failed on GitHub: the test runners the repository's manifest names for the check
+  (`ci[].test_runners`), else what the check's own result names, its shell lines
   through the step's runner; a run sent for no failed check skips it. The End-to-end tests command
   (`Phases.e2e_tests_command/0`, `SymphonyElixir.PhaseSteps.EndToEndTests`) runs the end-to-end
   suites of the products the change touches, those that need the desktop as the host's desktop
@@ -227,7 +228,8 @@ defmodule SymphonyElixir.PhaseSteps do
   hears the step start and end (`on_step`), on an agent step the lines of its turns so far
   (`transcript_lines`) and where its answer goes (`answer_dir`, `answer_path/2`), the walk's own
   commands (`builtins`), and on a CI Fix run the red head's failure it was sent for (`ci_failure`),
-  the merge conflict it was sent for (`pr_conflict`), how a heavy step waits for its turn on the host
+  the merge conflict it was sent for (`pr_conflict`) and the files that conflicted (`conflicted_files`, none when
+  they are not known: the related tests are then the whole branch's), how a heavy step waits for its turn on the host
   (`heavy_steps`, given the step's name and what runs it), what starts the services a test runner needs
   (`start_test_services`; a run on a host has one), its pull request (`pr_url`), which the
   failed-check step reads, and whether a step that failed now ends the run instead of going back to an
@@ -253,6 +255,7 @@ defmodule SymphonyElixir.PhaseSteps do
           optional(:answer_dir) => Path.t() | nil,
           optional(:ci_failure) => map() | nil,
           optional(:pr_conflict) => map() | nil,
+          optional(:conflicted_files) => [String.t()] | nil,
           optional(:pr_url) => String.t() | nil,
           optional(:failed_check_opts) => keyword(),
           optional(:manifest) => RepoManifest.t() | nil,
@@ -669,9 +672,9 @@ defmodule SymphonyElixir.PhaseSteps do
   defp clean_head(%{changes: %{head: head, clean: true}}) when is_binary(head), do: head
   defp clean_head(_context), do: nil
 
-  # A step of the central list skips as the repository's manifest says (`StepList.skip_reason/4`)
-  # when none of its box's entries applies to the changed files. With no manifest, a step that runs
-  # the manifest's commands has none to run.
+  # A step of the central list skips when the run kind's list says so or, as the repository's manifest
+  # says, when none of its box's entries applies to the changed files (`StepList.skip_reason/4`).
+  # With no manifest, a step that runs the manifest's commands has none to run.
   defp skip_reason(step, context) do
     cond do
       reason = manifest_skip_reason(step, context) -> reason
@@ -681,7 +684,7 @@ defmodule SymphonyElixir.PhaseSteps do
   end
 
   defp manifest_skip_reason(%ListStep{} = step, %{manifest: %RepoManifest{} = manifest} = context),
-    do: StepList.skip_reason(step, manifest, context.changes.existing, manifest_opts(step, context))
+    do: StepList.skip_reason(step, manifest, files_for(step, context), manifest_opts(step, context))
 
   defp manifest_skip_reason(%ListStep{} = step, context), do: if(commands(step, context) == [], do: @no_manifest)
   defp manifest_skip_reason(_step, _context), do: nil
@@ -690,6 +693,13 @@ defmodule SymphonyElixir.PhaseSteps do
   # Called only with the run's manifest; its end-to-end suites' files are no source of the related tier.
   defp manifest_opts(_step, %{manifest: %RepoManifest{} = manifest} = context),
     do: [host: Map.fetch!(context, :host), workspace: Path.expand(context.workspace), e2e_test_files: StepList.e2e_test_files(manifest)]
+
+  # The files a step of the central list runs for: the ones the branch changes. In a run sent for a merge conflict
+  # whose conflicted files are known (`conflicted_files`), the related tests are those files' alone, and the changed
+  # tests take in a conflicted test file that ended as the base branch has it, which the branch no longer changes.
+  defp files_for(%ListStep{tier: :related}, %{conflicted_files: [_ | _] = files}), do: files
+  defp files_for(%ListStep{tier: :changed}, %{conflicted_files: [_ | _] = files, changes: changes}), do: Enum.uniq(changes.existing ++ files)
+  defp files_for(_step, context), do: context.changes.existing
 
   @test_steps ~w(tests_last_failures tests_changed tests_related tests_wider)
 
@@ -733,7 +743,7 @@ defmodule SymphonyElixir.PhaseSteps do
   defp commands(%ListStep{id: id}, _context) when is_map_key(@own_commands, id), do: [Map.fetch!(@own_commands, id)]
 
   defp commands(%ListStep{} = step, %{manifest: %RepoManifest{} = manifest} = context),
-    do: StepList.command_lines(step, manifest, context.changes.existing, manifest_opts(step, context))
+    do: StepList.command_lines(step, manifest, files_for(step, context), manifest_opts(step, context))
 
   defp commands(%ListStep{}, _context), do: []
 
@@ -828,11 +838,12 @@ defmodule SymphonyElixir.PhaseSteps do
   # still in the output the step returns (`@output_max_bytes`).
   defp kept(text), do: text |> IO.iodata_to_binary() |> String.replace_invalid() |> CommandOutput.keep_head_and_tail(@failed_command_max_bytes)
 
-  # What Symphony's own commands say is short, and all of it in the prompt.
+  # What Symphony's own commands say is short, and all of it in the prompt. One that kept a test runner's
+  # whole output says so itself (`FailedCheck`).
   defp put_whole_output(details, output, command, context) do
     if command in [Phases.findings_command(), Phases.checks_command()] or is_map_key(Map.get(context, :builtins, %{}), command),
       do: details,
-      else: Map.put(details, :whole_output, output)
+      else: Map.put_new(details, :whole_output, output)
   end
 
   # A command of Symphony's own may say more of how it ended than its output (the End-to-end tests
@@ -846,9 +857,30 @@ defmodule SymphonyElixir.PhaseSteps do
       command == Phases.findings_command() -> read_findings(context)
       command == Phases.checks_command() -> read_checks(context)
       command == Phases.e2e_tests_command() -> Map.get(context, :e2e_tests, &EndToEndTests.run/3).(context, timeout_ms, &runner(context).(&1, env, &2))
-      command == Phases.failed_check_command() -> FailedCheck.run(context, timeout_ms, &runner(context).(&1, env, &2))
+      command == Phases.failed_check_command() -> FailedCheck.run(context, timeout_ms, &runner(context).(&1, env, &2), &run_test_runner(&1, context, env, &2))
       builtin = Map.get(Map.get(context, :builtins, %{}), command) -> builtin.(context)
       true -> runner(context).(command, env, timeout_ms)
+    end
+  end
+
+  # All the tests of the manifest's test runner `name` that the workspace holds, for the failed-check step
+  # (`t:FailedCheck.run_test_runner/0`).
+  defp run_test_runner(name, context, env, timeout_ms) do
+    toolchain = toolchain(context)
+    only_runner = %{toolchain | tests: Enum.filter(toolchain.tests, &(&1["name"] == name))}
+    deadline_ms = System.monotonic_time(:millisecond) + timeout_ms
+    opts = [start_services: Map.get(context, :start_test_services)] ++ box_opts(nil, context, env, deadline_ms)
+
+    with {:ok, listed} <- git(~w(ls-files --cached --others --exclude-standard -z), context),
+         {:ok, outcome} <- TestRunner.run(only_runner, :changed, String.split(listed, <<0>>, trim: true), opts) do
+      case tests_result(outcome) do
+        {:passed, report, details} -> {:passed, report <> Map.get(details, :reason, "")}
+        {:failed, report, details} -> {:failed, report, details}
+        {:no_result, report, _whole} -> {:no_result, report, StepSentence.tests(outcome)}
+      end
+    else
+      {:empty, _tier} -> {:no_result, "", "no test of it runs on this host"}
+      {:error, said} -> {:no_result, "", "git could not list the test files: #{said}"}
     end
   end
 
@@ -858,7 +890,7 @@ defmodule SymphonyElixir.PhaseSteps do
   # out) with no finding ends it with no result: the code is not at fault.
   defp run_box(%ListStep{box: box, tier: tier} = step, context, env, deadline_ms) when box in [:tests, :wider] do
     opts = [start_services: Map.get(context, :start_test_services)] ++ box_opts(step, context, env, deadline_ms)
-    {:ok, outcome} = TestRunner.run(toolchain(context), tier, context.changes.existing, opts)
+    {:ok, outcome} = TestRunner.run(toolchain(context), tier, files_for(step, context), opts)
 
     with {:failed, report, %{failed_files: _files} = details} <- tests_result(outcome),
          do: {:failed, report, put_failed_tests(details, outcome, context)}
@@ -1610,7 +1642,7 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp restarted(:mid_step) do
     [
-      "- This run was cut off while this step's turn was under way (Symphony, or the machine it ran on, restarted), and it goes on from where it stopped. " <>
+      "- This run was cut off while this step's turn was under way (Symphony, or the machine it ran on, restarted, or that machine ran out of memory), and it goes on from where it stopped. " <>
         "What the turn had running (servers, commands) is gone. " <>
         "When this session remembers the turn, go on from where it was; otherwise read the workspace and the ticket's history first. " <>
         "Do not redo what is already done: the steps before this one are done, and your changes in the workspace are kept."
@@ -1619,7 +1651,7 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp restarted(:between_steps) do
     [
-      "- This run was cut off between its steps (Symphony, or the machine it ran on, restarted), and it goes on from this step. " <>
+      "- This run was cut off between its steps (Symphony, or the machine it ran on, restarted, or that machine ran out of memory), and it goes on from this step. " <>
         "The steps before it are done (the ticket's history holds them), and the workspace is kept: do not redo them."
     ]
   end
@@ -1920,7 +1952,7 @@ defmodule SymphonyElixir.PhaseSteps do
   @doc """
   The step a new run of `context`'s ticket goes on at because the ticket's last run was cut off while
   it was under way: Symphony restarted (an update's restart, a plain Restart, or Update Now Anyway;
-  TP-1590), or the host it ran on did (a power cut) and the new run goes to the same host. The
+  TP-1590), or the host it ran on did (a power cut) or stopped it for memory, and the new run goes to the same host. The
   ticket's newest step event (`step.started`, `step.completed`), with no phase change since
   (`phase.entered`, `ticket.moved`), must be a run's that the restart interrupted
   (`c:SymphonyElixir.PhaseSteps.StepSink.find_interrupted_run/2`) in the phase the ticket is in now; else nil,

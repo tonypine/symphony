@@ -546,7 +546,10 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
     test "a start its host refused for good schedules no retry, counts no attempt, and runs the next pass at once" do
       pid = start_orchestrator(:HostRefused)
       hold = {:start_refused, "linux-vm", "run.start for run run-held carries the runner for \"linux-amd64\", this host runs linux-arm64"}
-      before = System.monotonic_time(:millisecond)
+      # The next poll is an hour away, so only a pass asked for at once, which may have run before the state is read
+      # and set its own next poll, brings it nearer.
+      far_poll_at = System.monotonic_time(:millisecond) + 3_600_000
+      :sys.replace_state(pid, &%{&1 | next_poll_due_at_ms: far_poll_at, cycle_requested: false})
 
       log = send_down(pid, "run-held", "In Progress", {:shutdown, {:host_held, hold}})
       state = :sys.get_state(pid)
@@ -559,7 +562,7 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       # the state is read.
       assert RunStore.list_retries(@repo_key) == []
       # The next pass reads the dispatch gate at once, not after a backoff.
-      assert state.next_poll_due_at_ms <= before + 1_000 or state.cycle_requested
+      assert state.cycle_requested or state.next_poll_due_at_ms < far_poll_at
 
       assert [{"run.ended", %{run_id: "run-held", exit: "held: host linux-vm refuses its runs: " <> _why, counted: false}}] =
                ticket_events(@repo_key, @issue_id, "run.ended")
@@ -931,7 +934,11 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
     end
   end
 
-  for {cut_off, exit} <- [host_restarted: "cut off: its host restarted", symphony_unreachable: "cut off: its host could not reach Symphony"] do
+  for {cut_off, exit} <- [
+        host_restarted: "cut off: its host restarted",
+        out_of_memory: "cut off: its host ran out of memory for its runs",
+        symphony_unreachable: "cut off: its host could not reach Symphony"
+      ] do
     test "runs cut off by #{cut_off} count no try and no dispatch, ask nobody, and are followed at once" do
       :ok = RunStore.clear()
       pid = start_orchestrator(:"CutOffUncounted_#{unquote(cut_off)}")

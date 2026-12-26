@@ -13,7 +13,8 @@ defmodule SymphonyElixir.StepList.Step do
   slow format and lint checks, `:generated`, `:tests`, `:wider`)
   and, for the tests, to a tier (`tier`, `SymphonyElixir.TestRunner.tier/0`), and runs the
   manifest's commands for it. A machine step with no box is one of Symphony's own (`prepare`,
-  `findings`, `e2e_tests`, `failed_check`, `plan_checks`).
+  `findings`, `e2e_tests`, `failed_check`, `plan_checks`). One with a `skip_reason` never runs in the
+  run kind's list: it keeps its place there and ends skipped, saying why.
   """
 
   @enforce_keys [:id, :title, :mode]
@@ -30,7 +31,8 @@ defmodule SymphonyElixir.StepList.Step do
             model: nil,
             effort: nil,
             session: nil,
-            repeat: nil
+            repeat: nil,
+            skip_reason: nil
 
   @typedoc "A box of the manifest a machine step runs: `:fast` is the fast format and lint entries, `:types` the types box with the slow ones."
   @type box :: :fast | :types | :generated | :tests | :wider
@@ -49,12 +51,13 @@ defmodule SymphonyElixir.StepList.Step do
           model: String.t() | nil,
           effort: String.t() | nil,
           session: String.t() | nil,
-          repeat: String.t() | nil
+          repeat: String.t() | nil,
+          skip_reason: String.t() | nil
         }
 
   @boxes Map.new(~w(fast types generated tests wider)a, &{Atom.to_string(&1), &1})
   @tiers Map.new(~w(last_failures changed related wider)a, &{Atom.to_string(&1), &1})
-  @fields Map.new(~w(id title mode prompt answer timeout_ms on_fail no_result_limit model effort session repeat)a, &{Atom.to_string(&1), &1})
+  @fields Map.new(~w(id title mode prompt answer timeout_ms on_fail no_result_limit model effort session repeat skip_reason)a, &{Atom.to_string(&1), &1})
 
   @doc """
   The step `encoded` names, as a run spec carries it (`SymphonyElixir.RemoteRuns.RunSpec`): string

@@ -53,10 +53,14 @@ const (
 // (docker update); each service is also held to servicePIDs processes.
 // images are the ones the ticket's run may start: a request naming another is refused before
 // anything is pulled, unless it adds a service from Docker Hub (Add).
+// controlGroup is the folder of the sandbox's control group, on a host whose runs share its memory.
 type appServices struct {
-	ticket string
-	limits sandbox.Limits
-	images *serviceImages
+	ticket       string
+	limits       sandbox.Limits
+	images       *serviceImages
+	controlGroup string
+	// ownMemory: the sandbox is outside runsSlice, and so are its services, which use its part.
+	ownMemory bool
 }
 
 // serviceImages are the app-service images a ticket's run may start: those its spec names
@@ -134,9 +138,8 @@ type ticketServices struct {
 }
 
 func (t ticketServices) now() appServices {
-	t.driver.agentMu.Lock()
-	defer t.driver.agentMu.Unlock()
-	return appServices{ticket: t.ticket, limits: t.driver.limits[t.ticket], images: t.driver.serviceImages[t.ticket]}
+	services, _ := t.driver.heldServices(t.ticket)
+	return services
 }
 
 func (t ticketServices) Start(ctx context.Context, services []uisession.Service) error {
@@ -284,19 +287,6 @@ func (s appServices) servicesHeldMB(ctx context.Context, running []string, count
 	return min(limitsMB, max(usedMB+memoryMarginMB, limitsMB-memoryMarginMB))
 }
 
-// servicesMemoryMB is what the services the sandbox runs hold of its slot together, in MB.
-func (s appServices) servicesMemoryMB(ctx context.Context) (int, error) {
-	names, err := s.runningNames(ctx)
-	if err != nil || len(names) == 0 {
-		return 0, err
-	}
-	share, err := s.serviceLimits(len(names))
-	if err != nil {
-		return 0, err
-	}
-	return s.servicesHeldMB(ctx, names, len(names), share), nil
-}
-
 // runningNames are the names of the ticket's service containers, in order.
 func (s appServices) runningNames(ctx context.Context) ([]string, error) {
 	running, err := s.running(ctx)
@@ -341,10 +331,17 @@ func (s appServices) serviceLimits(count int) (sandbox.Limits, error) {
 	return sandbox.Limits{CPUs: cpus, MemoryMB: memory, MemoryReservationMB: min(memory, int(float64(s.limits.MemoryReservationMB)*serviceShare)/count)}, nil
 }
 
-// limitSandbox sets the running sandbox's CPUs and memory to limits.
+// limitSandbox sets the running sandbox's CPUs and memory to limits. Beside other runs it ends whole when the system ends
+// a process of it for memory, so its ticket's next run does the step again; alone, only the process ends, as no other run
+// will leave it more, and the step says so.
 func (s appServices) limitSandbox(ctx context.Context, limits sandbox.Limits) error {
 	if _, err := run(ctx, nil, nil, append([]string{"update"}, append(limitArgs(limits), containerName(s.ticket))...)...); err != nil {
 		return fmt.Errorf("sizing the sandbox beside its app services: %w", err)
+	}
+	if s.limits.GoingRuns > 0 {
+		if err := setStopsWhole(s.controlGroup, s.limits.GoingRuns > 1); err != nil {
+			return fmt.Errorf("having the sandbox end whole for memory: %w", err)
+		}
 	}
 	return nil
 }
@@ -368,6 +365,9 @@ func (s appServices) runArgs(service uisession.Service, limits sandbox.Limits) [
 		"--security-opt", "no-new-privileges",
 	}
 	args = append(args, limitArgs(limits)...)
+	if !s.ownMemory {
+		args = append(args, groupArgs(limits)...)
+	}
 	args = append(args, "--pids-limit", strconv.Itoa(servicePIDs))
 	names := make([]string, 0, len(service.Env))
 	for name := range service.Env {

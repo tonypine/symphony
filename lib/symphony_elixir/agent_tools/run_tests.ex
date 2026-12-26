@@ -17,7 +17,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   track yet runs as any other. `tests` are single tests, each a `file` and the `name` `list_tests`
   gives it (`SymphonyElixir.TestRunner.run_picked/3`): a name the file does not hold is refused with the
   ones it does, and so is a test its runner cannot run alone. A call names at most #{@max_files} files
-  and tests: the full suite is the step list's and CI's.
+  and tests: the full suite is CI's.
 
   ## When a file or a test runs again
 
@@ -150,7 +150,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
           "A new test file runs like any other, also before you commit it. A test that passes alone does not count as its file's pass: run the whole file before you end the step. " <>
           "For a new kind of test file, which no test runner of the repository's manifest takes yet, give `runner` too: Symphony runs the file with it and, once a test passed or failed, writes it to .symphony/manifest.yml for later calls and runs. " <>
           "To prove a flaky test fixed, give `repeat`: it stops at the first repeat that fails and names it. " <>
-          "At most #{@max_files} files and tests a call: the step list and CI run the full suite. Each result is recorded on the ticket as `tests.ran`.",
+          "At most #{@max_files} files and tests a call: CI runs the full suite. Each result is recorded on the ticket as `tests.ran`.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -538,7 +538,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   defp some_asked(files, tests) when length(files) + length(tests) > @max_files do
     refusal(
       "too_many_files",
-      "{{tool:run_tests}} takes at most #{@max_files} files and tests a call, and this one names #{length(files) + length(tests)}. Run the tests of what you changed: the step list and CI run the full suite."
+      "{{tool:run_tests}} takes at most #{@max_files} files and tests a call, and this one names #{length(files) + length(tests)}. Run the tests of what you changed: CI runs the full suite."
     )
   end
 

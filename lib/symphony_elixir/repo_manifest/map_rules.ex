@@ -9,7 +9,8 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
     * ids are unique across parts and scenarios, and every reference resolves: `uses`, `runs_in`,
       `ships_with`, `catalogs`, `stand_in`, a connection's ends, a scenario's `covers` (a part, or
       a `from>to` that is a connection), `shared[].reaches`, `ci[].parts` and
-      `services[].required_by[].parts`; a service a test runner names (`toolchain.tests[].services`) is one of `services`;
+      `services[].required_by[].parts`; a service a test runner names (`toolchain.tests[].services`) is one of `services`,
+      and a test runner a check names (`ci[].test_runners`) is the `name` of one of `toolchain.tests`;
     * a part's `ui` keys and `build[].platform` are among its `platforms` (when it names any), and
       its UI adapter drives that platform;
     * a `ui` entry's `target.build` is one of the part's `app.builds` and leaves an `artifact`, and
@@ -68,6 +69,7 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
         scenario_problems(indexed(document["scenarios"]), by_id, connection_names(document)) ++
         reach_problems(document, by_id) ++
         test_service_problems(document) ++
+        check_test_runner_problems(document) ++
         app_id_problems(parts) ++
         same_paths(parts)
 
@@ -376,6 +378,15 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
 
     for {runner, index} <- indexed(get_in(document, ["toolchain", "tests"])), name <- runner["services"] || [], name not in declared do
       "#/toolchain/tests/#{index}/services: the test runner #{runner["name"] || runner["tool"]} needs #{name}, which `services` does not declare (#{listed}); declare it there or take it out"
+    end
+  end
+
+  defp check_test_runner_problems(document) do
+    declared = for {%{"name" => name}, _index} <- indexed(get_in(document, ["toolchain", "tests"])), do: name
+    listed = if declared == [], do: "none is declared with a name", else: "the ones declared: #{Enum.join(declared, ", ")}"
+
+    for {check, index} <- indexed(document["ci"]), name <- check["test_runners"] || [], name not in declared do
+      "#/ci/#{index}/test_runners: the check #{check["name"]} names #{name}, which is no test runner's name in toolchain.tests (#{listed}); name one of them or take it out"
     end
   end
 

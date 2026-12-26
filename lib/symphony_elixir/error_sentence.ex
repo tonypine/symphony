@@ -20,6 +20,7 @@ defmodule SymphonyElixir.ErrorSentence do
 
   alias SymphonyElixir.AgentRunner.RunFailedError
   alias SymphonyElixir.Dispatch.HostHold
+  alias SymphonyElixir.Runner.MemoryKills
   alias SymphonyElixir.{TokenBudget, UsageLimit}
 
   @max_length 140
@@ -188,6 +189,8 @@ defmodule SymphonyElixir.ErrorSentence do
   defp sentence({:host_run_ended, outcome, _error}, context), do: host_run_ended(outcome, host(context), run_finished(context))
   defp sentence({:host_restarted, _error}, context), do: "#{capitalized(host(context))} restarted under the run, and the next run goes on from where it stopped."
 
+  defp sentence({:out_of_memory, _error}, context), do: out_of_memory(host(context), run_finished(context)) <> "."
+
   defp sentence({:symphony_unreachable, _error}, context),
     do: "#{capitalized(host(context))} could not reach Symphony for too long, so the run was interrupted, and the next run goes on from where it stopped."
 
@@ -325,13 +328,22 @@ defmodule SymphonyElixir.ErrorSentence do
   defp lost("runner_unreached", host, _run_finished), do: "The runner on #{host} never reached Symphony."
   defp lost("runner_ended", host, run_finished), do: "The runner on #{host} stopped before it reported" <> runner_status(run_finished) <> "."
   defp lost("runner_gone", host, _run_finished), do: "The runner on #{host} is gone, so the run cannot report."
-  defp lost("out_of_memory", host, _run_finished), do: "The run on #{host} used all of its memory, and the system ended it."
+  defp lost("out_of_memory", host, run_finished), do: out_of_memory(host, run_finished) <> "."
   defp lost("run_missing", host, _run_finished), do: "#{capitalized(host)} has no trace of the run: its sandbox is gone."
   defp lost("host_silent", host, _run_finished), do: "#{capitalized(host)} stopped reporting, so the run was lost."
   defp lost("reports_refused", _host, _run_finished), do: "Symphony could not store the run's reports, so the run could not report its end."
   defp lost("host_recreated", host, _run_finished), do: "#{capitalized(host)} was recreated, and the run's sandbox with it."
   defp lost("host_restarted", host, _run_finished), do: "#{capitalized(host)} restarted under the run."
   defp lost(_unrecorded, host, _run_finished), do: "The runner on #{host} stopped before it reported."
+
+  defp out_of_memory(host, run_finished) do
+    stopped = "#{capitalized(host)} ran out of memory for its runs and stopped this one"
+
+    case field(run_finished, :memory_used_mb) do
+      used_mb when is_integer(used_mb) -> "#{stopped}, which #{MemoryKills.describe_use(used_mb, field(run_finished, :memory_guaranteed_mb))}"
+      _not_said -> stopped
+    end
+  end
 
   defp stopped("host_silent", host), do: "#{capitalized(host)} stopped reporting, so the run was stopped."
   defp stopped("symphony_unreachable", host), do: "#{capitalized(host)} could not reach Symphony for too long, so the run was interrupted."

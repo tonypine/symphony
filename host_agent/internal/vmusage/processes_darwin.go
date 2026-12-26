@@ -14,7 +14,7 @@ import (
 
 // readProcesses calls taken with a reading of the processes each processInterval, until ctx ends: from one top that stays
 // running and, where the agent is root, one powermetrics.
-func readProcesses(ctx context.Context, logger *log.Logger, taken func(manifest.ProcessReading)) {
+func readProcesses(ctx context.Context, logger *log.Logger, _ WorkItemsOf, taken func(manifest.ProcessReading)) {
 	processes := &macProcesses{agent: os.Getpid(), pathOf: desktop.ExecutablePath}
 	var programs sync.WaitGroup
 	defer programs.Wait()

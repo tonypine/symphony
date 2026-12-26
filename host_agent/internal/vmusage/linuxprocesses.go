@@ -2,8 +2,12 @@ package vmusage
 
 import (
 	"bytes"
+	"cmp"
+	"maps"
+	"math"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +24,8 @@ const ticksPerSecond = 100
 type linuxProcesses struct {
 	proc, cgroups string
 	pageBytes     int
+	// itemsOf is WorkItemsOf; nil tells no items apart.
+	itemsOf func(containers []string) (map[string]manifest.WorkItem, bool)
 
 	readAt time.Time
 	// units are each unit's CPU time in seconds at the last reading, ticks each process's.
@@ -51,6 +57,7 @@ func (l *linuxProcesses) read(now time.Time) (manifest.ProcessReading, bool) {
 	units, ticks := l.readUnits(elapsed)
 	seconds := map[string]float64{}
 	var used tally
+	containers := map[string]containerUse{}
 	for name, unit := range units {
 		whose := ownerOfUnit(name)
 		cores, memoryMB := unit.cores, unit.memoryMB
@@ -67,6 +74,9 @@ func (l *linuxProcesses) read(now time.Time) (manifest.ProcessReading, bool) {
 				memoryMB = held
 			}
 			used.add(whose, "", cores, memoryMB)
+			if whose == work {
+				containers[containerOf(name)] = containerUse{cores, memoryMB}
+			}
 			continue
 		}
 		for _, one := range unit.processes {
@@ -77,7 +87,37 @@ func (l *linuxProcesses) read(now time.Time) (manifest.ProcessReading, bool) {
 		}
 	}
 	l.readAt, l.units, l.ticks = now, seconds, ticks
-	return used.reading(), !isFirst
+	reading := used.reading()
+	if isFirst {
+		return reading, false
+	}
+	reading.WorkItems = l.workItems(containers)
+	return reading, true
+}
+
+// containerUse is what a container used in one reading.
+type containerUse struct{ cores, memoryMB float64 }
+
+// workItems adds up what the containers of each run and GitHub job used; nil while it is not known whose they are.
+func (l *linuxProcesses) workItems(containers map[string]containerUse) *[]manifest.WorkItemUse {
+	if l.itemsOf == nil {
+		return nil
+	}
+	items, known := l.itemsOf(slices.Sorted(maps.Keys(containers)))
+	if !known {
+		return nil
+	}
+	used := map[manifest.WorkItem]containerUse{}
+	for container, item := range items {
+		sum := used[item]
+		used[item] = containerUse{sum.cores + containers[container].cores, sum.memoryMB + containers[container].memoryMB}
+	}
+	uses := []manifest.WorkItemUse{}
+	for item, sum := range used {
+		uses = append(uses, manifest.WorkItemUse{WorkItem: item, Use: manifest.Use{CPUCores: roundHundredth(sum.cores), MemoryMB: int(math.Round(sum.memoryMB))}})
+	}
+	slices.SortFunc(uses, func(one, two manifest.WorkItemUse) int { return cmp.Compare(one.ID, two.ID) })
+	return &uses
 }
 
 // readUnits reads every process, by its unit.
@@ -170,6 +210,11 @@ func ownerOfUnit(unit string) owner {
 		return serving
 	}
 	return other
+}
+
+// containerOf is the id of the container a unit of ownerOfUnit's work is.
+func containerOf(unit string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(path.Base(unit), "docker-"), ".scope")
 }
 
 // unitSeconds is the CPU time a unit used since it started; false where its cgroup does not say, and for "/", whose counter

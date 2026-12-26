@@ -151,13 +151,16 @@ defmodule SymphonyElixir.WorkflowPreview do
   end
 
   defp step_body(%Step{}), do: ""
+  defp step_body(%ListStep{skip_reason: reason}) when reason != nil, do: "   - skipped: #{reason}\n"
   defp step_body(%ListStep{id: "prepare"}), do: "   - the manifest's `install` and `prepare` commands\n"
   defp step_body(%ListStep{box: box, tier: tier}) when box in [:tests, :wider], do: "   - the manifest's test runners, #{tier} tier, for the changed files\n"
 
   defp step_body(%ListStep{box: box} = step) when box != nil,
     do: "   - the manifest's #{Enum.map_join(StepList.checks(step), " and ", &check_words/1)} checks that apply to the changed files\n"
 
-  defp step_body(%ListStep{id: "failed_check"}), do: ci_only_lines([%{run: Phases.failed_check_command()}])
+  defp step_body(%ListStep{id: "failed_check"}),
+    do: "   - the test runners the manifest names for the failed check (`ci[].test_runners`), else what the check's result names\n" <> ci_only_lines([%{run: Phases.failed_check_command()}])
+
   defp step_body(%ListStep{}), do: ""
 
   defp check_words({box, nil}), do: "`#{box}`"

@@ -227,7 +227,7 @@ defmodule SymphonyElixir.StaticChecksTest do
     assert %{ran: ["./lint.sh"], findings: [], unrun: []} = run.({:ok, {"", 0}}, entry)
 
     # A process killed for memory is why it failed, whatever its tool named before; the exit status alone says nothing.
-    memory = "this run may use 3,345 MB while 2 tickets run on this host"
+    memory = "this host ran out of memory for its runs: this one, alone there, used 7,884 MB and is guaranteed 3,072 MB"
     killed = "\n\nThe system stopped a process of this command for memory: #{memory}.\n"
     assert %{findings: [finding]} = outcome = run.({:ok, {"api:typecheck: Killed" <> killed, 137}}, entry)
     assert %{file: nil, stopped_for_memory: ^memory} = finding

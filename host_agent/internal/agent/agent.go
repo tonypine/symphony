@@ -85,7 +85,11 @@ type Agent struct {
 	Usage *usage.Meter
 	// VMUsage keeps what this host or machine, and each VM a Mac made, uses by minute until a report took it; nil keeps none.
 	VMUsage *vmusage.Recorder
-	Log     *log.Logger
+	// containerOwners are the containers of the last reading of what the host uses, and containersUnread why they could not be
+	// listed, as it was logged: the reading's alone (workItemsOf).
+	containerOwners  map[string]containerOwner
+	containersUnread string
+	Log              *log.Logger
 	// Kind is what the agent enrols as: "machine" for a machine's agent, which owns the host VM
 	// (VM) and takes no run itself; empty for a host's.
 	Kind string
@@ -228,6 +232,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		go a.githubRunners.WatchDisk(ctx, func() (float64, float64) { return machine.DiskGB(), machine.DiskFreeGB() })
 		go a.githubRunners.WatchMemory(ctx, func() (int, int) { return machine.AvailableMB(), a.runs.FreeMemoryFloorMB() })
 	}
+	go a.runs.WatchMemory(ctx)
 	if !a.EnvironmentsOff {
 		var restoring sync.WaitGroup
 		restoring.Add(1)

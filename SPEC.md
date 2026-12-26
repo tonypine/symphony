@@ -3785,12 +3785,10 @@ points the agent at `run_e2e_tests` to check its fix to an XCUITest test in the 
 passes by default and nothing is pushed. The rework default puts `findings` (machine) before them: it
 keeps the open findings by class as its output and, when the same class failed QA in two QA runs,
 ends `paused` on a Question listing both findings before any code is written. The `ci_fix` default
-(TP-1555) is `fix` (delegated), the same `build`, `checks` and `tests`, then `failed_check` (machine)
-and `e2e_tests`, each returning to `fix` on failure, and `handoff` (delegated): `failed_check`
-runs again, on the run's new commit, what failed on GitHub, read from the red check's own result
-(the failed test files, the modules below 100% coverage, the failed steps it knows how to run), so a CI fix is pushed only once that passes. A check on the
+(TP-1555) is Symphony's own list (section 10.0.2): its `failed_check` step runs again, on the run's new
+commit, what failed on GitHub. A check on the
 declared list only CI can prove is not run, the step says so with its name, and the push goes ahead;
-any other check it cannot run pauses the step on a Question. Every other kind has none and its run
+any other check it cannot run is left to CI the same way. Every other kind has none and its run
 is one agent session.
 The list is validated at load: an `on_fail` must name a step in the list, a loop of failures must
 pass through a delegated step, and a machine step must have a command. `symphony workflow preview`
@@ -5978,7 +5976,9 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   cut off, it did not fail. No failed try is counted, no `run_failed` goes out, the run counts towards
   no dispatch loop and nobody is asked; the ticket's next run starts at once and, on the same host,
   goes on at the step the restart stopped, in that step's session. On another host it starts from the
-  ticket's pushed or saved work, as any run placed anew. A host that never comes back is a person's to
+  ticket's pushed or saved work, as any run placed anew. A run its host stopped for memory (section 10,
+  `ended_because: "out_of_memory"`, with `memory_used_mb` and `memory_guaranteed_mb`) was cut off the same way, but the
+  second of a ticket's runs in a row that ends so is a failed try. A host that never comes back is a person's to
   say: a stop of a run on a host silent past placement's window ends the run `stopped` at once; if the
   host comes back, its runner's revoked token stops it. A run whose reports Symphony has refused for
   ten minutes (it could not store them, the Run API's `503`, or their apply raised, its `500`; kept in
@@ -6170,10 +6170,15 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   allow. The wait is recorded on the ticket (`heavy_step.waiting` with what it waits for, such as "SY-12's build", then
   `heavy_step.started`) and MUST NOT count against the step's, the tool's or the turn's time limit. A host whose agent
   gives no turns runs the step at once, and its `heavy_step.started` says why (`without_turn`).
-- When the system kills a process of a step's command because the run used all of its memory, the step's reason MUST say
-  so, with the memory the run may use, decided from the sandbox's own count of such kills and never from an exit status
-  alone.
-- A run with no sandbox to go back to goes, of the hosts that can take it, to the Linux host where it gets the most memory,
+- The runs of a Linux host with limits share the memory it has for them. Each is guaranteed its reserve, and may use
+  whatever the others leave, what they do not use of their guarantees included. A run MUST NOT be stopped for memory while the host has some for its runs; once
+  it has none, the run furthest above what is guaranteed to it is stopped, whole, and never one that is within it, a
+  deployed site, a GitHub job or the agent. A ticket's sandbox made before its host held the runs together MUST be kept,
+  and until it is next made it has an even part of that memory of its own. The run's end MUST say that the host ran out, what the run used and what was
+  guaranteed to it.
+- When the system kills a process of a step's command for memory, the step's reason MUST say so, with what the run used
+  and what is guaranteed to it, decided from the sandbox's own count of such kills and never from an exit status alone.
+- A run with no sandbox to go back to goes, of the hosts that can take it, to the Linux host with the most memory for it,
   then to the one with the most free places.
 - An agent's tool whose own code fails MUST record it on the ticket (`tool.crashed`: the tool, the `reference` its
   answer gives the agent, the error with its stack trace, secrets taken out), wherever the tool ran. An argument of
@@ -6284,7 +6289,16 @@ repository supplies only the commands, through its manifest's toolchain boxes. I
 `tests_changed`, `tests_related`, `tests_wider`, `e2e_tests` (only when a scenario has a run
 line), `handoff` (delegated); every machine step returns to `code` on failure.
 Rework reads the open findings first (`findings`) and enters at `code`, as Review Feedback does;
-CI Fix enters at `fix`, runs `failed_check` after the wider tests and hands off with no plan check.
+CI Fix enters at `fix`, runs `failed_check` before `tests_changed` and hands off with no plan check. Its
+`tests_related` and `tests_wider` MUST end skipped, with the reason: CI runs them on the pushed head. In a run
+sent for a merge conflict `tests_related` MUST run instead, for the files that conflicted: the ones that conflict
+when git merges again the parents of each merge the branch made since the head the conflict was found on. When
+they cannot be known (the branch was rebased, git cannot make a merge again, or no merge conflicted in a file still there), it MUST run
+for every file the branch changes.
+`failed_check` runs all the tests of the test runners the manifest names for the failed check
+(`ci[].test_runners`, read from the base branch's manifest); with none named, it runs what the check's own
+result names. A check it has no way to run, or whose test runner reaches no result, is left to CI: the step
+passes with the reason and the push goes ahead. A run sent for a merge conflict, with no failed check, skips it.
 A step bound to a box runs when an entry of that box applies to the changed files; a box the
 manifest leaves empty ends its step as empty, never as passed or skipped. The runner walks the list
 with the same walker as the Mac's kinds (`SymphonyElixir.PhaseSteps`), recording through the Run

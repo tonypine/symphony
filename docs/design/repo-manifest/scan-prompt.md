@@ -198,7 +198,8 @@ send you findings: fix each, in the same session.
    to use it.
 9. **CI.** One entry per check a pull request shows: every box it covers (`boxes`), the `parts`
     it is about when not all, trigger, its `workflow` and `job`, `shards` when it runs split in
-    parts, and `pushes_commits` when the job commits fixes itself. Every workflow is a `ci`
+    parts, `test_runners` (the `name` of each `toolchain.tests` entry whose tests the job runs), and
+    `pushes_commits` when the job commits fixes itself. Every workflow is a `ci`
     entry's, a scenario's or `unmapped`; in a workflow pull requests run, list every job (a job
     calling a reusable workflow is covered by that workflow's entries).
 10. **Validate.** Run `uv run --with pyyaml --with jsonschema python

@@ -183,7 +183,7 @@ func TestAReportEncodesAsTheContractReport(t *testing.T) {
 			},
 		},
 		ServicesAgeMS: &age,
-		Runs:          []Run{{RunID: "run-starting", Starting: true}, {RunID: "run-contract"}, {RunID: "run-gone", RunnerGone: true, RunnerEnd: &RunnerEnd{Status: "exit status 1", Output: "symphony_runner: the runner's processes failed (:shutdown)"}}, {RunID: "run-cut-off", RunnerGone: true, HostRestarted: true}},
+		Runs:          []Run{{RunID: "run-starting", Starting: true}, {RunID: "run-contract"}, {RunID: "run-gone", RunnerGone: true, RunnerEnd: &RunnerEnd{Status: "exit status 1", Output: "symphony_runner: the runner's processes failed (:shutdown)"}}, {RunID: "run-cut-off", RunnerGone: true, HostRestarted: true}, {RunID: "run-stopped", RunnerGone: true, OutOfMemoryMB: 5210, GuaranteedMemoryMB: 2048}},
 		UnclosedPasses: []UnclosedPass{
 			{PassID: "run-gone", State: PassStillRunning, HoldsDesktop: true, Programs: []string{"/Users/symphony-sbx-sy-1/QA.app/QA"}, Detail: "QA (pid 7, /Users/symphony-sbx-sy-1/QA.app/QA) still running 5s after SIGKILL"},
 			{PassID: "run-unchecked.qa-base", State: PassNotChecked, Detail: "the Android device did not say whether the app is gone"},
@@ -431,6 +431,7 @@ func TestAMacsReportEncodesAsTheContractMacReport(t *testing.T) {
 			Processes: []ProcessReading{{
 				Second: 5, Work: Use{CPUCores: 3.5, MemoryMB: 2900}, Serving: Use{CPUCores: 0.5, MemoryMB: 640}, Other: Use{CPUCores: 1.5, MemoryMB: 510},
 				OtherMost: []ProcessUse{{Name: "mds_stores", Use: Use{CPUCores: 1.25, MemoryMB: 180}}},
+				WorkItems: &[]WorkItemUse{{WorkItem: WorkItem{ID: "rnr_1", Kind: WorkItemGitHubJob}, Use: Use{CPUCores: 3.5, MemoryMB: 2900}}},
 			}},
 		}},
 		VMDiagnostics: []VMDiagnostic{{VM: "symphony-job-greet", Name: "mds_stores_2026-12-24-024500_job.diag", Text: "Event: cpu usage"}},

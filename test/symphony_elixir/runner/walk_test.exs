@@ -229,6 +229,128 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert [%{id: "i1", state: :answered}] = SymphonyElixir.TicketItems.list(issue_id)
   end
 
+  describe "a CI Fix run" do
+    setup context do
+      ran = Path.join(context.root, "ran")
+      runner = &%{"name" => &1, "test_files" => ["#{&1}/*.sh"], "run" => &2, "tool" => "shell", "source" => "test"}
+      gallery = runner.("gallery", "sh gallery/run.sh {files}")
+      unit = Map.put(runner.("unit", "sh unit/run.sh {files}"), "related", "touch related-ran")
+      wider = [%{"run" => "touch wider-ran", "when" => ["**"], "source" => "test"}]
+      ci = [%{"name" => "gallery", "boxes" => ["tests"], "test_runners" => ["gallery"], "source" => "ci.yml"}]
+      manifest = %{"version" => 7, "status" => "empty", "toolchain" => %{"host" => "linux", "tests" => [gallery, unit], "wider" => wider}, "ci" => ci}
+      spec = Map.merge(context.spec, %{"kind" => "ci_fix", "manifest" => manifest, "steps" => encoded_steps(:ci_fix, manifest)})
+
+      script = fn
+        "fix", prompt, session, _turn_options ->
+          if prompt =~ "The `failed_check` step (The failed check) failed." do
+            File.write!(Path.join(session.workspace, "fixed.txt"), "")
+          else
+            for {folder, ends} <- [{"gallery", "test -e fixed.txt"}, {"unit", "true"}] do
+              File.mkdir_p!(Path.join(session.workspace, folder))
+              File.write!(Path.join([session.workspace, folder, "run.sh"]), "echo #{folder} >>#{ran}; #{ends}\n")
+            end
+          end
+
+          File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+          commit!(session.workspace, "fix")
+          record_step(session, "fix", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          record_step(session, "handoff", %{outcome: "passed"})
+      end
+
+      %{spec: spec, script: script, ran: ran}
+    end
+
+    defp step_ends(context) do
+      for %{"type" => "step.completed", "payload" => %{"mode" => "machine"} = payload} <- ReportBuffer.journal(context.names.buffer),
+          do: {payload["step_id"], payload["outcome"], payload["reason"]}
+    end
+
+    test "runs the test runner of the check that failed on GitHub until it passes, then its changed tests, and leaves the rest to CI", context do
+      failure = %{"commit_sha" => "abc1234", "pr_url" => nil, "failed_checks" => [%{"name" => "gallery", "job_id" => nil, "error" => "not read"}]}
+      assert run_walk(put_in(context.spec["ci_failure"], failure), context.script) == {:done, :handed_off}
+
+      ends = step_ends(context)
+      assert for({"failed_check", outcome, _reason} <- ends, do: outcome) == ["failed", "passed"]
+      assert for({id, "skipped", "a CI Fix run tests only what failed on GitHub" <> _rest} <- ends, do: id) == ~w(tests_related tests_wider)
+      # The gallery failed, passed on the fix, then ran with the changed tests, which hold every file the branch adds.
+      assert File.read!(context.ran) == "gallery\ngallery\ngallery\nunit\n"
+    end
+
+    # The branch and the base branch each change `src/conflicted.txt`; the branch alone changes `src/mine.txt`. The
+    # agent merges the base branch and settles both conflicts as it has them: the branch no longer changes those files.
+    # `conflict_head` is the head the conflict was found on, the branch's by default.
+    defp run_conflict(context, kind, conflict_head \\ nil) do
+      seed = Path.join(context.root, "seed")
+
+      write = fn files ->
+        for {file, text} <- files do
+          File.mkdir_p!(Path.dirname(Path.join(seed, file)))
+          File.write!(Path.join(seed, file), text)
+        end
+
+        commit!(seed, "change")
+      end
+
+      git!(seed, ["checkout", "-q", "-b", "tp-1-change"])
+      write.(%{"src/conflicted.txt" => "mine", "src/mine.txt" => "mine", "unit/a.sh" => "mine"})
+      git!(seed, ["push", "-q", context.origin, "tp-1-change"])
+      head = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
+      git!(seed, ["checkout", "-q", "main"])
+      runs = &"echo #{&1} $@ >>#{context.ran}\n"
+      write.(%{"src/conflicted.txt" => "main", "unit/a.sh" => "main", "unit/run.sh" => runs.("unit"), "related.sh" => runs.("related")})
+      git!(seed, ["push", "-q", context.origin, "main"])
+
+      unit = %{"name" => "unit", "test_files" => ["unit/a.sh"], "run" => "sh unit/run.sh {files}", "related" => "sh related.sh {sources}", "tool" => "shell", "source" => "test"}
+      wider = [%{"run" => "touch wider-ran", "when" => ["**"], "source" => "test"}]
+      manifest = %{"version" => 7, "status" => "empty", "toolchain" => %{"host" => "linux", "tests" => [unit], "wider" => wider}}
+      {:ok, parsed} = RepoManifest.from_document(manifest)
+      steps = :ci_fix |> StepList.steps(parsed, conflict?: true) |> Enum.map(&Map.from_struct/1) |> Jason.encode!() |> Jason.decode!()
+
+      spec =
+        Map.merge(context.spec, %{
+          "kind" => kind,
+          "manifest" => manifest,
+          "steps" => steps,
+          "repo" => Map.put(context.spec["repo"], "base_branch", "main"),
+          "pr_conflict" => %{"head_sha" => conflict_head || head, "base_ref" => "main"}
+        })
+
+      script = fn
+        "fix", _prompt, session, _turn_options ->
+          System.cmd("git", ["merge", "-q", "origin/main"], cd: session.workspace, stderr_to_stdout: true)
+          git!(session.workspace, ["checkout", "-q", "--theirs", "src/conflicted.txt", "unit/a.sh"])
+          commit!(session.workspace, "merge main")
+          record_step(session, "fix", %{outcome: "passed"})
+
+        "handoff", _prompt, session, _turn_options ->
+          record_step(session, "handoff", %{outcome: "passed"})
+      end
+
+      assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+      step_ends(context)
+    end
+
+    test "sent for a merge conflict tests the files that conflicted, the test files among them, and nothing else the branch changes", context do
+      ends = run_conflict(context, "ci_fix")
+
+      assert {"failed_check", "skipped", "the run was sent for a merge conflict, and no check failed on GitHub for it"} in ends
+      assert Enum.any?(ends, &match?({"tests_wider", "skipped", "a CI Fix run for a merge conflict tests only the files that conflicted" <> _rest}, &1))
+      assert File.read!(context.ran) == "unit unit/a.sh\nrelated src/conflicted.txt\n"
+    end
+
+    test "sent for a merge conflict whose files cannot be known runs the related tests of the whole branch", context do
+      run_conflict(context, "ci_fix", String.duplicate("0", 40))
+      assert File.read!(context.ran) == "related src/mine.txt\n"
+    end
+
+    test "is the only kind a pull request's conflict narrows the tests of", context do
+      run_conflict(context, "rework")
+      assert File.read!(context.ran) == "related src/mine.txt\n"
+    end
+  end
+
   test "a commit's build is made while the run goes on, from the commit alone", context do
     built = Path.join(context.root, "built")
     build = %{"name" => "site", "run" => "cat README.md > '#{built}.new' && mv '#{built}.new' '#{built}'", "artifact" => "dist", "source" => "Makefile"}

@@ -107,6 +107,18 @@ defmodule SymphonyElixir.RepoManifest.MapRulesTest do
       assert refused(Map.put(map, "services", [redis])) =~ "(the ones declared: redis)"
     end
 
+    test "a check's test runner that toolchain.tests does not name" do
+      runner = %{"name" => "gallery", "test_files" => ["e2e/*.ts"], "run" => "playwright test", "tool" => "playwright", "source" => "package.json"}
+      naming = fn names -> Map.update!(@map, "ci", fn [check] -> [Map.merge(check, %{"name" => "gallery", "test_runners" => names})] end) end
+      map = &Map.put(naming.(&1), "toolchain", %{"host" => "linux", "tests" => &2})
+
+      assert refused(map.(["galery"], [runner])) ==
+               "#/ci/0/test_runners: the check gallery names galery, which is no test runner's name in toolchain.tests (the ones declared: gallery); name one of them or take it out"
+
+      assert refused(map.(["playwright"], [Map.delete(runner, "name")])) =~ "(none is declared with a name)"
+      assert {:ok, _manifest} = RepoManifest.from_document(map.(["gallery"], [runner]))
+    end
+
     test "a scenario covering no part, or a connection the map does not have" do
       assert refused(Map.update!(@map, "scenarios", fn [web | rest] -> [%{web | "covers" => ["web>postgres"]} | rest] end)) ==
                "#/scenarios/0/covers: web-e2e covers web>postgres, which is no connection"

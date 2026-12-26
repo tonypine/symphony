@@ -119,7 +119,7 @@ Linux; a QA run by its passes' platforms. A branch with no change yet takes the 
 **Rules.** Besides the schema, Symphony refuses a map, naming the place and the part, when: an id
 repeats; a reference (`uses`, `runs_in`, `ships_with`, `stand_in`, `catalogs`, `covers`,
 connection ends, `shared.reaches`, `ci[].parts`, `services[].required_by[].parts`,
-`toolchain.tests[].services`) names nothing;
+`toolchain.tests[].services`, `ci[].test_runners`) names nothing;
 a `ui` key, build platform or UI adapter is off the part's platforms; `uses`, `runs_in` or
 `ships_with` loops, or a `ships_with` chain reaches no delivery; a client, service, worker or
 catalog has neither or both of `ships_with` and `delivery`; a field sits on a kind it does not
@@ -289,6 +289,9 @@ folders to projects. v5 has one toolchain for the whole repository:
   steps when they do not run yet, and gives both their variables (`DATABASE_URL`). Left out, it needs every
   service `required_by` the stage `tests` (one that names `parts` only for test files of theirs); `[]` is none.
   Added to v7 with no new version: a manifest without it reads as before.
+- `test_runners` on a `ci` entry: the test runners (`toolchain.tests[].name`) that run what the check runs. When
+  the check fails on a pull request, the CI Fix run runs all their tests on its fix before it pushes. Left out,
+  the run has only what the check's own result names (Elixir test files), else it leaves the check to CI and says so. Added to v7 with no new version.
 - `toolchain.wider`: a larger run the repository asks for when certain paths change. Commands to run
   first (building what the tests import) go in its `before`, with the shape and meaning of a runner's; an
   entry has no `dir`, `env` or `services`. Added to v7 with no new version.

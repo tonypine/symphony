@@ -671,6 +671,9 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert %{"kind" => "job", "point_minutes" => 1, "points" => points, "warnings" => [%{"until" => nil}, %{"until" => nil}]} = used.("?vm=symphony-job-greet&hours=1", 200)
       assert [%{"work_ids" => ["rnr_1"], "work" => %{"cpu_cores" => %{"average" => 3.5}}, "other_most" => [%{"name" => "mds_stores"}]} | _four] = points
       assert length(points) == 5
+      assert [%{"id" => "rnr_1", "kind" => "github_job", "readings" => 1, "memory_mb" => %{"highest" => 2900}}] = hd(points)["work_items"]
+      assert %{"work_summary" => %{"github_jobs" => %{"count" => 1, "peak_memory_mb" => %{"percentile_95" => 2900}}, "at_once" => at_once}} = used.("?vm=symphony-job-greet&hours=1", 200)
+      assert [%{"runs" => 0, "github_jobs" => 1, "minutes" => 5, "cpu_cores" => %{"highest" => 6.5}}] = at_once
       assert %{"vm" => nil, "hours" => 24, "vms" => [%{"name" => "symphony-job-greet"}]} = used.("", 200)
       for query <- ["?hours=0", "?hours=721", "?hours=day", "?vm=../etc"], do: assert(%{"error" => _refused} = used.(query, 422))
 

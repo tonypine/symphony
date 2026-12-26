@@ -662,7 +662,8 @@ defmodule SymphonyElixir.Infrastructure do
   `SymphonyElixir.Infrastructure.HostVmReports`). A host with sandboxes reports the runs it holds (`runs`: each one's `run_id`, whether
   its run.start is still `starting`, and for each sandbox's latest started run whether its
   `runner_gone`, with how the runner ended when the host saw it end: `runner_end`, its exit
-  `status` and the end of its `output`, or `host_restarted` when the host's own restart ended it), which ends a run whose runner is gone, or that the host
+  `status` and the end of its `output`, `host_restarted` when the host's own restart ended it, or `out_of_memory_mb`, what it used
+  when it was stopped for memory, with the `guaranteed_memory_mb` it had), which ends a run whose runner is gone, or that the host
   does not have, as lost, with that end as why (`SymphonyElixir.RemoteRuns.RunnerLoss`). Each sandbox it lists
   (`capacity.sandboxes`) is decided again: one of a ticket that ended, or whose removal was decided, is removed
   (`SymphonyElixir.RemoteRuns.SandboxRemoval`). It also
@@ -2580,9 +2581,10 @@ defmodule SymphonyElixir.Infrastructure do
   defp capabilities(_capabilities), do: %{}
 
   # The runs the host holds, each saying whether it is starting and whether its runner is gone, how
-  # a runner its host saw end ended (`runner_end/1`), the memory its sandbox was held to when the system killed a
-  # process of it for using all of that (`out_of_memory_mb`), whether the host restarted since its runner was started
-  # (`host_restarted`), which is what ended that runner, and the setup steps of its start
+  # a runner its host saw end ended (`runner_end/1`), what its sandbox used when the system stopped it for memory
+  # (`out_of_memory_mb`) and what was guaranteed to it (`guaranteed_memory_mb`), whether the host
+  # restarted since its runner was started (`host_restarted`), which is what ended that
+  # runner, and the setup steps of its start
   # (`SetupSteps.read/1`); an entry that is not one is dropped. nil when the report has none: an
   # agent before it says nothing of its runs.
   defp runs(runs) when is_list(runs) do
@@ -2591,6 +2593,7 @@ defmodule SymphonyElixir.Infrastructure do
         %{"run_id" => run_id, "starting" => attr(run, :starting) == true, "runner_gone" => attr(run, :runner_gone) == true}
         |> put_present("runner_end", runner_end(attr(run, :runner_end)))
         |> put_present("out_of_memory_mb", megabytes(attr(run, :out_of_memory_mb)))
+        |> put_present("guaranteed_memory_mb", megabytes(attr(run, :guaranteed_memory_mb)))
         |> put_present("host_restarted", if(attr(run, :host_restarted) == true, do: true))
 
       case SetupSteps.read(attr(run, :setup_steps)) do

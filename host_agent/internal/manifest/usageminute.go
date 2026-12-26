@@ -40,6 +40,29 @@ type ProcessReading struct {
 	Serving   Use          `json:"serving"`
 	Other     Use          `json:"other"`
 	OtherMost []ProcessUse `json:"other_most"`
+	// WorkItems are what each run and each GitHub job at work used of Work, read with it. Empty is none at work, and nil
+	// that the reading can't tell them apart. What Work holds and no item does is a site's, or a sandbox's that is kept
+	// with no run going in it.
+	WorkItems *[]WorkItemUse `json:"work_items,omitempty"`
+}
+
+// The kinds of a WorkItem.
+const (
+	WorkItemRun       = "run"
+	WorkItemGitHubJob = "github_job"
+)
+
+// WorkItem is a run or a GitHub job at work, by the id UsageMinute's WorkIDs name it by: the run's, or the GitHub runner's
+// that has the job.
+type WorkItem struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+}
+
+// WorkItemUse is what a WorkItem used, a run's own services with it.
+type WorkItemUse struct {
+	WorkItem
+	Use
 }
 
 // Use is the cores that were busy and the memory held.

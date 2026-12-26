@@ -170,7 +170,9 @@ defmodule SymphonyElixir.WorkflowPreviewStepsTest do
 
     assert steps =~ "1. `fix` Fix the failed check · delegated\n"
     assert steps =~ "`failed_check` The failed check · machine · times out after 60 min · on failure returns to `fix`\n"
+    assert steps =~ "   - the test runners the manifest names for the failed check (`ci[].test_runners`), else what the check's result names\n"
     assert steps =~ "   - can only be proved by CI: dialyzer ("
+    assert steps =~ ~r/`tests_related` Related tests .*\n   - skipped: a CI Fix run tests only what failed on GitHub/
     assert steps =~ "`handoff` Hand off: push the fix · delegated · on failure returns to `fix`\n"
   end
 

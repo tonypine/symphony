@@ -28,15 +28,45 @@ defmodule SymphonyElixir.StepListTest do
              ~w(prepare code fast_checks plan_checks types build tests_last_failures tests_changed tests_related tests_wider e2e_tests handoff)
   end
 
-  test "Rework reads the findings before the code; CI Fix starts at the fix and runs the failed check after the wider tests" do
+  test "Rework reads the findings before the code; CI Fix starts at the fix and runs the failed check before its changed tests" do
     assert ["findings", "code" | _rest] = ids(StepList.steps(:rework, symphony()))
     assert StepList.steps(:review_feedback, symphony()) == StepList.steps(:rework, symphony())
 
     ci_fix = ids(StepList.steps(:ci_fix, symphony()))
     assert hd(ci_fix) == "fix"
-    assert Enum.drop_while(ci_fix, &(&1 != "tests_wider")) |> Enum.take(2) == ["tests_wider", "failed_check"]
+    assert ci_fix == ~w(fix fast_checks types build tests_last_failures failed_check tests_changed tests_related tests_wider e2e_tests handoff)
     refute "prepare" in ci_fix
     refute "code" in ci_fix
+  end
+
+  test "a CI Fix run skips its related and wider tests, which CI runs; no other step of it and no other kind does" do
+    runner = %{"name" => "mix", "test_files" => ["test/**/*_test.exs"], "run" => "mix test {files}", "related" => "mix test --stale {sources}", "tool" => "exunit"}
+    manifest = with_toolchain(tests: [runner], wider: [%{"run" => "mix test", "when" => ["lib/**"]}])
+    ci_fix = StepList.steps(:ci_fix, manifest)
+
+    for id <- ~w(tests_related tests_wider) do
+      assert StepList.skip_reason(step!(ci_fix, id), manifest, ["lib/a.ex"], host: :linux) ==
+               "a CI Fix run tests only what failed on GitHub and the test files the branch changes; CI runs the rest on the pushed head"
+    end
+
+    assert StepList.skip_reason(step!(ci_fix, "tests_changed"), manifest, ["test/a_test.exs"], host: :linux) == nil
+    # A box the manifest leaves empty is empty, whatever the kind.
+    assert StepList.skip_reason(step!(ci_fix, "tests_wider"), with_toolchain(tests: [runner]), ["lib/a.ex"], host: :linux) == nil
+
+    assert for(step <- ci_fix, step.skip_reason, do: step.id) == ~w(tests_related tests_wider)
+    for kind <- [:implementation, :rework, :review_feedback], step <- StepList.steps(kind, manifest), do: assert(step.skip_reason == nil)
+  end
+
+  test "a CI Fix run sent for a merge conflict runs its related tests, and leaves the wider ones to CI" do
+    runner = %{"name" => "mix", "test_files" => ["test/**/*_test.exs"], "run" => "mix test {files}", "related" => "mix test --stale {sources}", "tool" => "exunit"}
+    manifest = with_toolchain(tests: [runner], wider: [%{"run" => "mix test", "when" => ["lib/**"]}])
+    steps = StepList.steps(:ci_fix, manifest, conflict?: true)
+
+    assert ids(steps) == ids(StepList.steps(:ci_fix, manifest))
+    assert StepList.skip_reason(step!(steps, "tests_related"), manifest, ["lib/a.ex"], host: :linux) == nil
+
+    assert StepList.skip_reason(step!(steps, "tests_wider"), manifest, ["lib/a.ex"], host: :linux) ==
+             "a CI Fix run for a merge conflict tests only the files that conflicted and the test files the branch changes; CI runs the rest on the pushed head"
   end
 
   test "the steps that load a whole host have the name others wait for them by; the rest run beside them" do

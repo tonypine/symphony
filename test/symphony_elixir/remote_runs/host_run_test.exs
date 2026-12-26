@@ -183,6 +183,18 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
       assert Task.await(task) == :ok
     end
 
+    test "sent for a merge conflict carries it, so the host's failed-check step knows no check failed" do
+      conflict = %{pr_number: 7, head_sha: "abc1234", base_ref: "main", mergeable: "CONFLICTING"}
+      task = Task.async(fn -> HostRun.run(@issue, nil, run_opts("run-host-conflict", pr_conflict: conflict, run_profile: %{kind: :ci_fix})) end)
+
+      assert_receive {:host_dispatched, "run-host-conflict", _ticket, :ci_fix, opts}
+      assert opts[:pr_conflict] == %{head_sha: "abc1234", base_ref: "main"}
+      refute Keyword.has_key?(opts, :ci_failure)
+
+      :ok = HostRun.notify_end("run-host-conflict", :decided)
+      assert Task.await(task) == :ok
+    end
+
     test "carries the harness, model and effort of the kind's runs entry, for the runner to start its agent with" do
       profile = %{kind: :implementation, harness: "claude", provider: "anthropic", model: "claude-test-model", effort: "high"}
       task = Task.async(fn -> HostRun.run(@issue, nil, run_opts("run-host-agent", run_profile: profile)) end)
@@ -269,6 +281,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
         # A start declined for good, on a host that does not refuse runs now: lost, and the ticket goes on.
         {{:start_refused, "Host h1 did not start run: no cache"}, {:error, {:host_run_ended, "lost", "Host h1 did not start run: no cache"}}},
         {{:host_restarted, "Host h1 restarted"}, {:error, {:host_restarted, "Host h1 restarted"}}},
+        {{:out_of_memory, "Host h1 ran out of memory"}, {:error, {:out_of_memory, "Host h1 ran out of memory"}}},
         {{:symphony_unreachable, "no Symphony"}, {:error, {:symphony_unreachable, "no Symphony"}}},
         {{:held, {:usage_limited, %{}}}, {:error, {:usage_limited, %{}}}},
         {{:pass, %{verdict: "pass"}}, {:ok, %{verdict: "pass"}}}
@@ -323,6 +336,9 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
 
       assert HostRun.convert_run_finished_to_run_end(%{outcome: "lost", error: "Host h1 restarted", ended_because: "host_restarted"}) ==
                {:host_restarted, "Host h1 restarted"}
+
+      assert HostRun.convert_run_finished_to_run_end(%{outcome: "lost", error: "Host h1 ran out of memory", ended_because: "out_of_memory"}) ==
+               {:out_of_memory, "Host h1 ran out of memory"}
 
       assert HostRun.convert_run_finished_to_run_end(%{outcome: "stopped", error: "no Symphony", ended_because: "symphony_unreachable"}) ==
                {:symphony_unreachable, "no Symphony"}
