@@ -2,7 +2,8 @@ defmodule SymphonyElixir.GitHubRunners.JobFailures do
   @moduledoc """
   Whether a failed GitHub job failed for Symphony's own runner, not for the repository's code: its runner broke, or its VM did
   (`lost` on the runner's row, `SymphonyElixir.Infrastructure.Runner`), or the job filled a disk of its runner's
-  (`SymphonyElixir.GitHubRunners.Disks`). `describe/1` answers it from the runner's row, never from a job's log, and everything
+  (`SymphonyElixir.GitHubRunners.Disks`), or its VM's system killed a process of it for memory
+  (`SymphonyElixir.GitHubRunners.MemoryKill`). `describe/1` answers it from the runner's row, never from a job's log, and everything
   that acts on a failed job asks it:
 
     * `SymphonyElixir.GitHubRunners.Reruns` has GitHub run the job again, once;
@@ -16,7 +17,7 @@ defmodule SymphonyElixir.GitHubRunners.JobFailures do
 
   require Logger
 
-  alias SymphonyElixir.GitHubRunners.{Disks, Runners}
+  alias SymphonyElixir.GitHubRunners.{Disks, MemoryKill, Runners}
   alias SymphonyElixir.Infrastructure.Entity
   alias SymphonyElixirWeb.ObservabilityPubSub
 
@@ -43,7 +44,16 @@ defmodule SymphonyElixir.GitHubRunners.JobFailures do
   @doc "Why the failed job of `runner` (its row) failed for the runner, in sentences; nil when it did not."
   @spec describe(Entity.record()) :: String.t() | nil
   def describe(%{lost: true} = runner), do: Enum.join(["The job's runner broke." | List.wrap(runner[:ended_why])], " ")
-  def describe(runner), do: Disks.describe_full(runner[:disks])
+  def describe(runner), do: describe_shortage(runner[:disks], runner[:memory_kill])
+
+  @doc "What a job was short of on its VM, by its `disks` and `memory_kill`, in sentences: a full disk, memory; nil for nothing."
+  @spec describe_shortage([Disks.disk()] | nil, MemoryKill.t() | nil) :: String.t() | nil
+  def describe_shortage(disks, memory_kill) do
+    case Enum.reject([Disks.describe_full(disks), MemoryKill.describe(memory_kill)], &is_nil/1) do
+      [] -> nil
+      sentences -> Enum.join(sentences, " ")
+    end
+  end
 
   @doc """
   Why the failed job of each runner of `ended_at` (when its job ended, by the runner's id) failed for it, by the runner's id. A

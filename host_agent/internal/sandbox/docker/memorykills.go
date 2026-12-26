@@ -20,7 +20,13 @@ func countMemoryKills(ctx context.Context, ticket string) (int, bool) {
 	if err != nil {
 		return 0, false
 	}
-	for _, line := range strings.Split(string(output), "\n") {
+	return ParseMemoryKills(string(output))
+}
+
+// ParseMemoryKills is how many processes the system killed for memory by events, a control group's memory.events, false when
+// it does not say.
+func ParseMemoryKills(events string) (int, bool) {
+	for _, line := range strings.Split(events, "\n") {
 		if count, found := strings.CutPrefix(line, "oom_kill "); found {
 			kills, err := strconv.Atoi(strings.TrimSpace(count))
 			return kills, err == nil

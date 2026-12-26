@@ -23,6 +23,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/commands"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
 
 // The commands Symphony sends, and Version, GitHub's runner program: it brings itself up to date when GitHub asks for a later one.
@@ -42,13 +43,16 @@ const OutputBytes = 4000
 // line and in no log.
 type Start struct {
 	ID, Repository, Configuration string
-	// MemoryMB is the most it may use, 0 for no limit, and DiskGB its disks (disks.go).
-	MemoryMB int
-	DiskGB   int
+	// MemoryMB is the most it may use, 0 for no limit, and GuaranteedMB what of the VM's memory is guaranteed to it, 0 for one
+	// that does not share it with the runs. DiskGB is its disks (disks.go).
+	MemoryMB     int
+	GuaranteedMB int
+	DiskGB       int
 }
 
 // Found is a runner on the host: Running, or ended with Status (0 for one that ended by itself, its job done) and the last it
-// printed. TookJob is whether GitHub gave it a job (SaysItTookAJob). Disks are the job's own disks, of one that ended.
+// printed. TookJob is whether GitHub gave it a job (SaysItTookAJob). Disks are the job's own disks, of one that ended, and
+// MemoryKill is what the system killed of it for memory, nil when nothing.
 type Found struct {
 	ID      string
 	Running bool
@@ -57,6 +61,8 @@ type Found struct {
 	Why     string
 	Output  string
 	Disks   []manifest.GitHubRunnerDisk
+
+	MemoryKill *manifest.GitHubRunnerMemoryKill
 }
 
 // Machine is where the host's system runs them.
@@ -85,15 +91,21 @@ type Runners struct {
 	Machine Machine
 	// Configure fetches a runner's configuration from Symphony (channel.Client.GitHubRunnerConfiguration).
 	Configure func(ctx context.Context, id string) (string, error)
-	// MemoryMB is the most memory a runner may use, and DiskGB the most disk.
+	// MemoryMB is the most memory a runner may use that does not share the VM's with the runs, and DiskGB the most disk.
 	MemoryMB func() int
 	DiskGB   func() int
+	// ShareMemory, when set, has the VM's memory shared with runner id too, whose container is about to be made, and answers
+	// what it works by; false when the jobs share none (sharedmemory.go).
+	ShareMemory func(ctx context.Context, id string) (sandbox.MemoryShare, bool)
 	// Changed asks for a report now.
 	Changed func()
 	Log     *log.Logger
 
 	// atWork is what AtWork answers: the runners starting and running, kept by noteAtWork.
 	atWork atomic.Pointer[[]string]
+	// runningNow is what ListRunning answers, kept by noteAtWork too: nil until the machine's runners were listed once
+	// (listed), as an agent that starts again finds those that run.
+	runningNow atomic.Pointer[[]string]
 
 	mu sync.Mutex
 	// starting are those whose start goes on, ended what a report has to say of those that could not start or were ended for
@@ -110,6 +122,7 @@ type Runners struct {
 	removals map[string]*removal
 	running  map[string]bool
 	awaited  map[string]bool
+	listed   bool
 	updating bool
 	ready    error
 	readyAt  time.Time
@@ -238,6 +251,12 @@ func (r *Runners) startConfigured(ctx context.Context, start Start) error {
 		return fmt.Errorf("its configuration: %w", err)
 	}
 	start.Configuration = configuration
+	// Last of all: what a runner is guaranteed is taken from the others.
+	if r.ShareMemory != nil {
+		if memory, shares := r.ShareMemory(ctx, start.ID); shares {
+			start.MemoryMB, start.GuaranteedMB = memory.MostMB, memory.GuaranteedMB
+		}
+	}
 	if err := r.Machine.Start(ctx, start); err != nil {
 		if failure := r.remove(context.WithoutCancel(ctx), start.ID); failure != nil {
 			r.Log.Printf("GitHub runner %s did not start, and what its start made could not be removed: %v", start.ID, failure)
@@ -381,6 +400,7 @@ func (r *Runners) ReportedWithin(ctx, asking context.Context) ([]manifest.GitHub
 			delete(r.running, id)
 		}
 	}
+	r.listed = true
 	r.noteAtWork()
 	for _, runner := range found {
 		switch {
@@ -390,7 +410,7 @@ func (r *Runners) ReportedWithin(ctx, asking context.Context) ([]manifest.GitHub
 			reported = append(reported, manifest.GitHubRunner{ID: runner.ID, State: manifest.GitHubRunnerRunning, TookJob: runner.TookJob})
 		default:
 			runner = judge(runner)
-			reported = append(reported, manifest.GitHubRunner{ID: runner.ID, State: manifest.GitHubRunnerEnded, TookJob: runner.TookJob, Broke: runner.Status != 0 && !r.stopped[runner.ID], Why: runner.Why, Output: runner.Output, Disks: runner.Disks})
+			reported = append(reported, manifest.GitHubRunner{ID: runner.ID, State: manifest.GitHubRunnerEnded, TookJob: runner.TookJob, Broke: runner.Status != 0 && !r.stopped[runner.ID], Why: runner.Why, Output: runner.Output, Disks: runner.Disks, MemoryKill: runner.MemoryKill})
 		}
 	}
 	return reported, nil
@@ -412,6 +432,10 @@ func (r *Runners) noteAtWork() {
 	maps.Copy(ids, r.running)
 	sorted := slices.Sorted(maps.Keys(ids))
 	r.atWork.Store(&sorted)
+	if r.listed {
+		running := slices.Sorted(maps.Keys(r.running))
+		r.runningNow.Store(&running)
+	}
 }
 
 // awaitEnd has runner id's end reported at once, as its place is the next job's; r.mu is held. Every report asks, so one an
@@ -468,6 +492,9 @@ func (r *Runners) Taken(ctx context.Context, said []manifest.GitHubRunner) {
 		if err := r.remove(ctx, runner.ID); err != nil {
 			r.Log.Printf("GitHub runner %s could not be removed: %v", runner.ID, err)
 			continue
+		}
+		if kill := runner.MemoryKill; kill != nil {
+			r.Log.Printf("GitHub runner %s ended: the system killed %d of its processes for memory; it was seen to use %d MB and was guaranteed %d MB", runner.ID, kill.Processes, kill.UsedMB, kill.GuaranteedMB)
 		}
 		if len(runner.Disks) > 0 {
 			r.Log.Printf("GitHub runner %s ended: %s", runner.ID, describeDisks(runner.Disks))

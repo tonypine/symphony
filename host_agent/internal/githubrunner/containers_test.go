@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 )
 
 // fakeHost has stand-ins for docker and iptables that note each call, beside what they were given on their standard input.
@@ -191,10 +193,14 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
+	if found[2].MemoryKill == nil || *found[2].MemoryKill != (manifest.GitHubRunnerMemoryKill{Processes: 1}) {
+		t.Fatalf("memory kill %+v", found[2].MemoryKill)
+	}
+	found[2].MemoryKill = nil
 	want := []Found{
 		{ID: "rnr_a", Running: true},
 		{ID: "rnr_b", Output: "out\nerr\n"},
-		{ID: "rnr_c", Status: 137, Why: "It used all the memory it may.", Output: "out\nerr\n"},
+		{ID: "rnr_c", Status: 137, Why: "The system ended it for memory.", Output: "out\nerr\n"},
 		// Its start was cut short: it broke, it did not end by itself.
 		{ID: "rnr_d", Status: 1, Why: "It was made and never started."},
 		{ID: "rnr_f", Running: true, TookJob: true},

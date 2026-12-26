@@ -22,7 +22,7 @@ type writingMachine struct {
 	notes atomic.Int64
 }
 
-func (m *writingMachine) NoteDiskUse() { m.notes.Add(1) }
+func (m *writingMachine) NoteUse() { m.notes.Add(1) }
 
 func (m *writingMachine) WrittenBytes(context.Context) (map[string]int64, error) {
 	return maps.Clone(m.written), m.err

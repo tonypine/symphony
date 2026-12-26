@@ -64,7 +64,7 @@ When logging Codex execution lifecycle events, include:
   (each host that could have taken it and why it did not), once when a queued job starts to wait and once per change of
   the reason, never at each look nor as a host's free memory moves.
 - `GitHubRunners.Runners`: a runner's end logs `A GitHub runner ended` with `runner_id=`, `host_id=`, `repository=`, `lost=` and
-  `reason=` (which names a disk the job filled), and for each of the job's own disks, `docker_disk_` and `cache_disk_` before each
+  `reason=` (which names a disk the job filled, and says what the system killed of the job for memory), and for each of the job's own disks, `docker_disk_` and `cache_disk_` before each
   field: `size_gb=`, `reused=`, `full=`, the use at the `start_`, `peak_` and `end_` (`gb=`, `files=`), `made_why=` for one made
   new and `problem=` for what could not be measured. The host agent logs the same on its side as `GitHub runner <id> ended:`.
 - `Infrastructure.RunnerBuild` (Symphony's build of a runner it lacks): `runner_build.started` and

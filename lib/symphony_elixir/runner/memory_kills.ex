@@ -104,6 +104,6 @@ defmodule SymphonyElixir.Runner.MemoryKills do
     end
   end
 
-  defp describe_sharing(count) when is_integer(count) and count > 1, do: "with #{count} tickets there"
+  defp describe_sharing(count) when is_integer(count) and count > 1, do: "with #{count} tickets or GitHub jobs there"
   defp describe_sharing(_alone), do: "alone there"
 end

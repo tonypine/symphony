@@ -82,7 +82,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{Address, AgentUpdate, AgentUrl, CommandStream}
-  alias SymphonyElixir.Infrastructure.{RunnerBuild, RunnerTarball, VmLimits}
+  alias SymphonyElixir.Infrastructure.{RunnerBuild, RunnerTarball}
   alias SymphonyElixir.PathUnlock
   alias SymphonyElixir.RemoteRuns.{CodingScope, Control, GitEndpoint, Placement, Places, QaProducts, ReachableHosts}
   alias SymphonyElixir.RemoteRuns.{RepoClone, RunnerLoss, RunSpec, RunToken, SandboxRemoval, SavedWork}
@@ -246,7 +246,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
          {:ok, runner} <- runner(BuildInfo.runner_tree(), capacity, ticket),
          {:ok, claude_code} <- claude_code(runner.platform, capacity),
          :ok <- image_pull(image) do
-      vm_limits = Infrastructure.host_vm_limits(host_id)
+      vm_limits = Infrastructure.host_limits_for_agent(host_id)
       api_url = "#{Address.run_api_base(host_id, symphony_url)}/run-api/#{run_id}"
 
       spec_opts = [
@@ -320,7 +320,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   # The limits of the host as they are now: its agent may not have heard of a change of them yet.
   defp limits_field(nil), do: %{}
-  defp limits_field(limits), do: %{vm_limits: VmLimits.to_map(limits)}
+  defp limits_field(limits), do: %{vm_limits: limits}
 
   defp send_start(%{repo_key: repo_key, issue_id: issue_id}, kind, place, run_id, start_fields) do
     {token, _digest} = RunToken.mint(run_id)
@@ -704,7 +704,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
          {:ok, claude_code} <- claude_code(runner.platform, capacity),
          image = Keyword.get_lazy(opts, :image, fn -> image(host_kind) end),
          :ok <- image_pull(image) do
-      vm_limits = Infrastructure.host_vm_limits(host_id)
+      vm_limits = Infrastructure.host_limits_for_agent(host_id)
       {:ok, Map.merge(place, %{host_id: host_id, vm_limits: vm_limits, host_kind: host_kind, runner: runner, claude_code: claude_code, image: image})}
     end
   end
@@ -1213,7 +1213,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   # A sandbox may use every core of its host: the system splits them between the sandboxes that compete.
   # Its memory is the room the host has for its tickets' sandboxes, of which its reserve is guaranteed to it
-  # whatever the others use: while several run, the host's agent keeps each one's reserve from the others.
+  # whatever the others use: while several run, the host's agent keeps each one's reserve from the others. An agent that
+  # is sent the room of runs and GitHub jobs together (`work_room_mb` of the limits) shares that one instead.
   # On a host nobody set limits on, or whose agent said nothing of its size yet, it gets what the
   # agent's slot is sized for.
   defp sandbox_limits(host_id) do

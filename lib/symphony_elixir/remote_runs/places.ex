@@ -86,7 +86,7 @@ defmodule SymphonyElixir.RemoteRuns.Places do
   placement compares VMs by: the room the host has for its tickets' sandboxes
   (`SymphonyElixir.Infrastructure.HostMemory.sandboxes_room_mb/3`), less the reserve of each GitHub job beyond the places
   kept for them, over the tickets `held` says are there and this one, and never less than a run's own reserve. It limits no
-  run: one is guaranteed its reserve and may use whatever the others leave. A host nobody set limits on, or
+  run: one is guaranteed its reserve and may use whatever the others, GitHub jobs among them, leave. A host nobody set limits on, or
   whose memory is not known, has for each run what one place holds.
   """
   @spec even_memory_part_mb(map(), holders()) :: pos_integer()

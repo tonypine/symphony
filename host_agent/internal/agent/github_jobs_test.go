@@ -151,7 +151,8 @@ func TestAGitHubJobHoldsTheUpdateAndAnUpdateThatFailsLetsRunnersStartAgain(t *te
 	// Held by a ticket's run, then by a build that does not match: each gives the runners' hold back.
 	_ = machine.Remove(context.Background(), "rnr_1")
 	sandboxOf(t, runs, "formbricks-SY-1")
-	start := command(t, map[string]any{"id": 8, "type": githubrunner.StartType, "runner_id": "rnr_2", "repository": "greet"})
+	start := command(t, map[string]any{"id": 8, "type": githubrunner.StartType, "runner_id": "rnr_2", "repository": "greet",
+		"vm_limits": map[string]int{"place_max_mb": 4096, "work_room_mb": 9000}})
 	for _, held := range []struct {
 		state  sandbox.State
 		digest string
@@ -181,5 +182,8 @@ func TestAGitHubJobHoldsTheUpdateAndAnUpdateThatFailsLetsRunnersStartAgain(t *te
 				t.Fatal("the runner's start did not end")
 			}
 		}
+	}
+	if limits := runs.limits.Load(); limits == nil || limits.WorkRoomMB != 9000 {
+		t.Fatalf("limits %+v: the start's were not heard", limits)
 	}
 }

@@ -291,9 +291,9 @@ type Limits struct {
 	CPUs                float64 `json:"cpus"`
 	MemoryMB            int     `json:"memory_mb"`
 	MemoryReservationMB int     `json:"memory_reservation_mb"`
-	// GoingRuns is how many runs, this one included, shared the host's memory when the agent last divided it: the
+	// SharedBy is how many runs and GitHub jobs, this run included, shared the host's memory when the agent last divided it: the
 	// agent's own, never a spec's. Zero where nothing is shared.
-	GoingRuns int `json:"-"`
+	SharedBy int `json:"-"`
 }
 
 // Toolchain is what the repository manifest's toolchain says a sandbox needs.
