@@ -858,13 +858,21 @@ defmodule SymphonyElixir.AgentRunnerTest do
 
     test "its answer is checked: one that misses is retried once, a good one is the step's answer in the next turns' prompts", ctx do
       ctx = Map.put(ctx, :orchestrator, self())
+      test = self()
       # The agent writes its answer in the run's own temp folder, where the prompt says.
       answer = fn opts, text -> opts |> Keyword.fetch!(:agent_tmp_dir) |> Path.join("symphony-step-answer-layout.json") |> File.write!(text) end
 
       Application.put_env(:symphony_elixir, :walk_agent_script, fn
-        2, _prompt, opts -> answer.(opts, ~s({"columns": 2}))
-        3, _prompt, opts -> answer.(opts, ~s({"layout": "two columns"}))
-        count, prompt, opts -> WalkAgent.record_step(count, prompt, opts)
+        2, _prompt, opts ->
+          answer.(opts, ~s({"columns": 2}))
+
+        3, _prompt, opts ->
+          # The refused answer is still there to correct.
+          send(test, {:read_back, opts |> Keyword.fetch!(:agent_tmp_dir) |> Path.join("symphony-step-answer-layout.json") |> File.read()})
+          answer.(opts, ~s({"layout": "two columns"}))
+
+        count, prompt, opts ->
+          WalkAgent.record_step(count, prompt, opts)
       end)
 
       task = start_run(ctx, [], 6, runner: local_runner(), run_profile: code_review_profile())
@@ -873,7 +881,8 @@ defmodule SymphonyElixir.AgentRunnerTest do
       assert first =~ "Pick the layout the ticket wants."
       assert first =~ ~r"writing your answer as one JSON object to `/\S+/symphony-step-answer-layout.json`, with the fields `layout` \(string\)"
       assert_receive {:turn, 3, 1, retry}
-      assert retry =~ "Your last answer was refused: the answer lacks `layout` (string)."
+      assert retry =~ "Your last answer was refused: the answer lacks `layout` (string). The file is as you left it"
+      assert_receive {:read_back, {:ok, ~s({"columns": 2})}}
 
       # The build fails back to the code step, whose prompt now carries the layout's answer.
       assert_receive {:run_step, @issue_id, {:turn_wanted, runner, %{id: "code"}}}, 5_000

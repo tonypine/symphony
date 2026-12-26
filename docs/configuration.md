@@ -2198,7 +2198,10 @@ sandbox, the `web-playwright` adapter drives a browser on it, and the agent uses
 `ui_appearance`, `ui_logs`, and for forms and pages that need them `ui_select`, `ui_upload`,
 `ui_dialog`, `ui_tabs` and `ui_open` with `back`). The agent follows the ticket's `## User walkthrough` (or the changed
 pages), keeps a `ui_look` picture per step and reports the console in a last `console output`
-step. A console error from the changed page fails the step.
+step. A console error from the changed page fails the step. `ui_logs` answers at most about 20 KB, the
+errors and warnings first, then the newest entries of each source, and counts what it left out by level
+and source; `level`, `source` and `text` narrow it, and `all: true` answers every entry
+(`SymphonyElixir.Runner.UiLogs`).
 
 A repository with no manifest holds the pass ("No manifest"). The old Playwright MCP server and the
 `auto_review.playbooks.web.browser_mcp` setting are gone; a file that still sets `browser_mcp`
@@ -3955,8 +3958,8 @@ How each step ends:
   one ends the step `failed` back to itself, with a note on the ticket's history, and ends the run.
 - An `orchestrated` step is one agent turn from its `prompt`. When it has an `answer`, the agent
   writes its answer as a JSON object to the file the prompt names, and Symphony checks it: an answer
-  that is missing, not JSON or misses a field or a type is retried once, then the step ends
-  `failed`. A good answer is a note on the ticket's history and goes into the prompts of the run's
+  that is missing, not JSON or misses a field or a type is retried once, with the refused answer
+  still in the file to correct (it is cleared only as the step starts), then the step ends `failed`. A good answer is a note on the ticket's history and goes into the prompts of the run's
   later turns.
 - A `machine` step is Symphony's (below).
 - Any step pauses on a Question: a delegated or orchestrated step whose agent asks one through the
@@ -4437,7 +4440,7 @@ PID of an app that quit.
 
 A failed machine step goes to its `on_fail`, else the pass ends `blocked` with its output. An agent
 step is a turn with the QA tool scope that ends with its answer file, checked against its `answer`;
-one that misses it is asked once more, then fails on to its `on_fail`, else to the next step, so the
+one that misses it is asked once more, its refused answer still in the file, then fails on to its `on_fail`, else to the next step, so the
 review sees it. Four steps are read by id: `design_check` is given the Gallery step's pictures and
 skipped as above; `plan` must brief every walkthrough step the pass walks
 (a `walk` entry whose `step` is its number), or it is refused and asked again; `review` records the

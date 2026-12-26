@@ -3525,7 +3525,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
             File.write!(Path.join(folder, "transcript.md"), "$ bin/x\n")
             # Named with what each shows, as an agent does unasked; told so, by its path alone.
             refused? = prompt =~ "Your last answer was refused"
-            if refused?, do: send(test, {:refused, prompt})
+            file = Path.join(session.options[:agent_tmp_dir], "symphony-step-answer-walk_1.json")
+            if refused?, do: send(test, {:refused, prompt, File.read(file)})
             shows = if refused?, do: "", else: " (c1 open page)"
             evidence = for name <- [picture, "transcript.md"], do: Path.join(folder, name) <> shows
             answer.("walk_1", %{status: "pass", expected: "It shows", actual: "It shows", details: "shown", evidence: evidence})
@@ -3579,11 +3580,13 @@ defmodule SymphonyElixir.Runner.WalkTest do
       # The captioned entries were told to the walk's session: its corrected answer keeps each file, with no false note.
       assert_received {:picture, first}
       assert_received {:picture, picture}
-      assert_received {:refused, refused}
+      assert_received {:refused, refused, {:ok, left}}
+      # The refused answer is still in its file, for the agent to read and correct.
+      assert %{"status" => "pass", "evidence" => [_picture, _transcript]} = Jason.decode!(left)
 
       assert refused =~
                "Your last answer was refused: `#{Path.join(folder, first)} (c1 open page)`, `#{Path.join(folder, "transcript.md")} (c1 open page)` in `evidence` " <>
-                 "names no file: each `evidence` entry is one path of a file in #{folder}/, nothing after it; what a picture shows goes in `details`. Write it again"
+                 "names no file: each `evidence` entry is one path of a file in #{folder}/, nothing after it; what a picture shows goes in `details`. The file is as you left it"
 
       refute prompt =~ "Named as evidence but not written"
       notes = notes(context)
