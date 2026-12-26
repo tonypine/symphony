@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { PassThrough } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 import { test } from "node:test";
 import { errorObject, fromWebDriver } from "../lib/errors.mjs";
 import { FIND_LIMIT, PROTOCOL, TOOLS, VARIANTS, toolsOf, answer, serve } from "../lib/protocol.mjs";
@@ -88,6 +88,34 @@ test("a variant param of null or false asks for no variant, as Symphony reads it
   assert.deepEqual(toolsOf("scroll", { to: "bottom", lines: 0 }), ["ui_scroll", "ui_scroll.edge", "ui_scroll.lines"]);
   assert.deepEqual(toolsOf("look", { target: "window" }), ["ui_look", "ui_look.window"], "a variant with a value is asked for by that value alone");
   assert.deepEqual(toolsOf("look", { target: "crop", crop: { x: 0, y: 0, width: 1, height: 1 } }), ["ui_look", "ui_look.crop"]);
+});
+
+test("an output that fails ends no adapter: it says so once, writes no more, and still stops what it drives", async () => {
+  const input = new PassThrough();
+  const writes = [];
+  const output = new Writable({
+    write(chunk, _encoding, done) {
+      writes.push(chunk.toString());
+      done(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+    },
+  });
+  const said = [];
+  const logged = [];
+  let isClosed = false;
+  const driver = { find: async () => ({ elements: [] }), read: async () => ({ element: {} }), close: async () => (isClosed = true) };
+
+  const served = serve({ input, output, identity, driver, log: (line) => logged.push(line), stderr: (line) => said.push(line) });
+  input.write('{"jsonrpc":"2.0","id":1,"method":"find","params":{}}\n');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  input.write('{"jsonrpc":"2.0","id":2,"method":"read","params":{}}\n');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  input.end();
+  await served;
+
+  assert.equal(writes.length, 1, "an answer was written after the output failed");
+  assert.deepEqual(said, ["the adapter's output failed (EPIPE): no answer is read any more", "the adapter's input ended: it stops what it drives and exits"]);
+  assert.ok(logged.includes("output failed: EPIPE"));
+  assert.equal(isClosed, true);
 });
 
 test("the three adapters carry the same protocol module", () => {
