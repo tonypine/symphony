@@ -536,10 +536,10 @@ defmodule SymphonyElixir.Infrastructure.Compose do
     })
   end
 
-  # The server takes its keys from its environment alone, so its start reads them from their files. The buckets have a
-  # folder of their own: the read-only mark beside it is no bucket. A write is answered once it is on the disk
-  # (`VGW_FSYNC`: without it a power cut loses what was answered). An upload has 255 parts at most: the list of more does
-  # not fit in what the volume keeps beside a file, and the server would lose it.
+  # The server takes its keys from its environment alone, so its start reads them from their files. The buckets
+  # have a folder of their own: the read-only mark beside it is no bucket. A write is answered once it is on the
+  # disk (`VGW_FSYNC`: without it a power cut loses what was answered). An upload has 255 parts at most: the list
+  # of more does not fit in what the volume keeps beside a file, and the server would lose it.
   defp service("file-storage", memory_mb) do
     start = """
     ROOT_ACCESS_KEY_ID="$$(cat /run/secrets/file_storage_access_key_id)"
