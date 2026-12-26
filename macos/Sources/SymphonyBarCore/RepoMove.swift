@@ -153,7 +153,7 @@ public struct InfrastructureMovePlan: Equatable {
     public var lines: [Line] {
         guard !data.isEmpty else { return [] }
         let services = data.map { service in
-            return [service.service.capitalized, service.bytes.map(Self.size)].compactMap { $0 }.joined(separator: " ")
+            [Self.title(service.service), service.bytes.map(Self.size)].compactMap { $0 }.joined(separator: " ")
         }
         return [
             .init(label: "Data copied", value: services.joined(separator: ", ")),
@@ -161,6 +161,9 @@ public struct InfrastructureMovePlan: Equatable {
             .init(label: "Old copy", value: "kept on \(from) until you remove it"),
         ]
     }
+
+    /// "Postgres", "File storage".
+    private static func title(_ service: String) -> String { service.prefix(1).uppercased() + service.dropFirst().replacingOccurrences(of: "-", with: " ") }
 
     /// "48 MB", "1.2 GB"; a little is at least 1 MB.
     static func size(_ bytes: Int) -> String {

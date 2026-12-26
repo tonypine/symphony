@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -147,7 +148,8 @@ type DataCopier struct {
 	Applier  Applier
 	Symphony CopyChannel
 	Stream   StreamRunner
-	// Alone runs do with no pass of the agent beside it: Redis is stopped while its data is put in place.
+	// Alone runs do with no pass of the agent beside it: Redis, or a file storage, is stopped while its data is put in
+	// place.
 	Alone func(do func() error) error
 	Log   *log.Logger
 	// LostAfter is how long Symphony may not answer before the copy ends (a minute when zero), RetryEvery the wait
@@ -291,11 +293,12 @@ func (c *DataCopier) send(ctx context.Context, asked copyRequest) (map[string]ch
 		if err != nil {
 			return nil, err
 		}
-		copied, err := c.sendService(ctx, service, container, give)
+		of := dataService{asked.Project, service, container}
+		copied, err := c.sendService(ctx, of, give)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", service, err)
 		}
-		if copied.Counts, err = c.counts(ctx, service, container, "app"); err != nil {
+		if copied.Counts, err = c.counts(ctx, of, "app"); err != nil {
 			return nil, fmt.Errorf("%s: %w", service, err)
 		}
 		if err := give(channel.CopyPiece{Service: service, End: true, SHA256: copied.SHA256}); err != nil {
@@ -307,15 +310,15 @@ func (c *DataCopier) send(ctx context.Context, asked copyRequest) (map[string]ch
 }
 
 // sendService gives Symphony all a service's dump prints. One that fails after it printed some has its end never sent.
-func (c *DataCopier) sendService(ctx context.Context, service, container string, give func(channel.CopyPiece) error) (channel.CopiedService, error) {
-	dump, err := c.dump(ctx, service, container)
+func (c *DataCopier) sendService(ctx context.Context, of dataService, give func(channel.CopyPiece) error) (channel.CopiedService, error) {
+	dump, err := c.dump(ctx, of)
 	if err != nil {
 		return channel.CopiedService{}, err
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	output, printed := io.Pipe()
-	go func() { printed.CloseWithError(c.Stream(ctx, nil, printed, dump...)) }()
+	go func() { printed.CloseWithError(dump(ctx, printed)) }()
 	defer output.Close()
 	sum, copied := sha256.New(), channel.CopiedService{}
 	buffer := make([]byte, copyPieceBytes)
@@ -324,7 +327,7 @@ func (c *DataCopier) sendService(ctx context.Context, service, container string,
 		if read > 0 {
 			sum.Write(buffer[:read])
 			copied.Bytes += int64(read)
-			if err := give(channel.CopyPiece{Service: service, Data: buffer[:read]}); err != nil {
+			if err := give(channel.CopyPiece{Service: of.name, Data: buffer[:read]}); err != nil {
 				return copied, err
 			}
 		}
@@ -338,9 +341,13 @@ func (c *DataCopier) sendService(ctx context.Context, service, container string,
 	}
 }
 
-// dump is the docker command that prints all a service holds.
-func (c *DataCopier) dump(ctx context.Context, service, container string) ([]string, error) {
-	switch service {
+// dump is what writes all a service holds.
+func (c *DataCopier) dump(ctx context.Context, of dataService) (func(ctx context.Context, out io.Writer) error, error) {
+	container := of.container
+	printedBy := func(args ...string) func(context.Context, io.Writer) error {
+		return func(ctx context.Context, out io.Writer) error { return c.Stream(ctx, nil, out, args...) }
+	}
+	switch of.name {
 	case postgresService:
 		// A dump of one database leaves out what is set of it.
 		settings, err := c.Applier.sql(ctx, container, "app", "SELECT count(*) FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase WHERE d.datname = 'app'")
@@ -350,9 +357,17 @@ func (c *DataCopier) dump(ctx context.Context, service, container string) ([]str
 		if settings != "0" {
 			return nil, errors.New("the database app has settings of its own (ALTER DATABASE app SET), which a copy would lose")
 		}
-		return []string{"exec", container, "pg_dump", "-U", "app", "-d", "app", "--format=custom"}, nil
+		return printedBy("exec", container, "pg_dump", "-U", "app", "-d", "app", "--format=custom"), nil
 	case redisService:
-		return []string{"exec", container, "sh", "-c", redisLogin + "exec redis-cli --rdb -"}, nil
+		return printedBy("exec", container, "sh", "-c", redisLogin+"exec redis-cli --rdb -"), nil
+	case fileStorageService:
+		data, err := c.Applier.fileStorageData(of.project)
+		if err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context, out io.Writer) error {
+			return archiveFiles(ctx, filepath.Join(data, bucketsFolder), out)
+		}, nil
 	}
 	return nil, errors.New("Symphony can't copy it")
 }
@@ -367,6 +382,7 @@ func (c *DataCopier) receive(ctx context.Context, asked copyRequest) (map[string
 		if err != nil {
 			return nil, err
 		}
+		of := dataService{asked.Project, service, container}
 		incoming := &incomingService{sum: sha256.New()}
 		incoming.next = func() (*channel.CopyPiece, error) {
 			number++
@@ -376,26 +392,32 @@ func (c *DataCopier) receive(ctx context.Context, asked copyRequest) (map[string
 			}
 			return piece, err
 		}
-		write := c.receivePostgres
-		if service == redisService {
-			write = c.receiveRedis
-		} else if service != postgresService {
-			return nil, fmt.Errorf("%s: Symphony can't copy it", service)
-		}
-		if err := write(ctx, container, incoming); err != nil {
+		if err := c.receiveService(ctx, of, incoming); err != nil {
 			return nil, fmt.Errorf("%s: %w", service, err)
 		}
 		// It takes no write before the site is switched to it, whatever the last pass found.
-		if err := c.Applier.refuseWrites(ctx, service, container); err != nil {
+		if err := c.Applier.refuseWrites(ctx, of); err != nil {
 			return nil, fmt.Errorf("%s: %w", service, err)
 		}
-		counts, err := c.counts(ctx, service, container, "app")
+		counts, err := c.counts(ctx, of, "app")
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", service, err)
 		}
 		received[service] = channel.CopiedService{SHA256: hex.EncodeToString(incoming.sum.Sum(nil)), Bytes: incoming.bytes, Counts: counts}
 	}
 	return received, nil
+}
+
+func (c *DataCopier) receiveService(ctx context.Context, of dataService, incoming *incomingService) error {
+	switch of.name {
+	case postgresService:
+		return c.receivePostgres(ctx, of.container, incoming)
+	case redisService:
+		return c.receiveRedis(ctx, of.container, incoming)
+	case fileStorageService:
+		return c.receiveFiles(ctx, of, incoming)
+	}
+	return errors.New("Symphony can't copy it")
 }
 
 // incomingService is one service's bytes as they come. It ends (io.EOF) only once all of them came and their SHA-256 is
@@ -603,30 +625,53 @@ func (c *DataCopier) loadRedis(ctx context.Context, container string) error {
 
 // What both sides are compared by
 
-// counts are the rows of each table of database, or the keys of each Redis database. Keys that expire are left out: some
-// do between the two counts.
-func (c *DataCopier) counts(ctx context.Context, service, container, database string) (map[string]int64, error) {
-	counts := map[string]int64{}
-	if service == redisService {
-		said, err := c.Applier.redis(ctx, container, "info keyspace")
+// counts are the rows of each table of database, the keys of each Redis database, or the files, their bytes and their
+// attributes.
+func (c *DataCopier) counts(ctx context.Context, of dataService, database string) (map[string]int64, error) {
+	switch of.name {
+	case postgresService:
+		return c.countRows(ctx, of.container, database)
+	case redisService:
+		return c.countKeys(ctx, of.container)
+	case fileStorageService:
+		data, err := c.Applier.fileStorageData(of.project)
 		if err != nil {
 			return nil, err
 		}
-		for _, line := range strings.Fields(said) {
-			name, figures, found := strings.Cut(line, ":keys=")
-			if !found {
-				continue
-			}
-			var keys, expiring int64
-			if _, err := fmt.Sscanf(figures, "%d,expires=%d", &keys, &expiring); err != nil {
-				return nil, fmt.Errorf("redis says %q", line)
-			}
-			if keys > expiring {
-				counts[name] = keys - expiring
-			}
+		counted, err := countFiles(ctx, filepath.Join(data, bucketsFolder))
+		if err != nil {
+			return nil, err
 		}
-		return counts, nil
+		return map[string]int64{"files": counted.files, "bytes": counted.bytes, "attributes": counted.attributes}, nil
 	}
+	return nil, errors.New("Symphony can't count what it holds")
+}
+
+// countKeys leaves out the keys that expire: some do between the two counts.
+func (c *DataCopier) countKeys(ctx context.Context, container string) (map[string]int64, error) {
+	counts := map[string]int64{}
+	said, err := c.Applier.redis(ctx, container, "info keyspace")
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range strings.Fields(said) {
+		name, figures, found := strings.Cut(line, ":keys=")
+		if !found {
+			continue
+		}
+		var keys, expiring int64
+		if _, err := fmt.Sscanf(figures, "%d,expires=%d", &keys, &expiring); err != nil {
+			return nil, fmt.Errorf("redis says %q", line)
+		}
+		if keys > expiring {
+			counts[name] = keys - expiring
+		}
+	}
+	return counts, nil
+}
+
+func (c *DataCopier) countRows(ctx context.Context, container, database string) (map[string]int64, error) {
+	counts := map[string]int64{}
 	said, err := c.Applier.sql(ctx, container, database, "SELECT (xpath('/row/rows/text()', query_to_xml(format('SELECT count(*) AS rows FROM %I.%I', n.nspname, c.relname), false, true, '')))[1]::text"+
 		" || ' ' || format('%I.%I', n.nspname, c.relname) "+tablesOfTheSite)
 	if err != nil {

@@ -658,6 +658,16 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
              {:error, {:cannot_deploy, [%{message: "The app needs redis, and shop-production, the data that was taken over, has none.", fix: nil}]}}
   end
 
+  test "a site by hand is taken over with its database and Redis only: file storage is no part of it, and no deploy adds it", world do
+    DeployWorld.commit!(world.upstream, DeployWorld.file_storage_manifest(), "With files")
+    DeployWorld.save_unchecked!(world, %{services: ["site", "api", "postgres", "redis", "file-storage"]})
+    refute inspect(read!(world)) =~ "file-storage"
+    {:ok, _adopted} = adopt(world)
+
+    assert Deploys.plan(world.environment_id) ==
+             {:error, {:cannot_deploy, [%{message: "The app needs file-storage, and shop-production, the data that was taken over, has none.", fix: nil}]}}
+  end
+
   defp set_host!(world, changes) do
     {:ok, _host, []} = Store.write(fn -> with({:ok, host} <- Store.update(Host, world.host.id, changes, DateTime.utc_now()), do: {:ok, host, []}) end)
   end

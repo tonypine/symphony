@@ -234,6 +234,11 @@ final class RepoMoveTests: XCTestCase {
     }
 
     func testSizesAndTimesAreRoundedForAPerson() {
+        let plan = InfrastructureMovePlan(
+            from: "apps", to: "sites", steps: [], savingOffSeconds: 60,
+            data: [.init(service: "postgres", bytes: 50_331_648), .init(service: "file-storage", bytes: 1_288_490_189)], digest: "d"
+        )
+        XCTAssertEqual(plan.lines.first?.value, "Postgres 48 MB, File storage 1.2 GB")
         XCTAssertEqual([1, 50_331_648, 1_288_490_189].map(InfrastructureMovePlan.size), ["1 MB", "48 MB", "1.2 GB"])
         XCTAssertEqual([0, 60, 61].map(InfrastructureMovePlan.duration), ["1 min", "1 min", "2 min"])
     }

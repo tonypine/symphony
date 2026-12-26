@@ -149,7 +149,7 @@ public struct RepoInfrastructureContent: Equatable {
 /// What a still picture shows as if the pointer were there, or a menu open.
 public struct RepoInfrastructureStill: Equatable {
     public enum OpenMenu: Equatable {
-        case environment(String), memoryLimit(String), domain(String), version
+        case environment(String), memoryLimit(String), storageLimit(String), domain(String), version
     }
 
     public var openMenu: OpenMenu?

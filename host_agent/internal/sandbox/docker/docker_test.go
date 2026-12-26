@@ -29,7 +29,7 @@ import (
 // started with `exec -i … setsid` echoes its input (or runs $FAKE_ADAPTER_EXEC through the adapter's
 // script; with $FAKE_EXEC_LIKE_RUNC set, through the real setsid as runc and Docker run an exec), and the kill of its session is only recorded. The run image's Node (node-bin) is
 // /opt/mise/installs/node/24.11.1/bin, none while $FAKE_DOCKER_STATE/no-node exists. An app service started with `run -d` is
-// kept by name in services, which `ps` lists (with --format, as its service name and image) and
+// kept by name in services, which `ps` lists (with --format, as its service name and image, the image without its digest unless told --no-trunc) and
 // `rm` takes from, as a container whose status is
 // $FAKE_SERVICE_STATUS (running by default) and whose health, when set, $FAKE_SERVICE_HEALTH; a
 // connect from the sandbox to a service's port is refused while $FAKE_DOCKER_STATE/closed-<name>
@@ -148,7 +148,8 @@ pull)
 ps)
   [ -f "$state/services" ] || exit 0
   case "$*" in
-  *"--format"*) while read -r name; do cat "$state/svc-$name" 2>/dev/null; done < "$state/services" ;;
+  *"--no-trunc"*"--format"*) while read -r name; do cat "$state/svc-$name" 2>/dev/null; done < "$state/services" ;;
+  *"--format"*) while read -r name; do sed 's/@sha256:.*//' "$state/svc-$name" 2>/dev/null; done < "$state/services" ;;
   *) cat "$state/services" ;;
   esac
   exit 0 ;;

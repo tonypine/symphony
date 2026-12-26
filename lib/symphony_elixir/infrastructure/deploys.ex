@@ -1196,7 +1196,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     names = [
       {"tunnel", address? and first?},
       {"pull", true},
-      {"data", data? and first?},
+      {"data", data? and (first? or started_data(plan, first?) != [])},
       {"migrate", migrates?},
       {"start", true},
       {"address", address?},
@@ -1208,9 +1208,19 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     for {name, shown?} <- names, shown? or name in failed, do: name
   end
 
+  # The data services a deploy starts: the environment's first every one, a later one those its version adds.
+  defp started_data(plan, true), do: plan["data_services"]
+  defp started_data(plan, false), do: for(%{"what" => name, "from" => nil} <- plan["changes"] || [], name in plan["data_services"], do: name)
+
   defp title("tunnel", _plan, _first?), do: "Make the host reachable"
   defp title("pull", _plan, _first?), do: "Download the version"
-  defp title("data", plan, _first?), do: "Start #{listed(plan["data_services"])}"
+
+  defp title("data", plan, first?) do
+    # One that adds none is shown only when it failed there: on all of them.
+    started = with [] <- started_data(plan, first?), do: plan["data_services"]
+    "Start #{listed(started)}"
+  end
+
   defp title("migrate", _plan, _first?), do: "Update the database"
   defp title("start", plan, true), do: "Start #{listed(plan["services"])}"
   defp title("start", _plan, false), do: "Start it beside the live one"

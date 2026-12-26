@@ -7,6 +7,10 @@
 # takes them: the address answers the site or, while the site is stopped for the copy, the maintenance page (503,
 # Retry-After), never an error; every row the old database took is in the new one; the old copy is removed only by the
 # site's name, and nothing else on the first host with it.
+#
+# Before it the second environment (second_environment) moves there with the files its app stored, while files are
+# written to the old file storage as fast as it takes them: once the move holds it, it refuses them, and each it took is
+# in the new one.
 
 # A command in the second host.
 on_second() { sudo docker exec -i symphony-e2e-sites-1 "$@"; }
@@ -87,7 +91,8 @@ move_failed() {
 
 second_host() {
   log "stage: a second host"
-  sudo docker run -d --privileged --name symphony-e2e-sites-1 --hostname sites-1 --label symphony.e2e.host=1 \
+  # This machine's /dev is its own: a loop device that the agent in there adds is then there too.
+  sudo docker run -d --privileged --volume /dev:/dev --name symphony-e2e-sites-1 --hostname sites-1 --label symphony.e2e.host=1 \
     --add-host "two.e2e.test:$address" --env DOCKER_TLS_CERTDIR= \
     "$("$repo/scripts/base-image.sh" pull docker "linux/$(dpkg --print-architecture)")" dockerd --host=unix:///var/run/docker.sock >/dev/null
   for _ in $(seq 60); do on_second docker info >/dev/null 2>&1 && break; sleep 1; done
@@ -98,6 +103,7 @@ second_host() {
   echo $! >"$work/forward.pid"
   sudo docker exec -d symphony-e2e-sites-1 nc -lk -s 127.0.0.1 -p "${shop_registry##*:}" -e nc "$address" "${shop_registry##*:}"
   sudo docker save postgres:17-alpine redis:7-alpine "$shop_connector" | on_second docker load >/dev/null
+  pull_file_storage on_second docker
   # The maintenance page the first host shows while the site moves away from it.
   sudo docker tag "$("$repo/scripts/base-image.sh" pull nginx "linux/$(dpkg --print-architecture)")" "$(awk '$1 == "nginx" { print $2 }' "$repo/images/base/images.txt")"
 
@@ -118,10 +124,58 @@ second_host() {
   log "stage passed: a second host"
 }
 
+# Stores the file $1 in the old file storage, past the app, which the move stops first, and says the answer's status.
+# The keys are in no command.
+store_past_app() {
+  secrets=/var/lib/symphony-agent/projects/shop-preview/secrets
+  at="$(sudo docker inspect -f '{{range .NetworkSettings.Networks}}{{println .IPAddress}}{{end}}' "$(shop_container shop-preview file-storage)" | head -1)"
+  printf 'user = "%s:%s"\n' "$(sudo cat "$secrets/file_storage_access_key_id")" "$(sudo cat "$secrets/file_storage_secret_access_key")" \
+    | curl -sS -m 10 -K - --aws-sigv4 aws:amz:us-east-1:s3 -o /dev/null -w '%{http_code}' -X PUT --data-binary "$1" "http://$at:7070/files/$1"
+}
+
+move_files() {
+  log "stage: a move with a file storage"
+  reading="$(shop_call GET "move?host_id=$second")"
+  printf '%s' "$reading" | jq -e '.move | .blocked == [] and ([.data[].service] | sort) == ["file-storage", "postgres", "redis"]' >/dev/null || move_failed "the plan of the move with files: $reading"
+  # One file after another, each written down only once the old file storage said it took it.
+  : >"$work/files-taken"; : >"$work/files-refused"
+  (file=0
+  while [ ! -e "$work/files-over" ]; do
+    file=$((file + 1))
+    case "$(store_past_app "during/$file" 2>/dev/null)" in
+      200) echo "$file" >>"$work/files-taken" ;;
+      403) echo "$file" >>"$work/files-refused" ;;
+    esac
+    sleep 0.1
+  done) &
+  echo $! >"$work/files.pid"
+  moved="$(shop_call POST move -d "{\"host_id\":\"$second\",\"confirmed\":\"$(printf '%s' "$reading" | jq -r .move.digest)\",\"by\":\"e2e\"}")"
+  printf '%s' "$moved" | jq -e '.ok == true' >/dev/null || move_failed "the move with files: $moved"
+  shop_stage "the second environment is on the second host" ".host_id == \"$second\" and .status == \"live\" and .move.state == \"done\"" '.move.state == "failed"'
+  touch "$work/files-over"
+  wait "$(cat "$work/files.pid")" || true
+  rm -f "$work/files.pid" "$work/files-over"
+  [ -s "$work/files-taken" ] || move_failed "the old file storage took no file"
+  [ -s "$work/files-refused" ] || move_failed "the old file storage refused no file while it was copied"
+  on_second ls "$file_storage/data/buckets/files/during" | sort >"$work/files-came"
+  lost="$(sort "$work/files-taken" | comm -23 - "$work/files-came")"
+  [ -z "$lost" ] || move_failed "files the old file storage took are not in the new one: $lost"
+  shop_says "site five, api five: migrated by five, migrated by six, 0002_stars.sql undone by six"
+  app_reads_photo on_second docker
+  stored="$(printf 'after the move' | on_second docker exec -i "$(preview_api on_second docker)" /app/storage put after.png image/png 2>&1)" || true
+  [ "$stored" = 200 ] || move_failed "the new file storage takes no file: $stored"
+  log "$(wc -l <"$work/files-taken") files stored while the site moved, each in the new file storage; $(wc -l <"$work/files-refused") refused while it was copied"
+  rm -f "$work/files-taken" "$work/files-refused" "$work/files-came"
+
+  move_control "$(shop_environment | jq -r .move.id)" remove_old_copy '{"confirmed":"shop preview","by":"e2e"}' | jq -e '.ok == true' >/dev/null || move_failed "the removal of the old copy with files"
+  shop_stage "the old copy with its files is gone" '.move.old_copy == "removed"'
+  ! sudo test -e "$file_storage.ext4" || move_failed "the old file storage's image is still there"
+  log "stage passed: a move with a file storage"
+}
+
 move_site() {
   # Not the site's: it stays (host_contents makes the same one).
   sudo docker volume create e2e-by-hand >/dev/null
-  second_host
   expected="site four, api four: $notes"
   old_database="$(shop_container shop-production postgres)" old_cache="$(shop_container shop-production redis)"
   sudo docker exec "$old_database" psql -q -U app -d app -c "create table visits (id int primary key)"

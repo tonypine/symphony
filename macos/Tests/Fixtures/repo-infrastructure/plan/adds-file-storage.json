@@ -1,0 +1,52 @@
+{
+  "plan": {
+    "kind": "deploy",
+    "commit": "785e85d973956eb3f854283423c85c906db1b7e4",
+    "title": "Buyers can leave a review of a product",
+    "committed_at": "2026-12-16T21:04:00Z",
+    "host_id": "hst_01M8X6M",
+    "services": [
+      "api",
+      "site"
+    ],
+    "data_services": [
+      "postgres",
+      "file-storage"
+    ],
+    "images": [],
+    "migration": "node dist/migrate.js",
+    "changes": [
+      {
+        "what": "file-storage",
+        "from": null,
+        "to": "started"
+      }
+    ],
+    "address": "shop.example.com",
+    "live": {
+      "id": "dep_01M8X7B",
+      "commit": "8cfc6662330f7556aa202fe875be6b5daeb108e0",
+      "title": "Opening hours show the next day once the shop is closed",
+      "committed_at": "2026-12-16T09:02:00Z"
+    },
+    "commits": [
+      {
+        "commit": "785e85d973956eb3f854283423c85c906db1b7e4",
+        "title": "Buyers can leave a review of a product",
+        "committed_at": "2026-12-16T21:04:00Z"
+      },
+      {
+        "commit": "8d7e96c505a7d9a2be14916935e172dc9355419b",
+        "title": "The cart button stays in view on phones",
+        "committed_at": "2026-12-16T18:30:00Z"
+      }
+    ],
+    "migrations": [
+      "0004_reviews.sql"
+    ],
+    "undo": null,
+    "memory_mb": 2304,
+    "revision_id": "enr_01M8X6S",
+    "unread": null
+  }
+}

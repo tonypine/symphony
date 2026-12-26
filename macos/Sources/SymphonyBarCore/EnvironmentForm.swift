@@ -25,12 +25,14 @@ public struct EnvironmentSetup: Equatable {
         public var memoryMB: Int
         /// Why its memory limit can't be changed.
         public var memoryFixedReason: String?
+        /// How much it may store; nil for a service whose storage has no limit.
+        public var storageLimitMB: Int?
         /// Whether it runs as the environment was saved, Symphony's word: for data, whether something that runs needs it.
         public var on: Bool
 
         public init(
             name: String, kind: EnvironmentServiceKind, stack: [String] = [], needs: [String] = [], memoryMB: Int, memoryFixedReason: String? = nil,
-            on: Bool = true
+            storageLimitMB: Int? = nil, on: Bool = true
         ) {
             self.name = name
             self.kind = kind
@@ -38,6 +40,7 @@ public struct EnvironmentSetup: Equatable {
             self.needs = needs
             self.memoryMB = memoryMB
             self.memoryFixedReason = memoryFixedReason
+            self.storageLimitMB = storageLimitMB
             self.on = on
         }
     }
@@ -49,12 +52,14 @@ public struct EnvironmentSetup: Equatable {
     public var domains: [Domain]
     /// The memory limits a service can be given.
     public var memoryStepsMB: [Int]
+    /// The storage limits a service that has one can be given.
+    public var storageLimitStepsMB: [Int]
     public var services: [Service]
     public var addresses: [String: EnvironmentDraft.Address]
 
     public init(
         name: String, nameFixed: Bool = false, hostID: String? = nil, hostFixed: Bool = false, domains: [Domain], memoryStepsMB: [Int],
-        services: [Service], addresses: [String: EnvironmentDraft.Address]
+        storageLimitStepsMB: [Int] = [], services: [Service], addresses: [String: EnvironmentDraft.Address]
     ) {
         self.name = name
         self.nameFixed = nameFixed
@@ -62,6 +67,7 @@ public struct EnvironmentSetup: Equatable {
         self.hostFixed = hostFixed
         self.domains = domains
         self.memoryStepsMB = memoryStepsMB
+        self.storageLimitStepsMB = storageLimitStepsMB
         self.services = services
         self.addresses = addresses
     }
@@ -80,6 +86,7 @@ public struct EnvironmentSetup: Equatable {
                 let needs: [String]?
                 let memoryMb: Int
                 let memoryFixedReason: String?
+                let storageLimitMb: Int?
                 let on: Bool?
             }
 
@@ -96,6 +103,7 @@ public struct EnvironmentSetup: Equatable {
                 let hostFixed: Bool?
                 let domains: [Domain]?
                 let memorySteps: [Int]?
+                let storageLimitSteps: [Int]?
                 let services: [Service]
                 let addresses: [String: Address]?
             }
@@ -106,10 +114,11 @@ public struct EnvironmentSetup: Equatable {
         return EnvironmentSetup(
             name: setup.name ?? "", nameFixed: setup.nameFixed ?? false, hostID: setup.hostId, hostFixed: setup.hostFixed ?? false,
             domains: (setup.domains ?? []).map { Domain(name: $0.name, accountID: $0.accountId) }, memoryStepsMB: setup.memorySteps ?? [],
+            storageLimitStepsMB: setup.storageLimitSteps ?? [],
             services: setup.services.map {
                 Service(
                     name: $0.name, kind: EnvironmentServiceKind($0.kind), stack: $0.stack ?? [], needs: $0.needs ?? [], memoryMB: $0.memoryMb,
-                    memoryFixedReason: $0.memoryFixedReason, on: $0.on ?? true
+                    memoryFixedReason: $0.memoryFixedReason, storageLimitMB: $0.storageLimitMb, on: $0.on ?? true
                 )
             },
             addresses: (setup.addresses ?? [:]).mapValues {
@@ -140,24 +149,33 @@ public struct EnvironmentDraft: Equatable {
     public var hostID: String?
     /// The services it has, each with its memory limit in megabytes.
     public var memoryLimitsMB: [String: Int]
+    /// The storage limits of those that have one, in megabytes.
+    public var storageLimitsMB: [String: Int]
     /// Where each web app it has is served.
     public var addresses: [String: Address]
 
     public init(
-        repositoryID: String, environmentID: String? = nil, name: String, hostID: String?, memoryLimitsMB: [String: Int], addresses: [String: Address]
+        repositoryID: String, environmentID: String? = nil, name: String, hostID: String?, memoryLimitsMB: [String: Int], storageLimitsMB: [String: Int] = [:],
+        addresses: [String: Address]
     ) {
         self.repositoryID = repositoryID
         self.environmentID = environmentID
         self.name = name
         self.hostID = hostID
         self.memoryLimitsMB = memoryLimitsMB
+        self.storageLimitsMB = storageLimitsMB
         self.addresses = addresses
     }
 
     public var body: [String: Any] {
+        let services = Dictionary(uniqueKeysWithValues: memoryLimitsMB.map { name, memoryMB in
+            var limits = ["memory_mb": memoryMB]
+            limits["storage_limit_mb"] = storageLimitsMB[name]
+            return (name, limits)
+        })
         var body: [String: Any] = [
             "repository_id": repositoryID, "name": name, "host_id": hostID ?? NSNull(),
-            "services": memoryLimitsMB.mapValues { ["memory_mb": $0] },
+            "services": services,
             "addresses": addresses.mapValues { ["subdomain": $0.subdomain, "domain": $0.domain, "account_id": $0.accountID] },
         ]
         if let environmentID { body["environment_id"] = environmentID }
@@ -350,6 +368,8 @@ public struct EnvironmentForm: Equatable {
     public let environmentID: String?
     /// Its name when the page opened, which its title says.
     public let environmentName: String?
+    /// The storage limits its live version runs with: one can only grow from there.
+    public let appliedStorageLimitsMB: [String: Int]
     public private(set) var setup: EnvironmentSetup?
     /// Why the page has nothing to start with.
     public private(set) var setupProblem: String?
@@ -358,6 +378,7 @@ public struct EnvironmentForm: Equatable {
     /// The web apps that are off.
     public private(set) var offWebApps: Set<String> = []
     public private(set) var memoryLimitsMB: [String: Int] = [:]
+    public private(set) var storageLimitsMB: [String: Int] = [:]
     public private(set) var addresses: [String: EnvironmentDraft.Address] = [:]
     /// A subdomain was written by hand: the name no longer fills it.
     private var subdomainWritten = false
@@ -370,10 +391,14 @@ public struct EnvironmentForm: Equatable {
     /// Why the last press of the button saved nothing.
     public internal(set) var saveProblem: String?
 
-    public init(repositoryID: String, environmentID: String? = nil, environmentName: String? = nil, setup: EnvironmentSetup? = nil) {
+    public init(
+        repositoryID: String, environmentID: String? = nil, environmentName: String? = nil, appliedStorageLimitsMB: [String: Int] = [:],
+        setup: EnvironmentSetup? = nil
+    ) {
         self.repositoryID = repositoryID
         self.environmentID = environmentID
         self.environmentName = environmentName
+        self.appliedStorageLimitsMB = appliedStorageLimitsMB
         if let setup { start(with: setup) }
     }
 
@@ -384,6 +409,9 @@ public struct EnvironmentForm: Equatable {
         hostID = setup.hostID
         offWebApps = Set(setup.services.filter { $0.kind == .web && !$0.on }.map(\.name))
         memoryLimitsMB = Dictionary(setup.services.map { ($0.name, $0.memoryMB) }, uniquingKeysWith: { first, _ in first })
+        storageLimitsMB = Dictionary(
+            setup.services.compactMap { service in service.storageLimitMB.map { (service.name, $0) } }, uniquingKeysWith: { first, _ in first }
+        )
         addresses = setup.addresses
         subdomainWritten = environmentID != nil
     }
@@ -409,6 +437,8 @@ public struct EnvironmentForm: Equatable {
 
     public mutating func choose(memoryMB: Int, of service: String) { memoryLimitsMB[service] = memoryMB }
 
+    public mutating func choose(storageLimitMB: Int, of service: String) { storageLimitsMB[service] = storageLimitMB }
+
     public mutating func choose(host id: String) {
         guard setup?.hostFixed != true else { return }
         hostID = id
@@ -427,7 +457,8 @@ public struct EnvironmentForm: Equatable {
         // Every limit but an off web app's: Symphony says which data runs, and reads only those limits.
         return EnvironmentDraft(
             repositoryID: repositoryID, environmentID: environmentID, name: name, hostID: hostID,
-            memoryLimitsMB: memoryLimitsMB.filter { !offWebApps.contains($0.key) }, addresses: addresses.filter { !offWebApps.contains($0.key) }
+            memoryLimitsMB: memoryLimitsMB.filter { !offWebApps.contains($0.key) }, storageLimitsMB: storageLimitsMB,
+            addresses: addresses.filter { !offWebApps.contains($0.key) }
         )
     }
 
@@ -466,9 +497,16 @@ public struct EnvironmentForm: Equatable {
     public func isOn(_ service: EnvironmentSetup.Service) -> Bool {
         switch service.kind {
         case .web: !offWebApps.contains(service.name)
-        case .database, .cache: check?.running.map { $0.contains(service.name) } ?? service.on
+        case .database, .cache, .fileStorage: check?.running.map { $0.contains(service.name) } ?? service.on
         default: true
         }
+    }
+
+    /// The storage limits Symphony offers `service`, none below what its live version has, and the one it has when it is none of them.
+    public func storageLimitStepsMB(of service: String) -> [Int] {
+        guard let limit = storageLimitsMB[service] else { return [] }
+        let steps = (setup?.storageLimitStepsMB ?? []).filter { $0 >= appliedStorageLimitsMB[service] ?? 0 }
+        return steps.contains(limit) ? steps : (steps + [limit]).sorted()
     }
 
     /// The services that are on and need `name`. Whether one is on is asked only of those: for a data service it asks this.
@@ -542,7 +580,7 @@ public struct EnvironmentForm: Equatable {
     private static func continued(_ sentence: String) -> String { sentence.prefix(1).lowercased() + sentence.dropFirst() }
 }
 
-/// Memory in words.
+/// Memory and storage in words.
 public enum MemoryText {
     /// A limit: "512 MB", "1 GB", "1.5 GB".
     public static func limit(_ megabytes: Int) -> String {
@@ -562,5 +600,10 @@ public enum MemoryText {
         let used = Int(megabytes.rounded())
         guard let limitMB else { return limit(used) }
         return used < 1024 ? "\(used) of \(limit(limitMB))" : "\(limit(used)) of \(limit(limitMB))"
+    }
+
+    /// What is stored, of a limit when there is one: "48 MB stored", "300 MB of 5 GB", "1.2 GB of 5 GB".
+    public static func stored(_ megabytes: Int, of limitMB: Int?) -> String {
+        limit(megabytes) + (limitMB.map { " of \(limit($0))" } ?? " stored")
     }
 }

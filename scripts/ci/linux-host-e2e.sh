@@ -71,8 +71,9 @@
 #      over and deployed twice without a moment down, a third deploy's failed migration keeps the second,
 #      Symphony restarted as a release with another cloudflared replaces the host's connector, a live version
 #      that broke is replaced by the deploy that fixes it, and the site comes back from a restart of Docker;
-#   8. the move of that site to a second host with its data (scripts/ci/host-e2e/move.sh): no moment down, every row the
-#      old database took is in the new one, and the old copy goes only on a person's yes;
+#   8. the second environment (deploys.sh), whose app keeps a file in its file storage over its deploys, moves to a
+#      second host with it and is removed; then the move of the site there with its data (scripts/ci/host-e2e/move.sh):
+#      no moment down, every row the old database took is in the new one, and the old copy goes only on a person's yes;
 #   9. teardown: no sandbox container, network, volume or network monitor (`ip monitor`) left; after
 #      the restart in 6 only the new Symphony's monitor runs.
 #
@@ -113,10 +114,13 @@ wait_line() {
   log "no ready line in $file:"; cat "$file" >&2; return 1
 }
 
+# A control request. One Symphony refuses fails as before, and says what Symphony answered.
 control() {
   method="$1" path="$2"; shift 2
-  curl -fsS -X "$method" -H "Authorization: Bearer $(cat "$work/state/control_token")" \
-    -H 'content-type: application/json' "$engine/api/v1/control/$path" "$@"
+  answer="$(curl -sS --fail-with-body -X "$method" -H "Authorization: Bearer $(cat "$work/state/control_token")" \
+    -H 'content-type: application/json' "$engine/api/v1/control/$path" "$@")" \
+    || { status=$?; printf 'linux-host-e2e: %s control/%s was refused: %s\n' "$method" "$path" "$answer" >&2; return "$status"; }
+  printf '%s\n' "$answer"
 }
 
 ticket_events() {
@@ -687,6 +691,9 @@ YAML
       deployed_site
     fi
     second_environment
+    second_host
+    move_files
+    second_environment_removed
     what_held
     move_site
   fi

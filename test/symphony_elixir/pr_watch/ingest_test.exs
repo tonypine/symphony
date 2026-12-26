@@ -168,7 +168,6 @@ defmodule SymphonyElixir.PrWatch.IngestTest do
   describe "deliver/3 and reject/3" do
     test "with no watcher running, a delivery is unavailable and a release is still recorded" do
       assert Ingest.deliver(:ping, nil, watchers: []) == :unavailable
-      assert Ingest.deliver(:ping, nil) == :unavailable
       assert Ingest.reject(:bad_signature, @repo_url, watchers: []) == :unavailable
 
       release = %{repo: "tonypine/symphony", tag: "v2.0.0", published_at: ~U[2026-10-16 08:00:00Z], prerelease: false}

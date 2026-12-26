@@ -311,9 +311,10 @@ func (s appServices) runningNames(ctx context.Context) ([]string, error) {
 	return names, nil
 }
 
-// running are the ticket's service containers: each service's name and the image it runs.
+// running are the ticket's service containers: each service's name and the image it runs, as it was
+// asked for: without --no-trunc docker drops the digest of an image named by tag and digest.
 func (s appServices) running(ctx context.Context) (map[string]string, error) {
-	output, err := run(ctx, nil, nil, "ps", "--filter", "label=symphony.service", "--filter", "label=symphony.ticket="+s.ticket, "-a", "--format", `{{.Label "symphony.service"}} {{.Image}}`)
+	output, err := run(ctx, nil, nil, "ps", "--filter", "label=symphony.service", "--filter", "label=symphony.ticket="+s.ticket, "-a", "--no-trunc", "--format", `{{.Label "symphony.service"}} {{.Image}}`)
 	if err != nil {
 		return nil, fmt.Errorf("listing the app services: %w", err)
 	}

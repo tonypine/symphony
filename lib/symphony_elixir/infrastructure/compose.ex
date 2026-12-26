@@ -5,12 +5,13 @@ defmodule SymphonyElixir.Infrastructure.Compose do
 
   A project is named `<repository>-<environment>`, so environments sharing a host never share a
   container, a network or a volume. Each service keeps its data in a named volume of its project:
-  the agent never removes one. A secret reaches a container as a Compose secret, a file the agent
+  the agent never removes one. The volume of `file-storage` has a size limit (`storage_limit_mb/2`), so the agent makes it
+  before the project starts (`volumes`) and the compose file names it as external. A secret reaches a container as a Compose secret, a file the agent
   writes from the agent channel under the project's `secrets/` folder; the compose file names the
   file, never the value.
 
-  `project/3` is the environment's data: `postgres` and `redis`, which outlive every
-  version of the app. `app/1` is one deploy of the app's own services (`SymphonyElixir.RepoManifest.Deploy`),
+  `project/3` is the environment's data: `postgres`, `redis` and `file-storage` (an S3 server, VersityGW), which outlive
+  every version of the app. `app/1` is one deploy of the app's own services (`SymphonyElixir.RepoManifest.Deploy`),
   a project of its own beside the data's and beside the version it replaces. Its containers' service
   names end with the deploy, so two versions on one network never answer for each other, and each has
   its plain name (`api`) on the project's own network. A service joins the data's network only when it
@@ -19,7 +20,10 @@ defmodule SymphonyElixir.Infrastructure.Compose do
 
   No password is in a command line, an environment variable or the compose file: postgres makes its
   database from the file and starts without it, redis reads its configuration from its standard input,
-  and the app reads each connection address from a file (`DATABASE_URL_FILE`, `REDIS_URL_FILE`). So it does each
+  and the app reads each connection address from a file (`DATABASE_URL_FILE`, `REDIS_URL_FILE`). The file storage's
+  server takes its keys only from its own environment, which its start fills from their files: `docker inspect` does not
+  show them, root on the host can. The app has the same files (`FILE_STORAGE_ACCESS_KEY_ID_FILE`,
+  `FILE_STORAGE_SECRET_ACCESS_KEY_FILE`), and the rest of what it needs in plain variables (`given_variables/1`). So it does each
   secret a person set for the environment (`SymphonyElixir.Infrastructure.EnvironmentVariables`): `NAME_FILE` names the
   file `NAME` is in.
 
@@ -31,8 +35,13 @@ defmodule SymphonyElixir.Infrastructure.Compose do
 
   alias SymphonyElixir.Infrastructure.EnvironmentVariables
   alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.Runner.AppServices
 
-  @images %{"postgres" => "postgres:17-alpine", "redis" => "redis:7-alpine"}
+  @images %{
+    "postgres" => "postgres:17-alpine",
+    "redis" => "redis:7-alpine",
+    "file-storage" => AppServices.file_storage_image()
+  }
   @rendered Map.keys(@images)
   @edge "symphony_edge"
   # The end-to-end test names another (`config :symphony_elixir, :connector_image`), as a later release would.
@@ -46,16 +55,36 @@ defmodule SymphonyElixir.Infrastructure.Compose do
   @retry_after_seconds 120
   # A container's memory limit unless the environment says another, in MB: far above what it uses, so one gone wrong
   # takes no more.
-  @memory_mb %{"postgres" => 1024, "redis" => 384, "app" => 512, "cloudflared" => 256, "maintenance" => 32}
+  @memory_mb %{"postgres" => 1024, "redis" => 384, "file-storage" => 256, "app" => 512, "cloudflared" => 256, "maintenance" => 32}
+  # The most a data service's volume may hold unless the environment says another, in MB. Those absent have no limit.
+  @storage_limit_mb %{"file-storage" => 5120}
 
-  @typedoc "A rendered project: its name, its files by path, the secrets it reads, its services and images."
+  # Where the file storage's server listens and keeps its buckets. The host's agent puts a site's files there, and the
+  # mark beside them that has the server start read-only, when the site moves.
+  @file_storage_port 7070
+  @file_storage_buckets "/data/buckets"
+  @file_storage_read_only "/data/read-only"
+  # The bucket the host's agent makes before the app starts.
+  @file_storage_bucket "files"
+
+  @typedoc "A variable an app is given for a data service it needs: its `value`, nil for a `secret` one, which it reads from the file `<name>_FILE` names."
+  @type given_variable :: %{name: String.t(), value: String.t() | nil, secret: boolean()}
+
+  @typedoc "A secret a project reads: its name in Symphony's store, and its file in the project's folder."
+  @type secret :: %{name: String.t(), file: String.t()}
+
+  @typedoc "A volume with a size limit, which the host's agent makes under its whole name for one service."
+  @type volume :: %{name: String.t(), service: String.t(), size_limit_mb: pos_integer()}
+
+  @typedoc "A rendered project: its name, its files by path, the secrets it reads, its services and images, and its `volumes` with a size limit when it has any."
   @type project :: %{
           :name => String.t(),
           :files => %{String.t() => String.t()},
-          :secrets => [%{name: String.t(), file: String.t()}],
+          :secrets => [secret()],
           :services => [String.t()],
           :images => [String.t()],
           :memory_mb => pos_integer(),
+          optional(:volumes) => [volume(), ...],
           optional(:keep_until_healthy) => boolean()
         }
 
@@ -93,6 +122,32 @@ defmodule SymphonyElixir.Infrastructure.Compose do
     end
   end
 
+  @doc "The most the volume of `service` may hold, in MB: what `services`, an environment's revision's, says, else the usual for it. Nil for a service without such a limit."
+  @spec storage_limit_mb(String.t(), map()) :: pos_integer() | nil
+  def storage_limit_mb(service, services \\ %{}) do
+    case {@storage_limit_mb[service], services[service]} do
+      {usual_mb, %{"storage_limit_mb" => limit_mb}} when usual_mb != nil and is_integer(limit_mb) -> limit_mb
+      {usual_mb, _not_said} -> usual_mb
+    end
+  end
+
+  @doc "The variables an app that needs the data service `service` is given."
+  @spec given_variables(String.t()) :: [given_variable()]
+  def given_variables("postgres"), do: [secret_variable("DATABASE_URL")]
+  def given_variables("redis"), do: [secret_variable("REDIS_URL")]
+
+  def given_variables("file-storage") do
+    [
+      %{name: "FILE_STORAGE_ENDPOINT", value: "http://file-storage:#{@file_storage_port}", secret: false},
+      %{name: "FILE_STORAGE_REGION", value: "us-east-1", secret: false},
+      %{name: "FILE_STORAGE_BUCKET", value: @file_storage_bucket, secret: false},
+      secret_variable("FILE_STORAGE_ACCESS_KEY_ID"),
+      secret_variable("FILE_STORAGE_SECRET_ACCESS_KEY")
+    ]
+  end
+
+  defp secret_variable(name), do: %{name: name, value: nil, secret: true}
+
   @doc "The most memory the connector of a host may use, in MB."
   @spec connector_memory_mb() :: pos_integer()
   def connector_memory_mb, do: @memory_mb["cloudflared"]
@@ -106,23 +161,32 @@ defmodule SymphonyElixir.Infrastructure.Compose do
     on = services |> Map.keys() |> Enum.map(&to_string/1) |> Enum.filter(&(&1 in @rendered)) |> Enum.sort()
 
     if on != [] do
-      secrets = Enum.map(on, &secret(repository_id, name, &1))
+      project = project_name(repository_id, name)
+      secrets = Enum.flat_map(on, &secrets(repository_id, name, &1))
+
+      limited_volumes =
+        for service <- on, limit_mb = storage_limit_mb(service, services) do
+          %{name: "#{project}_#{volume(service)}", service: service, size_limit_mb: limit_mb}
+        end
 
       compose = %{
-        "name" => project_name(repository_id, name),
+        "name" => project,
         "services" => Map.new(on, &{&1, service(&1, memory_mb(&1, services))}),
-        "volumes" => Map.new(on, &{volume(&1), %{}}),
+        "volumes" => on |> Map.new(&{volume(&1), %{}}) |> Map.merge(Map.new(limited_volumes, &{volume(&1.service), external(&1.name)})),
         "secrets" => Map.new(secrets, &{Path.basename(&1.file), %{"file" => "./" <> &1.file}})
       }
 
-      %{
-        name: compose["name"],
+      rendered = %{
+        name: project,
         files: %{"compose.yml" => Jason.encode!(compose, pretty: true) <> "\n"},
         secrets: secrets,
         services: on,
         images: Enum.map(on, &@images[&1]),
         memory_mb: on |> Enum.map(&memory_mb(&1, services)) |> Enum.sum()
       }
+
+      # Left out when there is none, so that what a host without one is told stays as it was.
+      if limited_volumes == [], do: rendered, else: Map.put(rendered, :volumes, limited_volumes)
     end
   end
 
@@ -197,7 +261,7 @@ defmodule SymphonyElixir.Infrastructure.Compose do
     running = Map.new(app.services, &{app_service(&1, app.id), app_container(deploy.services[&1], app)})
     migration = migration(app)
     undo = undo(app)
-    secrets = for(data <- Enum.sort(app.data), do: url(app, data)) ++ person_secrets(app)
+    secrets = Enum.flat_map(Enum.sort(app.data), &given_secrets(app, &1)) ++ person_secrets(app)
 
     compose = %{
       "name" => app_project_name(app),
@@ -311,8 +375,9 @@ defmodule SymphonyElixir.Infrastructure.Compose do
 
   defp service_container(service, app) do
     data = Enum.sort(for need <- service.needs, need in app.data, do: need)
-    set = service.secrets |> Map.keys() |> Enum.sort()
-    files = for variable <- Enum.map(data, &url_variable/1) ++ set, into: %{}, do: {variable <> "_FILE", "/run/secrets/" <> String.downcase(variable)}
+    {secret, plain} = data |> Enum.flat_map(&given_variables/1) |> Enum.split_with(& &1.secret)
+    secrets = Enum.map(secret, & &1.name) ++ Enum.sort(Map.keys(service.secrets))
+    files = for variable <- secrets, into: %{}, do: {variable <> "_FILE", "/run/secrets/" <> String.downcase(variable)}
     hostnames = app[:hostnames] || %{}
 
     addresses =
@@ -324,8 +389,8 @@ defmodule SymphonyElixir.Infrastructure.Compose do
 
     Map.merge(common(memory_mb(service.name, limits(app))), %{
       "image" => app.images[service.name],
-      "environment" => service.env |> Map.new(fn {name, value} -> {name, literal(value)} end) |> Map.merge(addresses) |> Map.merge(files),
-      "secrets" => Enum.map(data, &url_file/1) ++ Enum.map(set, &String.downcase/1)
+      "environment" => service.env |> Map.new(fn {name, value} -> {name, literal(value)} end) |> Map.merge(addresses) |> Map.merge(Map.new(plain, &{&1.name, &1.value})) |> Map.merge(files),
+      "secrets" => Enum.map(secrets, &String.downcase/1)
     })
   end
 
@@ -381,10 +446,9 @@ defmodule SymphonyElixir.Infrastructure.Compose do
 
   defp external(name), do: %{"name" => name, "external" => true}
 
-  defp url(app, data), do: %{name: "#{app.repository_id}/#{app.name}/#{url_variable(data)}", file: "secrets/#{url_file(data)}"}
-  defp url_variable("postgres"), do: "DATABASE_URL"
-  defp url_variable("redis"), do: "REDIS_URL"
-  defp url_file(data), do: data |> url_variable() |> String.downcase()
+  # What the app reads of the data service `data` from files, each named as its variable.
+  defp given_secrets(app, data), do: for(%{name: name, secret: true} <- given_variables(data), do: named_secret(app.repository_id, app.name, name))
+  defp named_secret(repository_id, name, variable), do: %{name: "#{repository_id}/#{name}/#{variable}", file: "secrets/" <> String.downcase(variable)}
 
   @doc """
   The password secret a connection address is made from, and the address: `<repository>/<environment>/DATABASE_URL`
@@ -431,10 +495,10 @@ defmodule SymphonyElixir.Infrastructure.Compose do
     "#{repository_id}-#{name}" |> String.downcase() |> String.replace(~r/[^a-z0-9_-]+/, "-")
   end
 
-  # The application secret a service reads: `<repository>/<environment>/<SERVICE>_PASSWORD`.
-  defp secret(repository_id, name, service) do
-    %{name: "#{repository_id}/#{name}/#{String.upcase(service)}_PASSWORD", file: "secrets/#{service}_password"}
-  end
+  # The application secrets a service reads: the file storage's keys, which are the app's too, else
+  # `<repository>/<environment>/<SERVICE>_PASSWORD`.
+  defp secrets(repository_id, name, "file-storage"), do: given_secrets(%{repository_id: repository_id, name: name}, "file-storage")
+  defp secrets(repository_id, name, service), do: [named_secret(repository_id, name, String.upcase(service) <> "_PASSWORD")]
 
   defp volume(service), do: service <> "_data"
 
@@ -473,5 +537,37 @@ defmodule SymphonyElixir.Infrastructure.Compose do
     })
   end
 
-  defp healthcheck(command), do: %{"test" => ["CMD-SHELL", command], "interval" => "10s", "timeout" => "5s", "retries" => 5}
+  # The server takes its keys from its environment alone, so its start reads them from their files. The buckets
+  # have a folder of their own: the read-only mark beside it is no bucket. A write is answered once it is on the
+  # disk (`VGW_FSYNC`: without it a power cut loses what was answered). An upload has 255 parts at most: the list
+  # of more does not fit in what the volume keeps beside a file, and the server would lose it.
+  defp service("file-storage", memory_mb) do
+    start = """
+    ROOT_ACCESS_KEY_ID="$$(cat /run/secrets/file_storage_access_key_id)"
+    ROOT_SECRET_ACCESS_KEY="$$(cat /run/secrets/file_storage_secret_access_key)"
+    export ROOT_ACCESS_KEY_ID ROOT_SECRET_ACCESS_KEY
+    mkdir -p #{@file_storage_buckets}
+    if [ -e #{@file_storage_read_only} ]; then export VGW_READ_ONLY=true; fi
+    exec /usr/local/bin/docker-entrypoint.sh
+    """
+
+    Map.merge(common(memory_mb), %{
+      "image" => @images["file-storage"],
+      "entrypoint" => ["/bin/sh", "-ec", start],
+      "environment" => %{
+        "VGW_BACKEND" => "posix",
+        "VGW_BACKEND_ARG" => @file_storage_buckets,
+        "VGW_FSYNC" => "true",
+        "VGW_HEALTH" => "/_/health",
+        "VGW_MP_MAX_PARTS" => "255"
+      },
+      "secrets" => ["file_storage_access_key_id", "file_storage_secret_access_key"],
+      "volumes" => ["#{volume("file-storage")}:/data"],
+      "healthcheck" => healthcheck(["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:#{@file_storage_port}/_/health"])
+    })
+  end
+
+  defp healthcheck(command) when is_binary(command), do: health_test(["CMD-SHELL", command])
+  defp healthcheck(program) when is_list(program), do: health_test(["CMD" | program])
+  defp health_test(test), do: %{"test" => test, "interval" => "10s", "timeout" => "5s", "retries" => 5}
 end

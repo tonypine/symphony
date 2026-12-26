@@ -72,6 +72,7 @@
     {"id": "env_stuck", "state": "failed", "error": "shop-old: volume is in use"}
   ],
   "stopping": ["shop-production-old"],
+  "file_storage": {"ready": true, "room_gb": 42},
   "usage": {
     "now": {
       "storefront-staging/postgres": {"cpu_percent": 1.2, "memory_mb": 53, "limit_mb": 1024},

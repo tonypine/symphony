@@ -34,5 +34,10 @@
       { "id": "mov_contract", "project": "shop-production", "services": ["postgres", "redis"], "state": "read_only", "enforced": true }
     ]
   },
+  "file_storage": {
+    "site_data": [
+      { "id": "mov_contract", "project": "shop-production", "services": ["file-storage", "postgres", "redis"], "state": "read_only" }
+    ]
+  },
   "pull_ahead": ["nginx:1.30.9-alpine"]
 }

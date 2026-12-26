@@ -494,7 +494,7 @@ public struct RepoInfrastructure: Equatable {
                 memory: service.memory.map { usage in
                     memoryUsage(usage, silent: environment.hostSilent) { MemoryText.used($0, of: service.memoryLimitMB) }
                 },
-                storage: service.storageMB.map(MemoryText.limit)
+                storage: service.storageMB.map { MemoryText.stored($0, of: service.storageLimitMB) }
             )
         }
     }
