@@ -135,6 +135,17 @@ defmodule SymphonyElixir.Runner.RunServicesTest do
     assert RunServices.running(home) == []
   end
 
+  test "file-storage runs on the image Symphony pins and gives the agent the variables of a deploy", %{options: options, home: home} do
+    answer = decode(RunServices.call("start_service", "/agent.sock", "run-1", %{"service" => "file-storage"}, options))
+    assert %{"service" => "file-storage", "image" => "versity/versitygw:v1.12.0@sha256:" <> _digest, "port" => 7070, "running" => true, "env" => env} = answer
+    names = ~w(FILE_STORAGE_ACCESS_KEY_ID_FILE FILE_STORAGE_BUCKET FILE_STORAGE_ENDPOINT FILE_STORAGE_REGION FILE_STORAGE_SECRET_ACCESS_KEY_FILE)
+    assert env |> Map.keys() |> Enum.sort() == names
+    # The same ones reach the agent's shell, and the server is reached straight.
+    assert %{"NO_PROXY" => hosts} = variables = Runtimes.variables(home)
+    assert Map.take(variables, names) == env
+    assert "file-storage" in String.split(hosts, ",")
+  end
+
   test "the services a spec attaches to its run are read as the host agent takes them" do
     spec = %{
       "services" => [
@@ -271,6 +282,8 @@ defmodule SymphonyElixir.Runner.RunServicesTest do
     assert {false, "invalid_service", "\"x\" is not a port"} = code.(%{"service" => "redis"})
     Process.put(:refusal, {:error, {:refused, 502, "app service redis (redis:7) was not ready within 3m0s"}})
     assert {false, "service_not_started", "app service redis (redis:7) was not ready within 3m0s"} = code.(%{"service" => "redis"})
+    Process.put(:refusal, {:error, {:not_ready, "app service file-storage started, but its bucket files could not be created (403): AccessDenied"}})
+    assert {false, "service_not_started", "app service file-storage started, but its bucket files" <> _rest} = code.(%{"service" => "file-storage"})
     Process.put(:refusal, {:error, {:unreachable, "this sandbox has no host agent socket"}})
     assert {false, "host_agent_unreachable", "The host agent could not be asked: this sandbox has no host agent socket"} = code.(%{"service" => "redis"})
 
