@@ -209,6 +209,14 @@ To change a version, change its line in the list (and `BASE` in `images/run/Dock
 `packages: read` and a login to ghcr.io. `bash scripts/ci/base-image-test.sh` tests the script
 against a stub `docker`.
 
+An agent's own Python and Pillow are pinned in three places, which tests hold together: the run image
+(`images/run/Dockerfile`), a Mac VM's set-up (`host_agent/internal/sandbox/macuser/vmsetup.go`) and
+Symphony's own machine (`lib/symphony_elixir/agent_python.ex`). To change a version, change it in all
+three with its SHA-256 for each platform: Python's from python-build-standalone's release, Pillow's
+from `https://pypi.org/pypi/pillow/<version>/json`. Pillow's wheel is of one minor version of Python
+(`cp315`), so a new minor version of Python changes both. ImageMagick has no pin of its own: the run
+image has Debian bookworm's (version 6: `montage`, `convert`, `identify`), a Mac VM Homebrew's.
+
 Use the fast local gate while iterating:
 
 ```bash

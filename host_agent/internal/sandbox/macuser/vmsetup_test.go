@@ -118,11 +118,11 @@ func TestOnlyTheMissingToolsAreInstalledAsHomebrewsOwner(t *testing.T) {
 	if err := f.driver.ensureSetUpTools(context.Background(), &bytes.Buffer{}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(f.seen(), "sudo -u brewer -H env ") || !strings.Contains(f.seen(), f.driver.Tools.Brew+" install --quiet shellcheck minisign socat xcodegen") {
+	if !strings.Contains(f.seen(), "sudo -u brewer -H env ") || !strings.Contains(f.seen(), f.driver.Tools.Brew+" install --quiet shellcheck minisign socat xcodegen imagemagick") {
 		t.Fatalf("argv\n%s", f.seen())
 	}
 	for _, tool := range setUpTools {
-		_ = os.WriteFile(filepath.Join(programs, tool), nil, 0o755)
+		_ = os.WriteFile(filepath.Join(programs, setUpProgram(tool)), nil, 0o755)
 	}
 	before := f.seen()
 	if err := f.driver.ensureSetUpTools(context.Background(), &bytes.Buffer{}); err != nil || f.seen() != before {
@@ -130,8 +130,8 @@ func TestOnlyTheMissingToolsAreInstalledAsHomebrewsOwner(t *testing.T) {
 	}
 }
 
-// A Python that is not the pinned archive's is not installed, one of another version is replaced, and a second run does
-// nothing.
+// A Python or a Pillow that is not the pinned download's is not installed, nor a Python without Pillow, one of another
+// version is replaced, and a second run does nothing.
 func TestTheAgentsPythonIsInstalledWholeInItsOwnFolder(t *testing.T) {
 	f, _ := newSetUpFixture(t)
 	tools := filepath.Join(f.root, "agent-tools")
@@ -140,17 +140,19 @@ func TestTheAgentsPythonIsInstalledWholeInItsOwnFolder(t *testing.T) {
 	if _, err := os.Stat(f.driver.Tools.Tar); err != nil {
 		f.driver.Tools.Tar = "/bin/tar"
 	}
-	python := func(folder, version string) {
+	// The stand-in says its versions, and records Pillow's install.
+	python := func(folder, versions string) {
 		bin := filepath.Join(folder, "python", "bin")
 		if err := os.MkdirAll(bin, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(bin, "python3"), []byte("#!/bin/sh\necho Python "+version+"\n"), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(bin, "python3"), []byte("#!/bin/sh\ncase \"$*\" in *' pip '*) echo \"python3 $*\" >> '"+f.state+"/argv'; [ ! -f '"+f.state+"/fail.pip' ]; exit;; esac\necho "+versions+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	python(tools, "3.9.6")
-	python(filepath.Join(f.root, "published"), agentPythonVersion)
+	pinned := agentPythonVersion + " " + agentPillowVersion
+	python(tools, agentPythonVersion+" 1.0")
+	python(filepath.Join(f.root, "published"), pinned)
 	archive := filepath.Join(f.state, "python.tar.gz")
 	if said, err := exec.Command(f.driver.Tools.Tar, "-czf", archive, "-C", filepath.Join(f.root, "published"), "python").CombinedOutput(); err != nil {
 		t.Fatalf("%s", said)
@@ -160,7 +162,7 @@ func TestTheAgentsPythonIsInstalledWholeInItsOwnFolder(t *testing.T) {
 state="$(dirname "$(dirname "$0")")/s"
 echo "curl $*" >> "$state/argv"
 while [ "$1" != -o ]; do shift; done
-cp "$state/python.tar.gz" "$2"
+case "$2" in *.whl) echo wheel > "$2" ;; *) cp "$state/python.tar.gz" "$2" ;; esac
 `
 	if err := os.WriteFile(f.driver.Tools.Curl, []byte(curl), 0o755); err != nil {
 		t.Fatal(err)
@@ -170,22 +172,34 @@ cp "$state/python.tar.gz" "$2"
 		t.Fatal(err)
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(content))
-	ensure := func(digest string) error {
-		return f.driver.ensureAgentPython(context.Background(), digest, &bytes.Buffer{})
+	wheelDigest := fmt.Sprintf("%x", sha256.Sum256([]byte("wheel\n")))
+	ensure := func(pythonDigest, pillowDigest string) error {
+		return f.driver.ensureAgentPython(context.Background(), pythonDigest, pillowDigest, &bytes.Buffer{})
 	}
 	installed := func() string {
 		said, _ := exec.Command(filepath.Join(tools, "python", "bin", "python3"), "--version").Output()
 		return strings.TrimSpace(string(said))
 	}
 
-	if err := ensure(agentPythonDigest); err == nil || !strings.Contains(err.Error(), "has the SHA-256 "+digest) || installed() != "Python 3.9.6" {
+	old := installed()
+	if err := ensure(agentPythonDigest, wheelDigest); err == nil || !strings.Contains(err.Error(), "has the SHA-256 "+digest) || installed() != old {
 		t.Fatalf("err = %v, installed %s", err, installed())
 	}
-	if err := ensure(digest); err != nil || installed() != "Python "+agentPythonVersion || !strings.Contains(f.seen(), agentPythonArchive) {
+	if err := ensure(digest, agentPillowDigest); err == nil || !strings.Contains(err.Error(), "has the SHA-256 "+wheelDigest) || installed() != old {
+		t.Fatalf("err = %v, installed %s", err, installed())
+	}
+	f.set("fail.pip", "")
+	if err := ensure(digest, wheelDigest); err == nil || installed() != old {
+		t.Fatalf("err = %v, installed %s", err, installed())
+	}
+	if err := os.Remove(filepath.Join(f.state, "fail.pip")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensure(digest, wheelDigest); err != nil || installed() != pinned || !strings.Contains(f.seen(), agentPythonArchive) || !strings.Contains(f.seen(), agentPillowURL) {
 		t.Fatalf("err = %v, installed %s, argv\n%s", err, installed(), f.seen())
 	}
 	before := f.seen()
-	if err := ensure(digest); err != nil || f.seen() != before {
+	if err := ensure(digest, wheelDigest); err != nil || f.seen() != before {
 		t.Fatalf("err = %v: a second run does nothing", err)
 	}
 	if entries, _ := os.ReadDir(tools); len(entries) != 1 {
@@ -199,7 +213,8 @@ func TestTheAgentsPythonIsTheRunImages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, fact := range []string{"ARG PYTHON_VERSION=" + agentPythonVersion + "\n", "ARG PYTHON_RELEASE=" + agentPythonRelease + "\n", "-C " + agentToolsFolder + " "} {
+	for _, fact := range []string{"ARG PYTHON_VERSION=" + agentPythonVersion + "\n", "ARG PYTHON_RELEASE=" + agentPythonRelease + "\n",
+		"ARG PILLOW_VERSION=" + agentPillowVersion + "\n", "ARG PILLOW_PYTHON=" + agentPillowPython + "\n", " install -y --no-install-recommends imagemagick;", "-C " + agentToolsFolder + " "} {
 		if !strings.Contains(string(dockerfile), fact) {
 			t.Errorf("the run image has no %q", fact)
 		}
