@@ -64,12 +64,12 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   """
 
   alias SymphonyElixir.ClaudeCode.AppServer
-  alias SymphonyElixir.{Config, FirstTurnPrompt, Infrastructure, Messages, PrWatch, Questions, RunStore, TicketPlan}
+  alias SymphonyElixir.{Config, FirstTurnPrompt, Infrastructure, Messages, PrWatch, Questions, RunStore}
   alias SymphonyElixir.Config.Schema.Execution
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PhaseSteps.FailedCheck
   alias SymphonyElixir.RemoteRuns.{Dispatcher, RunnerLoss, SetupSteps}
-  alias SymphonyElixir.TicketPullRequest
+  alias SymphonyElixir.{TicketEvents, TicketPlan, TicketPullRequest}
 
   @registry __MODULE__
   # How often a waiting task looks for a run whose end nobody decides (see the moduledoc).
@@ -88,6 +88,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
           | {:start_refused, error :: String.t() | nil}
           | :host_full
           | {:host_restarted, error :: String.t() | nil}
+          | {:out_of_memory, error :: String.t() | nil}
           | {:symphony_unreachable, error :: String.t() | nil}
           | {:held, {:usage_limited, map()}}
           | {:pass, map()}
@@ -290,7 +291,8 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   What the `run.finished` `payload` of a run that did not pass tells its waiting task
   (`notify_end/2`): `{:start_refused, error}` for a run lost because its host's agent declined its
   start for good (`SymphonyElixir.RemoteRuns.Report.lost/3`), `:host_full` for one it declined because it had no
-  place left, `{:host_restarted, error}` for one its host's restart cut off, else `{:ended, outcome, error}`. Those markers count only on a `lost` run, the only end Symphony gives them.
+  place left, `{:host_restarted, error}` for one its host's restart cut off, `{:out_of_memory, error}` for one its host stopped for
+  memory, else `{:ended, outcome, error}`. Those markers count only on a `lost` run, the only end Symphony gives them.
   A run its runner stopped as Symphony stayed out of reach (`SymphonyElixir.Runner.Walk`) is `{:symphony_unreachable, error}`.
   """
   @spec convert_run_finished_to_run_end(map()) :: run_end()
@@ -302,6 +304,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
       {"lost", _any} when start_refused? -> {:start_refused, error}
       {"lost", "host_full"} -> :host_full
       {"lost", "host_restarted"} -> {:host_restarted, error}
+      {"lost", "out_of_memory"} -> {:out_of_memory, error}
       {"stopped", "symphony_unreachable"} -> {:symphony_unreachable, error}
       {outcome, _any} -> {:ended, outcome, error}
     end
@@ -449,6 +452,10 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
 
   defp await_end(%{run_id: run_id, monitor: monitor} = wait, orphaned_before?) do
     receive do
+      {__MODULE__, ^run_id, {:out_of_memory, error}} ->
+        again? = stopped_for_memory_before?(wait)
+        result(wait.host_id, if(again?, do: {:ended, "lost", error}, else: {:out_of_memory, error}))
+
       {__MODULE__, ^run_id, run_end} ->
         result(wait.host_id, run_end)
 
@@ -477,6 +484,15 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
           do: result(wait.host_id, {:failed, "Run #{run_id} ended, but nothing decided its end"}),
           else: await_end(wait, orphaned?)
     end
+  end
+
+  # A run its host stopped for memory did not fail: the ticket's next run does the step again. When the run
+  # before it ended so too, the step does not fit beside what else runs there, and doing it again at once
+  # would not end: that is a failed run, counted and retried as any other.
+  defp stopped_for_memory_before?(%{issue_id: issue_id, run_id: run_id}) do
+    ends = TicketEvents.query(issue_id, types: ["run.finished"], limit: :all)
+    before = is_list(ends) && ends |> Enum.reject(&(&1.payload[:run_id] == run_id)) |> List.last()
+    match?(%{payload: %{ended_because: "out_of_memory"}}, before)
   end
 
   defp tell_setup(wait, setup, true) when is_pid(wait.recipient),
@@ -529,6 +545,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
 
   # Its host's restart cut the run off (a power cut): it did not fail, and the ticket's next run goes on from there.
   defp result(_host_id, {:host_restarted, error}), do: {:error, {:host_restarted, error}}
+  defp result(_host_id, {:out_of_memory, error}), do: {:error, {:out_of_memory, error}}
   # So did Symphony's being out of reach for longer than the runner waits.
   defp result(_host_id, {:symphony_unreachable, error}), do: {:error, {:symphony_unreachable, error}}
   defp result(_host_id, {:ended, outcome, error}), do: {:error, {:host_run_ended, outcome, error}}

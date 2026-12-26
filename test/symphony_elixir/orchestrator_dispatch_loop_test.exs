@@ -931,7 +931,11 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
     end
   end
 
-  for {cut_off, exit} <- [host_restarted: "cut off: its host restarted", symphony_unreachable: "cut off: its host could not reach Symphony"] do
+  for {cut_off, exit} <- [
+        host_restarted: "cut off: its host restarted",
+        out_of_memory: "cut off: its host ran out of memory for its runs",
+        symphony_unreachable: "cut off: its host could not reach Symphony"
+      ] do
     test "runs cut off by #{cut_off} count no try and no dispatch, ask nobody, and are followed at once" do
       :ok = RunStore.clear()
       pid = start_orchestrator(:"CutOffUncounted_#{unquote(cut_off)}")

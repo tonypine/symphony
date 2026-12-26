@@ -57,23 +57,11 @@ type HeavySteps interface {
 	HeavySteps() *heavy.Queue
 }
 
-// MemoryKills is a driver whose sandboxes are each held to their memory, and who knows when the system killed a process
-// of one for using all of it.
+// MemoryKills is a driver that knows when the system killed a sandbox, or a process of it, for its memory.
 type MemoryKills interface {
-	// MemoryKilledAt is the memory the sandbox is held to, in MB, when the system killed a process of it for using all
-	// of that since its last runner was started; zero when it did not, or it can't be known.
-	MemoryKilledAt(ctx context.Context, sandbox Sandbox) int
-}
-
-// MemoryShares is a driver whose sandboxes share the host's memory: one alone may use all the host has for sandboxes
-// (Limits.MemoryMB of a spec that reserves), and while several run each is held to its part of it.
-type MemoryShares interface {
-	// MemoryNeededMB is the least the sandbox can be held to now, in MB: what it uses and a margin to grow in, the same
-	// of its app services, never less than its reserve. False for a sandbox it can't be read of: one not made yet, or stopped.
-	MemoryNeededMB(ctx context.Context, sandbox Sandbox) (int, bool)
-	// HoldMemory holds the sandbox, its app services included, to memoryMB from now on, while goingRuns runs, its own
-	// included, share the host's memory.
-	HoldMemory(ctx context.Context, sandbox Sandbox, memoryMB, goingRuns int) error
+	// StoppedForMemory is what the sandbox used when that happened since its last runner was started; false when it did
+	// not happen, or it can't be known.
+	StoppedForMemory(ctx context.Context, sandbox Sandbox) (MemoryStop, bool)
 }
 
 // RunnerEnd is how a runner's process ended: its exit status as the system says it ("exit status
@@ -294,16 +282,17 @@ type Ticket struct {
 	IssueID string `json:"issue_id"`
 }
 
-// Limits are a sandbox's share of the host: the most it may use, and MemoryReservationMB, the memory it keeps when the
-// host runs short; zero from a Symphony that reserves none. From one that reserves, MemoryMB is what the host has for
-// its sandboxes together and CPUs every core of it: a sandbox alone has all of it, the system splits the CPUs between
-// the sandboxes that compete, and the agent holds each to its part of the memory while several run (MemoryShares).
+// Limits are what a sandbox may use of the host: the most, and MemoryReservationMB, the memory guaranteed to it whatever
+// the others use; zero from a Symphony that reserves none. From one that reserves, MemoryMB is what the host has for
+// its sandboxes together and CPUs every core of it: a sandbox alone may use all of it, the system splits the CPUs between
+// the sandboxes that compete, and while several run the agent keeps the memory guaranteed to each from the others
+// (SharedMemory).
 type Limits struct {
 	CPUs                float64 `json:"cpus"`
 	MemoryMB            int     `json:"memory_mb"`
 	MemoryReservationMB int     `json:"memory_reservation_mb"`
-	// GoingRuns is how many runs, this one included, shared the host's memory when the agent last worked their parts
-	// out: the agent's own, never a spec's. Zero where nothing is shared.
+	// GoingRuns is how many runs, this one included, shared the host's memory when the agent last divided it: the
+	// agent's own, never a spec's. Zero where nothing is shared.
 	GoingRuns int `json:"-"`
 }
 

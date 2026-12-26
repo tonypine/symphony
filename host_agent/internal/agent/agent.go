@@ -232,6 +232,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		go a.githubRunners.WatchDisk(ctx, func() (float64, float64) { return machine.DiskGB(), machine.DiskFreeGB() })
 		go a.githubRunners.WatchMemory(ctx, func() (int, int) { return machine.AvailableMB(), a.runs.FreeMemoryFloorMB() })
 	}
+	go a.runs.WatchMemory(ctx)
 	if !a.EnvironmentsOff {
 		var restoring sync.WaitGroup
 		restoring.Add(1)

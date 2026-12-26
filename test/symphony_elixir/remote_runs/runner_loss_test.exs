@@ -68,11 +68,15 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
     run!("run-1", host_id)
     run!("run-2", host_id)
     unreadable = %{run_id: "run-2", runner_gone: true, out_of_memory_mb: "all"}
-    runs = [%{run_id: "run-1", runner_gone: true, out_of_memory_mb: 4096}, unreadable]
+    # As the agent's contract report lists a run stopped for memory.
+    contract = "test/support/fixtures/host_agent/report.json" |> File.read!() |> Jason.decode!()
+    stopped = Enum.find(contract["runs"], &(&1["run_id"] == "run-stopped"))
+    runs = [%{stopped | "run_id" => "run-1"}, unreadable]
     capture_log(fn -> assert {:ok, _host} = report(host_id, runs) end)
 
-    assert [%{payload: %{outcome: "lost", error: error, ended_because: "out_of_memory"}}] = finished("run-1")
-    assert error =~ "is gone, and the system killed a process of its sandbox, which had used all of its 4 GB of memory."
+    assert [%{payload: %{outcome: "lost", error: error, ended_because: "out_of_memory"} = payload}] = finished("run-1")
+    assert %{memory_used_mb: 5210, memory_guaranteed_mb: 2048} = payload
+    assert error =~ " ran out of memory for its runs and stopped run run-1, which used 5,210 MB and is guaranteed 2,048 MB."
     assert [%{payload: %{ended_because: "runner_gone"}}] = finished("run-2")
   end
 

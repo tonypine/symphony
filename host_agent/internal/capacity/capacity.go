@@ -5,10 +5,7 @@
 // says in each report that it counts this way (manifest.Capacity.PlacesByRuns).
 package capacity
 
-import (
-	"math"
-	"slices"
-)
+import "math"
 
 // The share of the host one slot takes.
 const (
@@ -31,37 +28,6 @@ type Limits struct {
 
 // TicketPlaces are the places tickets may take together.
 func (l Limits) TicketPlaces() int { return max(0, min(l.Tickets, l.Places-l.KeptForGitHub)) }
-
-// FairShares splits roomMB of memory between sandboxes that each need at least their floor (floorsMB): what the floors
-// leave goes to the smallest shares first, so sandboxes that need little end with equal shares and one that needs more
-// keeps what it needs. One sandbox has the whole room. A room the floors do not fit in gives each its floor.
-func FairShares(roomMB int, floorsMB []int) []int {
-	shares := slices.Clone(floorsMB)
-	left := roomMB
-	for _, floor := range floorsMB {
-		left -= floor
-	}
-	if left <= 0 {
-		return shares
-	}
-	smallestFirst := make([]int, len(floorsMB))
-	for index := range smallestFirst {
-		smallestFirst[index] = index
-	}
-	slices.SortStableFunc(smallestFirst, func(a, b int) int { return floorsMB[a] - floorsMB[b] })
-	raised := 0
-	for count := 1; count <= len(smallestFirst); count++ {
-		raised += floorsMB[smallestFirst[count-1]]
-		level := (left + raised) / count
-		if count == len(smallestFirst) || level <= floorsMB[smallestFirst[count]] {
-			for _, index := range smallestFirst[:count] {
-				shares[index] = level
-			}
-			break
-		}
-	}
-	return shares
-}
 
 // DiskReserveGB is what of a host's disk of diskGB GitHub jobs' disks never take: the system, the agent, the images of
 // Docker and the tickets' sandboxes are on it, and have no limit of their own. 20 GB is what Symphony leaves free of a

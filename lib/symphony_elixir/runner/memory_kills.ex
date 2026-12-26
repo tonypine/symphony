@@ -1,10 +1,11 @@
 defmodule SymphonyElixir.Runner.MemoryKills do
   @moduledoc """
-  A command whose process the system killed because the sandbox used all of its memory fails with nothing that says so
+  A command whose process the system killed for memory fails with nothing that says so
   (an exit status of 137, or a tool's own words for a child it lost). `run/2` says it, as the last line of the command's
-  output, from the sandbox's own count of such kills (cgroup v2's `memory.events`), never from the exit status: with the
-  memory the sandbox is held to, and how many runs share the host's memory with it when the host's agent says so
-  (`GET /run/memory-share` on its socket). A sandbox without a count (a macOS host's) says nothing.
+  output, from the sandbox's own count of such kills (cgroup v2's `memory.events`), never from the exit status: with what
+  the run used and, when the host's agent says so (`GET /run/memory` on its socket), what is guaranteed to it and how many
+  runs share the host's memory. It is what a run alone on its host reads: beside others, the one stopped ends whole, and
+  its loss says it (`SymphonyElixir.RemoteRuns.RunnerLoss`). A sandbox without a count (a macOS host's) says nothing.
 
   `split/1` takes that line back out of an output, for who tells why the command failed.
   """
@@ -13,7 +14,7 @@ defmodule SymphonyElixir.Runner.MemoryKills do
   alias SymphonyElixir.Runner.AgentSocket
 
   @cgroup "/sys/fs/cgroup"
-  @memory_share_path "/run/memory-share"
+  @memory_path "/run/memory"
   @agent_timeout_ms 5_000
   @line_start "The system stopped a process of this command for memory: "
   @last_line ~r/\n\nThe system stopped a process of this command for memory: ([^\n]+)\.\n\z/
@@ -42,8 +43,8 @@ defmodule SymphonyElixir.Runner.MemoryKills do
   end
 
   @doc """
-  The `output` of a command `run/2` ran without the line it added, and what that line says of the memory ("this run may
-  use 2,918 MB while 2 tickets run on this host"); nil for a command nothing was killed of.
+  The `output` of a command `run/2` ran without the line it added, and what that line says of the memory ("this host ran
+  out of memory for its runs: this one, alone there, used 7,884 MB and is guaranteed 3,072 MB"); nil for a command nothing was killed of.
   """
   @spec split(String.t()) :: {String.t(), String.t() | nil}
   def split(output) do
@@ -66,28 +67,43 @@ defmodule SymphonyElixir.Runner.MemoryKills do
     end
   end
 
+  @doc """
+  What a run stopped for memory used, and what is guaranteed to it when its host says so ("used 5,210 MB and is guaranteed
+  3,072 MB").
+  """
+  @spec describe_use(pos_integer(), pos_integer() | nil) :: String.t()
+  def describe_use(used_mb, guaranteed_mb) when is_integer(guaranteed_mb) and guaranteed_mb > 0,
+    do: "used #{Format.format_count(used_mb)} MB and is guaranteed #{Format.format_count(guaranteed_mb)} MB"
+
+  def describe_use(used_mb, _not_said), do: "used #{Format.format_count(used_mb)} MB"
+
   defp describe_memory(cgroup, agent_socket) do
     with {:ok, limit} <- File.read(Path.join(cgroup, "memory.max")),
          {bytes, _line_end} <- Integer.parse(limit) do
-      "this run may use #{Format.format_count(div(bytes, 1024 * 1024))} MB#{agent_socket |> read_going_runs() |> describe_sharing()}"
+      describe_limit(div(bytes, 1024 * 1024), read_sharing(agent_socket))
     else
       _unlimited -> "this run used all the memory it has"
     end
   end
 
-  # An agent from before it said so, or one that does not answer, leaves the runs out.
-  defp read_going_runs(agent_socket) do
+  # On a host whose runs share its memory, a run's limit is all the host has for it beside the others.
+  defp describe_limit(limit_mb, %{going_runs: count, guaranteed_mb: guaranteed_mb}) when is_integer(guaranteed_mb) and guaranteed_mb > 0,
+    do: "this host ran out of memory for its runs: this one, #{describe_sharing(count)}, #{describe_use(limit_mb, guaranteed_mb)}"
+
+  defp describe_limit(limit_mb, _not_shared), do: "this run may use #{Format.format_count(limit_mb)} MB"
+
+  # An agent that shares nothing between its runs, does not say so, or does not answer: the limit is the run's own.
+  defp read_sharing(agent_socket) do
     options = [timeout_ms: @agent_timeout_ms]
 
-    with {:ok, 200, body} <- AgentSocket.request(agent_socket, "GET", @memory_share_path, nil, options),
-         {:ok, %{"going_runs" => count}} <- Jason.decode(body) do
-      count
+    with {:ok, 200, body} <- AgentSocket.request(agent_socket, "GET", @memory_path, nil, options),
+         {:ok, %{"going_runs" => going_runs, "guaranteed_mb" => guaranteed_mb}} <- Jason.decode(body) do
+      %{going_runs: going_runs, guaranteed_mb: guaranteed_mb}
     else
       _not_said -> nil
     end
   end
 
-  defp describe_sharing(1), do: ", alone on this host"
-  defp describe_sharing(count) when is_integer(count) and count > 1, do: " while #{count} tickets run on this host"
-  defp describe_sharing(_not_said), do: ""
+  defp describe_sharing(count) when is_integer(count) and count > 1, do: "with #{count} tickets there"
+  defp describe_sharing(_alone), do: "alone there"
 end

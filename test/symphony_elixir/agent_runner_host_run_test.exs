@@ -98,6 +98,22 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
     end)
   end
 
+  test "a run its host stopped for memory is told to the orchestrator as that; the next one stopped so too, as a failure" do
+    error = "Host linux-vm ran out of memory for its runs."
+
+    stop = fn run_id ->
+      task = start_run(issue("TP-MEMORY", "In Progress"), run_id)
+      assert_receive {:host_dispatched, ^run_id, _ticket, :implementation, _spec}, 5_000
+      assert {:ok, _applied} = Report.lost(run_id, error, ended_because: "out_of_memory")
+      Task.await(task, 5_000)
+    end
+
+    capture_log(fn ->
+      assert stop.("run-memory-1") == {:exited, {:out_of_memory, error}}
+      assert {:raised, %RunFailedError{reason: {:host_run_ended, "lost", ^error}}} = stop.("run-memory-2")
+    end)
+  end
+
   test "a run its runner interrupted as Symphony stayed out of reach is told to the orchestrator as that, in the runner's words" do
     task = start_run(issue("TP-AWAY", "In Progress"), "run-away")
     assert_receive {:host_dispatched, "run-away", _ticket, :implementation, _spec}, 5_000

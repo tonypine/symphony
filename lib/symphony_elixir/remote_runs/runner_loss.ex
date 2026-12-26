@@ -35,6 +35,10 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   ends lost as `host_restarted`: it was cut off, it did not fail, and the ticket's next run goes on
   from where it stopped (`SymphonyElixir.PhaseSteps.restart_point/2`).
 
+  A host whose memory ran out under its runs stopped the one furthest above what is guaranteed to it, and says what that
+  run used and was guaranteed (`out_of_memory_mb`, `guaranteed_memory_mb`): it ends lost as `out_of_memory`, and the
+  ticket's next run does the step it was on again, as after a restart (`SymphonyElixir.RemoteRuns.HostRun`).
+
   A host that stops reporting says nothing of its runs, so its silence ends none: its power or its
   network is out, or Symphony's own is, and what became of its runs is known when it reports again.
   A run still alive then goes on, its runner having kept its reports; one the host's restart ended is
@@ -69,8 +73,9 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   require Logger
 
   alias SymphonyElixir.{Infrastructure, RunStore, TicketEvents}
-  alias SymphonyElixir.Infrastructure.{CommandStream, VmLimits}
+  alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.RemoteRuns.{Control, Placement, Places, RefusedReports, Report}
+  alias SymphonyElixir.Runner.MemoryKills
 
   # How long a run may be on its way to its host (its run.start taken, its runner started) before a
   # host that does not list it has no such run: the agent's own grace for a runner to bind its
@@ -340,9 +345,10 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
     end
   end
 
-  defp loss(spec, %{"runner_gone" => true, "out_of_memory_mb" => megabytes}, host, _reported_at) do
-    gone = "The runner of run #{spec.run_id} on host #{host_name(host)} is gone, and the system killed a process of its sandbox"
-    {gone <> ", which had used all of its #{VmLimits.gigabytes(megabytes)} GB of memory.", [ended_because: "out_of_memory"]}
+  defp loss(spec, %{"runner_gone" => true, "out_of_memory_mb" => used_mb} = run, host, _reported_at) do
+    guaranteed_mb = run["guaranteed_memory_mb"]
+    memory = [memory_used_mb: used_mb, memory_guaranteed_mb: guaranteed_mb]
+    {"Host #{host_name(host)} ran out of memory for its runs and stopped run #{spec.run_id}, which #{MemoryKills.describe_use(used_mb, guaranteed_mb)}.", [ended_because: "out_of_memory"] ++ memory}
   end
 
   defp loss(spec, %{"runner_gone" => true}, host, _reported_at),

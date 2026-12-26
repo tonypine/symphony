@@ -67,6 +67,12 @@ type Driver struct {
 	StateRoot string
 	// Firewall is the host's iptables, which fences each sandbox network in.
 	Firewall string
+	// Systemctl is the host's systemctl, and ControlGroups the folder of its control groups, which hold the sandboxes that
+	// share the host's memory together (memory.go).
+	Systemctl     string
+	ControlGroups string
+	// StopWait is how long a sandbox taken back to its guaranteed memory is waited for to end (StopForMemory).
+	StopWait time.Duration
 	// AdapterRoot holds a folder per UI adapter and tree, mounted read-only at
 	// /opt/symphony/adapters in every sandbox (adapters.go).
 	AdapterRoot string
@@ -108,8 +114,18 @@ type Driver struct {
 	watched       map[*uisession.Server]bool
 	// limits are each ticket's, as its last run's spec says them (agentMu holds them, as its images).
 	limits map[string]sandbox.Limits
-	// memoryKills are each ticket's count when its last runner was started (MemoryKilledAt).
-	memoryKills map[string]int
+	// memoryKills are each ticket's count when its last runner was started (StoppedForMemory), memoryStops the sandboxes
+	// StopForMemory ended since, containerIDs each ticket's container, and ownMemory whether that is outside runsSlice.
+	memoryKills  map[string]int
+	memoryStops  map[string]sandbox.MemoryStop
+	containerIDs map[string]string
+	ownMemory    map[string]bool
+
+	// slowed is what SlowedDown answers, and memoryEvents the system's own notice of it (watchMemoryEvents).
+	slowedOnce     sync.Once
+	slowed         chan struct{}
+	memoryEventsMu sync.Mutex
+	memoryEvents   *os.File
 
 	heavySteps heavy.Queue
 
@@ -138,23 +154,27 @@ const RunImageRepository = "ghcr.io/tonypine/symphony-run"
 // New is the driver with the host's folders: /run/symphony, those under /var/cache, the proxy on 3128.
 func New(proxy *egress.Proxy) *Driver {
 	return &Driver{
-		Proxy:       proxy,
-		ControlRoot: "/run/symphony",
-		ProxyPort:   3128,
-		RunnerRoot:  "/var/cache/symphony-runners",
-		RuntimeRoot: "/var/cache/symphony-runtimes",
-		StateRoot:   "/var/lib/symphony-agent",
-		Firewall:    "iptables",
-		AdapterRoot: "/var/cache/symphony-adapters",
-		KVMDevice:   "/dev/kvm",
+		Proxy:         proxy,
+		ControlRoot:   "/run/symphony",
+		ProxyPort:     3128,
+		RunnerRoot:    "/var/cache/symphony-runners",
+		RuntimeRoot:   "/var/cache/symphony-runtimes",
+		StateRoot:     "/var/lib/symphony-agent",
+		Firewall:      "iptables",
+		Systemctl:     "systemctl",
+		ControlGroups: "/sys/fs/cgroup",
+		StopWait:      5 * time.Second,
+		AdapterRoot:   "/var/cache/symphony-adapters",
+		KVMDevice:     "/dev/kvm",
 	}
 }
 
 var (
-	_ sandbox.Driver      = (*Driver)(nil)
-	_ sandbox.ImagePruner = (*Driver)(nil)
-	_ sandbox.MemoryKills = (*Driver)(nil)
-	_ sandbox.HeavySteps  = (*Driver)(nil)
+	_ sandbox.Driver       = (*Driver)(nil)
+	_ sandbox.ImagePruner  = (*Driver)(nil)
+	_ sandbox.MemoryKills  = (*Driver)(nil)
+	_ sandbox.SharedMemory = (*Driver)(nil)
+	_ sandbox.HeavySteps   = (*Driver)(nil)
 )
 
 // HeavySteps is sandbox.HeavySteps.
@@ -239,6 +259,10 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 			return box, fmt.Errorf("container %s is gone", containerName(ticket))
 		}
 	}
+	d.agentMu.Lock()
+	set(&d.containerIDs, ticket, container.ID)
+	set(&d.ownMemory, ticket, container.HostConfig.CgroupParent != runsSlice)
+	d.agentMu.Unlock()
 	// A container found, not made, may still be on the part of its slot an earlier run's app
 	// services left it, or have services of its own left over: they go, and it has its slot back.
 	// Not while its runner still answers (the agent restarted under a live run): those services
@@ -249,9 +273,13 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 			return box, err
 		}
 		if state != sandbox.StateRunning {
-			if err := (appServices{ticket: ticket, limits: spec.Limits}).Stop(ctx); err != nil {
+			if err := (appServices{ticket: ticket, limits: spec.Limits, controlGroup: d.controlGroup(container.ID)}).Stop(ctx); err != nil {
 				return box, err
 			}
+		}
+	} else if spec.Limits.GoingRuns > 1 {
+		if err := setStopsWhole(d.controlGroup(container.ID), true); err != nil {
+			return box, err
 		}
 	}
 	address := container.address(networkName(ticket))
@@ -375,7 +403,7 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 		// 64 MB crashes it. It counts against the memory limit, as any tmpfs does.
 		"--shm-size", sharedMemory,
 	}
-	args = append(args, limitArgs(spec.Limits)...)
+	args = append(append(args, limitArgs(spec.Limits)...), groupArgs(spec.Limits)...)
 	args = append(args,
 		"--network", networkName(ticket),
 		"--mount", "type=volume,src="+volumeName(ticket)+",dst="+workDir,
@@ -699,13 +727,18 @@ func (d *Driver) Health(ctx context.Context, box sandbox.Sandbox) (sandbox.State
 }
 
 type containerState struct {
+	ID     string `json:"Id"`
 	Config struct {
 		Image string   `json:"Image"`
 		Env   []string `json:"Env"`
 	} `json:"Config"`
 	State struct {
-		Status string `json:"Status"`
+		Status    string `json:"Status"`
+		OOMKilled bool   `json:"OOMKilled"`
 	} `json:"State"`
+	HostConfig struct {
+		CgroupParent string `json:"CgroupParent"`
+	} `json:"HostConfig"`
 	Mounts []struct {
 		Destination string `json:"Destination"`
 	} `json:"Mounts"`
@@ -726,7 +759,7 @@ func (c containerState) mounts(destination string) bool {
 	return false
 }
 
-// outdated says whether the container was made from an image other than image, or lacks a mount or
+// outdated says whether the container was made from another image than image, or lacks a mount or
 // the variable every sandbox now has. One without the variable may mount a folder that
 // RemoveLockfileCaches removed, and Docker starts no container whose bind source is gone.
 func (c containerState) outdated(image string) bool {

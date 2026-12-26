@@ -1642,7 +1642,7 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp restarted(:mid_step) do
     [
-      "- This run was cut off while this step's turn was under way (Symphony, or the machine it ran on, restarted), and it goes on from where it stopped. " <>
+      "- This run was cut off while this step's turn was under way (Symphony, or the machine it ran on, restarted, or that machine ran out of memory), and it goes on from where it stopped. " <>
         "What the turn had running (servers, commands) is gone. " <>
         "When this session remembers the turn, go on from where it was; otherwise read the workspace and the ticket's history first. " <>
         "Do not redo what is already done: the steps before this one are done, and your changes in the workspace are kept."
@@ -1651,7 +1651,7 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp restarted(:between_steps) do
     [
-      "- This run was cut off between its steps (Symphony, or the machine it ran on, restarted), and it goes on from this step. " <>
+      "- This run was cut off between its steps (Symphony, or the machine it ran on, restarted, or that machine ran out of memory), and it goes on from this step. " <>
         "The steps before it are done (the ticket's history holds them), and the workspace is kept: do not redo them."
     ]
   end
@@ -1952,7 +1952,7 @@ defmodule SymphonyElixir.PhaseSteps do
   @doc """
   The step a new run of `context`'s ticket goes on at because the ticket's last run was cut off while
   it was under way: Symphony restarted (an update's restart, a plain Restart, or Update Now Anyway;
-  TP-1590), or the host it ran on did (a power cut) and the new run goes to the same host. The
+  TP-1590), or the host it ran on did (a power cut) or stopped it for memory, and the new run goes to the same host. The
   ticket's newest step event (`step.started`, `step.completed`), with no phase change since
   (`phase.entered`, `ticket.moved`), must be a run's that the restart interrupted
   (`c:SymphonyElixir.PhaseSteps.StepSink.find_interrupted_run/2`) in the phase the ticket is in now; else nil,

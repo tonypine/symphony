@@ -43,7 +43,8 @@
     {"run_id": "run-starting", "starting": true, "runner_gone": false},
     {"run_id": "run-contract", "starting": false, "runner_gone": false},
     {"run_id": "run-gone", "starting": false, "runner_gone": true, "runner_end": {"status": "exit status 1", "output": "symphony_runner: the runner's processes failed (:shutdown)"}},
-    {"run_id": "run-cut-off", "starting": false, "runner_gone": true, "host_restarted": true}
+    {"run_id": "run-cut-off", "starting": false, "runner_gone": true, "host_restarted": true},
+    {"run_id": "run-stopped", "starting": false, "runner_gone": true, "out_of_memory_mb": 5210, "guaranteed_memory_mb": 2048}
   ],
   "unclosed_passes": [
     {"pass_id": "run-gone", "state": "still_running", "holds_desktop": true, "programs": ["/Users/symphony-sbx-sy-1/QA.app/QA"], "detail": "QA (pid 7, /Users/symphony-sbx-sy-1/QA.app/QA) still running 5s after SIGKILL"},

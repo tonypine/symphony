@@ -657,10 +657,16 @@ defmodule SymphonyElixir.TestRunnerTest do
       files = ["test/app_test.exs", "test/a_test.exs"]
 
       run = fn output ->
-        ended(ctx, "exunit", "mix test {files}", files, {output <> "\n\nThe system stopped a process of this command for memory: this run may use 3,345 MB while 2 tickets run on this host.\n", 137})
+        ended(
+          ctx,
+          "exunit",
+          "mix test {files}",
+          files,
+          {output <> "\n\nThe system stopped a process of this command for memory: this host ran out of memory for its runs: this one, alone there, used 7,884 MB and is guaranteed 3,072 MB.\n", 137}
+        )
       end
 
-      reason = "stopped for memory: this run may use 3,345 MB while 2 tickets run on this host"
+      reason = "stopped for memory: this host ran out of memory for its runs: this one, alone there, used 7,884 MB and is guaranteed 3,072 MB"
 
       assert %{failures: [_failed], errors: [killed, %{ended: :no_result}]} = run.(@ex_unit_output)
       assert %{reason: ^reason, ended: :failed, stopped_for_memory: true, exit_status: 137} = killed
