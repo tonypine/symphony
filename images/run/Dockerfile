@@ -45,6 +45,12 @@ ARG PYTHON_VERSION=3.15.3
 ARG PYTHON_RELEASE=20261215
 ARG PYTHON_SHA256_AMD64=8b24d2ebd7326059c68fabc9101526523421fc54b3a56e89e77b113111677da5
 ARG PYTHON_SHA256_ARM64=f3cc37a6c2bc9e6e7b1dbae6c4b831a9c40721e06030b8421d0dc1669057e46d
+# Pillow for that Python, from its wheel on PyPI, in this image alone. A wheel is of one minor version of
+# Python: PILLOW_PYTHON is PYTHON_VERSION's, or pip refuses it below.
+ARG PILLOW_VERSION=13.0.0
+ARG PILLOW_PYTHON=cp315
+ARG PILLOW_SHA256_AMD64=8f36aa77f74b14a2103622b196402c71330e4e7cf4122ee45c854e9a01e0eecf
+ARG PILLOW_SHA256_ARM64=4f8db54177035a2b5f717f94475b74907e12a96dc74f6d487f3966b0a4694071
 ARG NODE_VERSION=24
 ARG PNPM_VERSION=12.26.0
 ARG ANDROID_CMDLINE_TOOLS_VERSION=11076708
@@ -79,6 +85,22 @@ RUN apt-get update \
       libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 libpango-1.0-0 libcairo2 \
       libatspi2.0-0 libx11-6 libxcb1 libxext6 fonts-liberation \
  && rm -rf /var/lib/apt/lists/*
+
+# ImageMagick, for the agent to put many pictures on one sheet: `montage`, `convert`, `identify` and
+# the rest of version 6, which is bookworm's (`magick` is version 7's name). On the default PATH, like
+# file and jq: it is no runtime a manifest could declare, so it hides nothing a repository lacks. Its
+# default font, the one a `-label` is written in, is one no package here has: it is the Liberation
+# Sans above, named to ImageMagick alone, since another font package would change what Chromium draws.
+# The sheet made here proves both.
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends imagemagick; \
+    rm -rf /var/lib/apt/lists/*; \
+    sed -i 's|</typemap>|<type name="helvetica" family="Helvetica" format="truetype" glyphs="/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"/></typemap>|' /etc/ImageMagick-6/type.xml; \
+    convert -size 40x30 xc:red /tmp/picture.png; \
+    montage -label '%f' /tmp/picture.png /tmp/picture.png -geometry +2+2 /tmp/sheet.png; \
+    identify /tmp/sheet.png; \
+    rm /tmp/picture.png /tmp/sheet.png
 
 # The Android emulator, adb and one system image, for the Android adapter, which boots the
 # emulator in the sandbox on the host's /dev/kvm (the Docker driver passes it in when the sandbox's
@@ -129,11 +151,11 @@ RUN set -eu; \
     echo "$sum  /usr/local/bin/mise" | sha256sum -c -; \
     chmod 0755 /usr/local/bin/mise
 
-# The agent's own Python (see the top), root's, which every sandbox reads and none writes.
+# The agent's own Python (see the top) with Pillow, root's, which every sandbox reads and none writes.
 RUN set -eu; \
     case "$TARGETARCH" in \
-      amd64) python_arch=x86_64; sum="$PYTHON_SHA256_AMD64" ;; \
-      arm64) python_arch=aarch64; sum="$PYTHON_SHA256_ARM64" ;; \
+      amd64) python_arch=x86_64; sum="$PYTHON_SHA256_AMD64"; pillow_sum="$PILLOW_SHA256_AMD64" ;; \
+      arm64) python_arch=aarch64; sum="$PYTHON_SHA256_ARM64"; pillow_sum="$PILLOW_SHA256_ARM64" ;; \
       *) echo "no Python for $TARGETARCH" >&2; exit 1 ;; \
     esac; \
     curl -fsSL -o /tmp/python.tar.gz \
@@ -142,7 +164,12 @@ RUN set -eu; \
     mkdir -p /opt/symphony/agent-tools; \
     tar -xzf /tmp/python.tar.gz -C /opt/symphony/agent-tools --no-same-owner; \
     rm /tmp/python.tar.gz; \
-    /opt/symphony/agent-tools/python/bin/python3 -I -c 'import json, sqlite3, ssl'; \
+    pillow="pillow-${PILLOW_VERSION}-${PILLOW_PYTHON}-${PILLOW_PYTHON}-manylinux_2_27_${python_arch}.manylinux_2_28_${python_arch}.whl"; \
+    curl -fsSL -o "/tmp/$pillow" "https://files.pythonhosted.org/packages/${PILLOW_PYTHON}/p/pillow/$pillow"; \
+    echo "$pillow_sum  /tmp/$pillow" | sha256sum -c -; \
+    /opt/symphony/agent-tools/python/bin/python3 -I -m pip --isolated install --no-index --no-deps --no-cache-dir --root-user-action=ignore "/tmp/$pillow"; \
+    rm "/tmp/$pillow"; \
+    /opt/symphony/agent-tools/python/bin/python3 -I -c 'import json, sqlite3, ssl; from PIL import Image'; \
     if command -v python3 python; then echo "a python is on the default PATH" >&2; exit 1; fi; \
     echo 'if [ -n "${SYMPHONY_AGENT_PATH-}" ]; then export PATH="$SYMPHONY_AGENT_PATH"; fi' >/etc/profile.d/symphony-agent-path.sh; \
     if sh -lc 'command -v python3'; then echo "a python is on a login shell's PATH" >&2; exit 1; fi; \

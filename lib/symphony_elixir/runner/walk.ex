@@ -1803,7 +1803,8 @@ defmodule SymphonyElixir.Runner.Walk do
         Prepare.toolchain(context.spec["manifest"]),
         context.ticket_context[:pull_request],
         context.ticket_context[:pull_request_owed] == true,
-        agent_harness(context)
+        agent_harness(context),
+        context.host
       )
 
   defp agent_harness(context), do: context.harness_id

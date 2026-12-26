@@ -86,8 +86,8 @@ How to judge:
 {{end}}
 - Where the app reports a value exactly, read it from the app: a size, a gap or an alignment between
   named elements with `{{tool:ui_measure}}` (their `handles`), other positions and order from
-  `{{tool:ui_look}}`'s frames, health from `{{tool:ui_app_status}}`. A picture is for how a thing looks. Never write
-  image code.
+  `{{tool:ui_look}}`'s frames, health from `{{tool:ui_app_status}}`. A picture is for how a thing looks: never measure
+  one with image code.
 {{for:macos_app}}
 - The page shown, the selection and the focus are in the app's report: `{{tool:ui_look}}` with
   `app_report: true`.
