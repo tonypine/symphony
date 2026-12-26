@@ -6,7 +6,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -43,7 +45,7 @@ func putStored(t *testing.T, buckets, name, content string, mode fs.FileMode, ch
 	t.Helper()
 	path := filepath.Join(buckets, name)
 	err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(content), 0o600),
-		setFileAttribute(path, "user.etag", "etag of "+content), setFileAttribute(path, "user.content-type", "image/png\x00\xff"),
+		setFileAttribute(path, "user.etag", fmt.Sprintf("%x", sha256.Sum256([]byte(content)))), setFileAttribute(path, "user.content-type", "image/png\x00\xff"),
 		os.Chmod(path, mode), os.Chtimes(path, changedAt, changedAt))
 	if err != nil {
 		t.Fatal(err)
