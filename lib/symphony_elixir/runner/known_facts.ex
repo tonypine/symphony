@@ -19,7 +19,8 @@ defmodule SymphonyElixir.Runner.KnownFacts do
   agent calls it (`SymphonyElixir.ToolNames`). `host` is the platform the run is on
   (`SymphonyElixir.MachinePlatform`): a run on Linux is always in the run image, which alone has the picture tools.
   """
-  @spec section(map(), Toolchain.t() | nil, map() | nil, boolean(), ToolNames.harness(), MachinePlatform.t()) :: String.t()
+  @spec section(map(), Toolchain.t() | nil, map() | nil, boolean(), ToolNames.harness(), MachinePlatform.t()) ::
+          String.t()
   def section(spec, toolchain, pull_request, pull_request_owed?, harness, host) do
     tool = &ToolNames.call_name(harness, &1)
 
