@@ -20,6 +20,19 @@ github_jobs_limit() {
 
 runner_ended() { grep -rhE "A GitHub runner ended .*lost=true reason=GitHub's runner program stopped" "$work/logs/engine.log" "$work/logs/symphony" 2>/dev/null; }
 
+# What the job's container is held to, read while it is there: its control group, its memory limit and what is guaranteed to it,
+# with the limit of the group, which is the memory the host's runs and GitHub jobs share.
+read_github_job_memory() {
+  for id in $(sudo docker ps -aq --filter label=symphony.github-runner); do
+    limits="$(sudo docker inspect --format '{{.HostConfig.CgroupParent}} {{.HostConfig.Memory}} {{.HostConfig.MemoryReservation}}' "$id" 2>/dev/null)" || continue
+    echo "$limits $(systemctl show --property MemoryMax --value symphonyruns.slice)" >>"$work/logs/github-job-memory.log"
+  done
+}
+
+github_job_shares_the_memory() {
+  awk '$1 == "symphonyruns.slice" && $2 > 0 && $2 == $4 && $3 > 0 && $3 <= $2 { found = 1 } END { exit !found }' "$work/logs/github-job-memory.log"
+}
+
 github_job_runs_and_breaks() {
   sudo install -m 0755 "$repo/scripts/ci/host-e2e/sysbox-stand-in" /usr/local/bin/sysbox-stand-in
   [ -f /etc/docker/daemon.json ] && sudo cp /etc/docker/daemon.json "$work/docker-daemon.json" || printf '{}' >"$work/docker-daemon.json"
@@ -31,10 +44,13 @@ github_job_runs_and_breaks() {
   github_jobs_limit 1
   log "stage: GitHub's runner runs on the host"
   # Its image is over 1 GB (github_runner_image gets it ahead).
-  for _ in $(seq 900); do [ -n "$(runner_ended)" ] && break; sleep 1; done
+  : >"$work/logs/github-job-memory.log"
+  for _ in $(seq 1800); do [ -n "$(runner_ended)" ] && break; read_github_job_memory; sleep 0.5; done
   [ -n "$(runner_ended)" ] || github_jobs_failed "GitHub's runner runs on the host"
   [ "$(curl -fsS "$gh_url/_stub/actions" | jq -r '.registered[0].name | startswith("rnr_")')" = true ] || github_jobs_failed "its registration"
   ! sudo grep -q "bm90IGEgY29uZmlndXJhdGlvbg" /var/log/symphony-agent.log "$work/logs/engine.log" || github_jobs_failed "the configuration is in a log"
+  github_job_shares_the_memory \
+    || github_jobs_failed "its container shares the runs' memory (group, limit, guarantee, the group's limit): $(sort -u "$work/logs/github-job-memory.log")"
   log "stage passed: GitHub's runner runs on the host"
   curl -fsS -X POST "$gh_url/_stub/job?repo=$owner_repo&conclusion=failure" >/dev/null
   sleep 5

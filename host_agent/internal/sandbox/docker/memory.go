@@ -23,12 +23,13 @@ const (
 	memoryStat    = "/sys/fs/cgroup/memory.stat"
 	// memoryMarginMB is what a run's app services keep to grow in over what they use.
 	memoryMarginMB = 512
-	// runsSlice is the control group every sandbox of a host that shares its memory is in, with its app services: the
-	// system's own limit on them together (HoldTogether).
-	runsSlice = "symphonyruns.slice"
-	// runsOOMScore has the system end a process of a run, should the whole host run out of memory: never one of a
-	// deployed site, of a GitHub job or of the agent, whose scores are lower.
-	runsOOMScore = 500
+	// WorkSlice is the control group every sandbox of a host that shares its memory is in, with its app services, and the
+	// container of every GitHub job there: the system's own limit on them together (HoldTogether).
+	WorkSlice = "symphonyruns.slice"
+	// workOOMScore has the system end a process of a run or a GitHub job, should the whole host run out of memory: never one
+	// of a deployed site or of the agent, whose scores are lower. The same for both, as the system also goes by it to choose
+	// one in WorkSlice.
+	workOOMScore = 500
 )
 
 // memoryUsedMB is what container (a ticket's sandbox, or an app service of it) uses of the host's memory, in MB, false when it can't be read. The files
@@ -56,11 +57,11 @@ func memoryUsedMB(ctx context.Context, container string) (int, bool) {
 }
 
 // GiveMemory is sandbox.SharedMemory.
-func (d *Driver) GiveMemory(ctx context.Context, box sandbox.Sandbox, memory sandbox.RunMemory) error {
+func (d *Driver) GiveMemory(ctx context.Context, box sandbox.Sandbox, memory sandbox.MemoryShare) error {
 	d.agentMu.Lock()
 	limits, held := d.limits[box.Key]
 	if held {
-		limits.MemoryMB, limits.MemoryReservationMB, limits.GoingRuns = memory.MostMB, memory.GuaranteedMB, memory.GoingRuns
+		limits.MemoryMB, limits.MemoryReservationMB, limits.SharedBy = memory.MostMB, memory.GuaranteedMB, memory.SharedBy
 		d.limits[box.Key] = limits
 	}
 	d.agentMu.Unlock()
@@ -71,11 +72,11 @@ func (d *Driver) GiveMemory(ctx context.Context, box sandbox.Sandbox, memory san
 	return services.resize(ctx)
 }
 
-// HasOwnMemory is sandbox.SharedMemory: Docker puts a container in runsSlice only as it makes it, so one made
+// HasOwnMemory is sandbox.SharedMemory: Docker puts a container in WorkSlice only as it makes it, so one made
 // before is outside it until it is next made.
 func (d *Driver) HasOwnMemory(ctx context.Context, box sandbox.Sandbox, arriving *sandbox.Spec) (bool, error) {
 	container, err := d.inspect(ctx, box.Key)
-	if err != nil || container == nil || container.HostConfig.CgroupParent == runsSlice {
+	if err != nil || container == nil || container.HostConfig.CgroupParent == WorkSlice {
 		return false, err
 	}
 	if arriving == nil || !container.outdated(arriving.Image) {
@@ -85,19 +86,19 @@ func (d *Driver) HasOwnMemory(ctx context.Context, box sandbox.Sandbox, arriving
 	return state == sandbox.StateRunning, err
 }
 
-// HoldTogether is sandbox.SharedMemory: the limits of runsSlice, which systemd keeps until the host restarts. The system
-// slows the runs down from the brake on, and keeps what is guaranteed to them from the rest of the host. The slice is
-// started first, so its control group, whose events are watched, stays while no run goes on.
-func (d *Driver) HoldTogether(ctx context.Context, memory sandbox.RunsMemory) error {
+// HoldTogether is sandbox.SharedMemory: the limits of WorkSlice, which systemd keeps until the host restarts. The system
+// slows them down from the brake on, and keeps what is guaranteed to them from the rest of the host. The slice is
+// started first, so its control group, whose events are watched, stays while no work goes on.
+func (d *Driver) HoldTogether(ctx context.Context, memory sandbox.WorkMemory) error {
 	brake := "infinity"
 	if brakeMB := memory.BrakeMB(); brakeMB > 0 {
 		brake = strconv.Itoa(brakeMB) + "M"
 	}
-	if _, err := runProgram(ctx, d.Systemctl, nil, nil, "start", runsSlice); err != nil {
+	if _, err := runProgram(ctx, d.Systemctl, nil, nil, "start", WorkSlice); err != nil {
 		return err
 	}
-	_, err := runProgram(ctx, d.Systemctl, nil, nil, "set-property", "--runtime", runsSlice,
-		"MemoryMax="+strconv.Itoa(memory.RoomMB)+"M", "MemoryHigh="+brake, "MemoryLow="+strconv.Itoa(memory.GuaranteedMB*memory.GoingRuns)+"M", "MemorySwapMax=0")
+	_, err := runProgram(ctx, d.Systemctl, nil, nil, "set-property", "--runtime", WorkSlice,
+		"MemoryMax="+strconv.Itoa(memory.RoomMB)+"M", "MemoryHigh="+brake, "MemoryLow="+strconv.Itoa(memory.GuaranteedMB*memory.SharedBy)+"M", "MemorySwapMax=0")
 	if err != nil || memory.BrakeMB() == 0 {
 		return err
 	}
@@ -115,7 +116,7 @@ func (d *Driver) slowedDown() chan struct{} {
 	return d.slowed
 }
 
-// watchMemoryEvents has the system tell each change of runsSlice's memory.events, whose count goes up as it slows the runs
+// watchMemoryEvents has the system tell each change of WorkSlice's memory.events, whose count goes up as it slows them
 // down. Asked again of the same file it changes nothing; of one made anew, it watches that one.
 func (d *Driver) watchMemoryEvents() error {
 	d.memoryEventsMu.Lock()
@@ -128,7 +129,7 @@ func (d *Driver) watchMemoryEvents() error {
 		d.memoryEvents = events
 		go d.tellSlowedDown(events)
 	}
-	return watchFile(d.memoryEvents, filepath.Join(d.ControlGroups, runsSlice, "memory.events"))
+	return watchFile(d.memoryEvents, filepath.Join(d.ControlGroups, WorkSlice, "memory.events"))
 }
 
 // tellSlowedDown tells SlowedDown each notice of events, until they can't be read: the next HoldTogether opens them again.
@@ -148,22 +149,27 @@ func (d *Driver) tellSlowedDown(events *os.File) {
 	}
 }
 
-// groupArgs put a container in runsSlice when the host's runs share its memory.
-func groupArgs(limits sandbox.Limits) []string {
-	if limits.MemoryReservationMB <= 0 {
+// GroupArgs put a container that is guaranteed guaranteedMB in WorkSlice: none for one that shares no memory.
+func GroupArgs(guaranteedMB int) []string {
+	if guaranteedMB <= 0 {
 		return nil
 	}
-	return []string{"--cgroup-parent", runsSlice, "--oom-score-adj", strconv.Itoa(runsOOMScore)}
+	return []string{"--cgroup-parent", WorkSlice, "--oom-score-adj", strconv.Itoa(workOOMScore)}
 }
 
-// controlGroup is the folder of container id's control group in runsSlice.
+// controlGroup is the folder of container id's control group in WorkSlice.
 func (d *Driver) controlGroup(id string) string {
-	return filepath.Join(d.ControlGroups, runsSlice, "docker-"+id+".scope")
+	return ControlGroup(d.ControlGroups, id)
 }
 
-// readUsedMB is what the control group in folder uses, in MB, less the files and the caches the system drops when memory
+// ControlGroup is the folder of container id's control group in WorkSlice, below root (/sys/fs/cgroup).
+func ControlGroup(root, id string) string {
+	return filepath.Join(root, WorkSlice, "docker-"+id+".scope")
+}
+
+// ReadUsedMB is what the control group in folder uses, in MB, less the files and the caches the system drops when memory
 // is asked for.
-func readUsedMB(folder string) (int, bool) {
+func ReadUsedMB(folder string) (int, bool) {
 	current, err := os.ReadFile(filepath.Join(folder, "memory.current"))
 	if err != nil {
 		return 0, false
@@ -188,7 +194,7 @@ func readUsedMB(folder string) (int, bool) {
 
 // UsedTogetherMB is sandbox.SharedMemory.
 func (d *Driver) UsedTogetherMB() (int, bool) {
-	return readUsedMB(filepath.Join(d.ControlGroups, runsSlice))
+	return ReadUsedMB(filepath.Join(d.ControlGroups, WorkSlice))
 }
 
 // UsedByRunMB is sandbox.SharedMemory.
@@ -202,7 +208,7 @@ func (d *Driver) UsedByRunMB(ctx context.Context) (map[string]int, error) {
 	used := map[string]int{}
 	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
 		if ticket, id, found := strings.Cut(line, " "); found {
-			containerMB, _ := readUsedMB(d.controlGroup(id))
+			containerMB, _ := ReadUsedMB(d.controlGroup(id))
 			used[ticket] += containerMB
 		}
 	}
@@ -227,7 +233,7 @@ func (d *Driver) StopForMemory(ctx context.Context, box sandbox.Sandbox, usedMB 
 		delete(d.memoryStops, box.Key)
 		d.agentMu.Unlock()
 	}
-	sandboxMB, _ := readUsedMB(folder)
+	sandboxMB, _ := ReadUsedMB(folder)
 	keptMB := max(guaranteedMB-max(usedMB-sandboxMB, 0), 1)
 	if err := setStopsWhole(folder, true); err != nil {
 		forgetStop()
@@ -274,8 +280,8 @@ func setStopsWhole(folder string, whole bool) error {
 	return errors.Join(err, file.Close())
 }
 
-// serveMemory answers uisession.MemoryPath for the ticket's sandbox: how many runs share the host's memory with it, itself
-// included, and what of it is guaranteed to it, both zero on a host that shares none and for a sandbox with memory of its
+// serveMemory answers uisession.MemoryPath for the ticket's sandbox: how many runs and GitHub jobs share the host's memory
+// with it, itself included (going_runs), and what of it is guaranteed to it, both zero on a host that shares none and for a sandbox with memory of its
 // own.
 func (d *Driver) serveMemory(ticket string) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
@@ -286,7 +292,7 @@ func (d *Driver) serveMemory(ticket string) http.Handler {
 		}
 		d.agentMu.Unlock()
 		writer.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(writer).Encode(map[string]int{"going_runs": limits.GoingRuns, "guaranteed_mb": limits.MemoryReservationMB})
+		_ = json.NewEncoder(writer).Encode(map[string]int{"going_runs": limits.SharedBy, "guaranteed_mb": limits.MemoryReservationMB})
 	})
 }
 

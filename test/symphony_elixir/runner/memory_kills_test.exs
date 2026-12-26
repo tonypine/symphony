@@ -41,7 +41,7 @@ defmodule SymphonyElixir.Runner.MemoryKillsTest do
 
     for {body, memory} <- [
           {~s({"going_runs":1,"guaranteed_mb":2048}), "this host ran out of memory for its runs: this one, alone there, used 2,918 MB and is guaranteed 2,048 MB"},
-          {~s({"going_runs":2,"guaranteed_mb":2048}), "this host ran out of memory for its runs: this one, with 2 tickets there, used 2,918 MB and is guaranteed 2,048 MB"},
+          {~s({"going_runs":2,"guaranteed_mb":2048}), "this host ran out of memory for its runs: this one, with 2 tickets or GitHub jobs there, used 2,918 MB and is guaranteed 2,048 MB"},
           {~s({"going_runs":0,"guaranteed_mb":0}), "this run may use 2,918 MB"},
           {"not found", "this run may use 2,918 MB"}
         ] do

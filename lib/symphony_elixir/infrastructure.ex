@@ -1044,6 +1044,10 @@ defmodule SymphonyElixir.Infrastructure do
   @spec host_vm_limits(String.t()) :: VmLimits.t() | nil
   def host_vm_limits(host_id) when is_binary(host_id), do: VmLimits.read(Store.read(fn -> Store.get(Host, host_id) end))
 
+  @doc "The limits host `host_id` works by, as its agent is sent them (`SymphonyElixir.Infrastructure.HostMemory.limits_for_agent/1`); nil for none."
+  @spec host_limits_for_agent(String.t()) :: %{String.t() => non_neg_integer()} | nil
+  def host_limits_for_agent(host_id) when is_binary(host_id), do: Store.read(fn -> HostMemory.limits_for_agent(Store.get(Host, host_id)) end)
+
   @doc """
   What a ticket's sandbox on host `host_id` may use: `cpus`, every core the host's agent reported, and `memory_mb`, the
   room the host has for its tickets' sandboxes (`SymphonyElixir.Infrastructure.HostMemory.sandboxes_room_mb/3`). Each

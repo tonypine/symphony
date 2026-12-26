@@ -6,7 +6,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
 
   alias SymphonyElixir.{BuildInfo, DirectorMoves, GitHubRunners, Infrastructure, Pauses, Questions, SavedEnvironments}
   alias SymphonyElixir.GitHub.Webhook
-  alias SymphonyElixir.GitHubRunners.{Api, Demand, Jobs, Registration, Reruns, Runners}
+  alias SymphonyElixir.GitHubRunners.{Api, Demand, JobFailures, Jobs, Registration, Reruns, Runners}
   alias SymphonyElixir.Infrastructure.{CommandStream, Entity, GitHubJob, Host, Runner, Store}
   alias SymphonyElixir.PrWatch.Ingest
   alias SymphonyElixir.RemoteRuns.{Control, Placement, Places}
@@ -193,7 +193,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       start!(world)
 
       assert [%{state: "starting", host_id: ^host, repository_id: "web", labels: @linux}, %{state: "starting"}] = Runners.list_unended()
-      assert [%{type: "github_runner.start", repository: "web"}, %{type: "github_runner.start"}] = commands(host)
+      assert [%{type: "github_runner.start", repository: "web", vm_limits: %{"github_jobs" => 2}}, %{type: "github_runner.start"}] = commands(host)
       # The two places are held, and a third job waits.
       record!(job(3, "queued"))
       look!()
@@ -1892,6 +1892,18 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       look!()
       assert %{rerun: "asked"} = Enum.find(Jobs.list(), &(&1.github_job_id == 5))
       assert Enum.any?(calls(github), &("repos/acme/web/actions/jobs/5/rerun" in &1))
+    end
+
+    test "a job whose process the VM's system killed for memory is rerun, and its runner says what it used", %{github: github} = world do
+      kill = %{"processes" => 1, "used_mb" => 5210, "guaranteed_mb" => 2048}
+      why = "The system killed a process of the job for memory: it was seen to use 5,210 MB, and 2,048 MB are guaranteed to it."
+      log = capture_log(fn -> failed!(world, job(1, "queued"), %{"memory_kill" => kill}) end)
+      assert log =~ "lost=false reason=#{why}"
+      assert [%{lost: false, ended_why: ^why, memory_kill: ^kill} = runner] = Runners.list()
+      assert JobFailures.describe(runner) == why
+      look!()
+      assert [%{rerun: "asked"}] = Jobs.list()
+      assert Enum.any?(calls(github), &("repos/acme/web/actions/jobs/1/rerun" in &1))
     end
 
     test "a release's job that filled its runner's disk asks, with the disk", %{github: github} = world do

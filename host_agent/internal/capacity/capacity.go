@@ -24,6 +24,9 @@ type Limits struct {
 	PlaceReserveMB    int `json:"place_reserve_mb"`
 	PlaceMaxMB        int `json:"place_max_mb"`
 	FreeMemoryFloorMB int `json:"free_memory_floor_mb"`
+	// WorkRoomMB is the memory a Linux host has for its runs and GitHub jobs together, which no person sets: Symphony counts
+	// it from the host's memory and its sites. Zero from a Symphony that does not send it.
+	WorkRoomMB int `json:"work_room_mb"`
 }
 
 // TicketPlaces are the places tickets may take together.

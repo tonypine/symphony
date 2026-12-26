@@ -118,11 +118,11 @@ func TestADiskAJobFilledIsSaidWithItsEndAndGoesWithIt(t *testing.T) {
 	if running := listOne(t, containers); !running.Running || running.Disks != nil {
 		t.Fatalf("%+v", running)
 	}
-	containers.NoteDiskUse()
+	containers.NoteUse()
 	uses["/volumes/docker"] = use(10, 60)
-	containers.NoteDiskUse()
+	containers.NoteUse()
 	delete(uses, "/volumes/docker")
-	containers.NoteDiskUse()
+	containers.NoteUse()
 
 	setStatus(t, containers, "exited")
 	sayUse(t, containers, "symphony-github-web-1-docker.img", summary(700000, 900))

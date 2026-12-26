@@ -34,8 +34,8 @@ func (f fixture) memoryUse(t *testing.T, use string) {
 }
 
 // beside is what one of two runs works by that may use mostMB.
-func beside(mostMB int) sandbox.RunMemory {
-	return sandbox.RunMemory{GuaranteedMB: 2048, MostMB: mostMB, GoingRuns: 2}
+func beside(mostMB int) sandbox.MemoryShare {
+	return sandbox.MemoryShare{GuaranteedMB: 2048, MostMB: mostMB, SharedBy: 2}
 }
 
 func TestASandboxAndItsServicesAreGivenTheMostTheyMayUse(t *testing.T) {
@@ -299,7 +299,7 @@ func TestASandboxEndsWholeForMemoryOnlyBesideOtherRuns(t *testing.T) {
 	ctx := context.Background()
 	folder := f.controlGroup(t, sandboxContainer, 100)
 	spec := reservingSpec(t)
-	spec.Limits.GoingRuns = 2
+	spec.Limits.SharedBy = 2
 	box, err := f.driver.Create(ctx, spec)
 	if err != nil {
 		t.Fatal(err)
@@ -307,7 +307,7 @@ func TestASandboxEndsWholeForMemoryOnlyBesideOtherRuns(t *testing.T) {
 	if whole := readFile(t, folder, "memory.oom.group"); whole != "1" {
 		t.Fatalf("made beside another run with %q", whole)
 	}
-	if err := f.driver.GiveMemory(ctx, box, sandbox.RunMemory{GuaranteedMB: 2048, MostMB: 8000, GoingRuns: 1}); err != nil {
+	if err := f.driver.GiveMemory(ctx, box, sandbox.MemoryShare{GuaranteedMB: 2048, MostMB: 8000, SharedBy: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if whole := readFile(t, folder, "memory.oom.group"); whole != "0" {

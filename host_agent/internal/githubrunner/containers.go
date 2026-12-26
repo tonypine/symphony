@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox/docker"
 )
 
 //go:embed Dockerfile
@@ -80,6 +81,12 @@ type Containers struct {
 	// disksOf are the disks of each runner the VM has, by its id (diskuse.go).
 	disksMu sync.Mutex
 	disksOf map[string][]*runnerDisk
+
+	// ControlGroups is where the system has its control groups: /sys/fs/cgroup, but in a test.
+	ControlGroups string
+	// memoryOf is what is known of the memory of each runner the VM has, by its id (sharedmemory.go).
+	memoryMu sync.Mutex
+	memoryOf map[string]*runnerMemory
 }
 
 func (c *Containers) interfaces() string {
@@ -181,10 +188,9 @@ func (c *Containers) Start(ctx context.Context, start Start) error {
 		// The image has GitHub's program print its whole trace too, which buries what it says and rolls it out of the log.
 		"--env", "ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=0"}, mounts...)
 	// Its memory is limited and its CPUs are not: a job may use every core, and the kernel shares them evenly among the
-	// containers that compete.
+	// containers that compete. One that shares the VM's memory is in the runs' control group (sharedmemory.go).
 	if start.MemoryMB > 0 {
-		limit := strconv.Itoa(start.MemoryMB) + "m"
-		args = append(args, "--memory", limit, "--memory-swap", limit)
+		args = append(append(args, memoryArgs(start.MemoryMB, start.GuaranteedMB)...), docker.GroupArgs(start.GuaranteedMB)...)
 	}
 	for _, variable := range cacheVariables {
 		args = append(args, "--env", variable.name+"="+cacheMount+"/"+variable.folder)
@@ -310,8 +316,10 @@ func (c *Containers) List(ctx context.Context) ([]Found, error) {
 			return nil, err
 		}
 		var inspected []struct {
-			Config struct{ Labels map[string]string }
-			State  struct {
+			ID         string `json:"Id"`
+			Config     struct{ Labels map[string]string }
+			HostConfig struct{ Memory, MemoryReservation int64 }
+			State      struct {
 				Status    string
 				ExitCode  int
 				OOMKilled bool
@@ -332,6 +340,11 @@ func (c *Containers) List(ctx context.Context) ([]Found, error) {
 		if err := c.findDisks(ctx, runner.ID); err != nil {
 			return nil, err
 		}
+		if runner.Running {
+			c.watchMemoryOf(runner.ID, inspected[0].ID)
+		} else {
+			runner.MemoryKill = c.findMemoryKill(runner.ID, state.OOMKilled, inspected[0].HostConfig.Memory, inspected[0].HostConfig.MemoryReservation)
+		}
 		printed, err := readPrinted(ctx, container, runner.Running)
 		runner.TookJob = printed.TookJob
 		if !runner.Running {
@@ -342,7 +355,7 @@ func (c *Containers) List(ctx context.Context) ([]Found, error) {
 			}
 			switch {
 			case state.ExitCode != 0 && state.OOMKilled:
-				runner.Why = "It used all the memory it may."
+				runner.Why = "The system ended it for memory."
 			case state.ExitCode != 0:
 				runner.Why = fmt.Sprintf("Its container ended with status %d.", state.ExitCode)
 			}
@@ -458,6 +471,7 @@ func (c *Containers) remove(ctx context.Context, id string) error {
 	if _, err := run(ctx, nil, "docker", "rm", "--force", name); err != nil && !strings.Contains(err.Error(), "No such") {
 		return err
 	}
+	c.forgetMemory(id)
 	if err := c.removeDisks(ctx, id); err != nil {
 		return err
 	}

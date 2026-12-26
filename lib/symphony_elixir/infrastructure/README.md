@@ -759,10 +759,10 @@ of its sites decide, and the confirmation says what is not known.
 
 `VmLimits` (`vm_limits` on the host's row, set with `PUT …/hosts/:id/limits` or Limits… in the app): `places`, which tickets
 and GitHub jobs share; `tickets` and `github_jobs`, the most of each; `kept_for_github`, the places tickets never take;
-`heavy_steps`, how many run at the same time; and the memory of a place (`place_reserve_mb`, `place_max_mb`) with what
+`heavy_steps`, how many run at the same time; and the memory of a place (`place_reserve_mb`) with what
 stays free (`free_memory_floor_mb`). They hold at once and restart nothing: Symphony places by them (`RemoteRuns.Places`,
 the one count of a host's places), and the agent hears them in the answer to its report (`vm_limits`) and with each
-`run.start`, so it declines a run its VM has no place for (`full`) whatever Symphony counted.
+`run.start` and `github_runner.start`, so it declines a run its VM has no place for (`full`) whatever Symphony counted.
 
 A host nobody set them on works as it did before there were any: its agent's `slots_total` places, all of them for tickets, no
 check of free memory, no reservation. The first change of any number stores them all.
@@ -778,33 +778,39 @@ from that event (`HostVm.status/1`, the host's `status`): "Takes no work: Stop i
 nothing is deployed to it, another VM of its Mac is not stopped, and it has no other status. The app leaves it out of the
 Runs tab's VMs that take work. A Linux VM takes both.
 
-On a Linux VM with limits a run's container may use every core of the VM, which the kernel shares among the containers
-that compete, and the memory the VM has for its tickets' sandboxes (`HostMemory.sandboxes_room_mb/3`: what the VM has, less
-what its environments are promised, 1 GB for the system, `free_memory_floor_mb` and `place_reserve_mb` for each place
-always kept for GitHub jobs, `kept_for_github`), with no swap. `place_reserve_mb` of it is guaranteed to each run; the rest
-is anyone's (`sandbox.RunsMemory`, `host_agent/internal/agent/memory.go`, `host_agent/internal/sandbox/docker/memory.go`):
+On a Linux VM with limits the container of a run or of a GitHub job may use every core of the VM, which the kernel shares
+among the containers that compete, and the memory the VM has for its runs and jobs together (`HostMemory.work_room_mb/3`:
+what the VM has, less what its environments are promised, 1 GB for the system and `free_memory_floor_mb`), with no swap.
+Symphony counts it and sends it with the limits, as `work_room_mb`; no person sets it. The agent holds back
+`place_reserve_mb` of it for each place kept for GitHub (`kept_for_github`) that no job uses now, so a run never takes what a
+kept job needs. `place_reserve_mb` is guaranteed to each run and job; the rest is anyone's (`sandbox.WorkMemory`, `host_agent/internal/agent/memory.go`, `host_agent/internal/sandbox/docker/memory.go`):
 
-- a run may use all of the room the others leave, what they do not use of their guarantees included. A VM that has 9,943 MB
-  and keeps 1,024 MB free has 7,895 MB for its runs: any of them may use all of it while the others are idle, and with
-  2,048 MB reserved each has 2,048 MB whatever the others do. A run starts only on a VM that has its reserve and
+- a run or a job may use all of the room the others leave, what they do not use of their guarantees included. A VM that has
+  9,943 MB, keeps 1,024 MB free and no place for GitHub has 7,895 MB for them: any may use all of it while the others are
+  idle, and with 2,048 MB reserved each has 2,048 MB whatever the others do. One starts only on a VM that has its reserve and
   `free_memory_floor_mb` free, so its arrival alone ends none;
-- the runs and their services are in one control group, `symphonyruns.slice`, which the system holds to the room, so they
-  never take from the sites, the system or a GitHub job. While several run it slows them down 256 MB short of that. Should
-  the whole VM run out all the same, the system ends a process of a run before any other (`--oom-score-adj`);
-- the agent reads nothing while the runs are inside the room. The system wakes it as it slows them down (a change of the
+- the runs, their services and the GitHub jobs are in one control group, `symphonyruns.slice`, which the system holds to the room, so they
+  never take from the sites or the system. While several run it slows them down 256 MB short of that. Should
+  the whole VM run out all the same, the system ends a process of a run or a job before any other (`--oom-score-adj`);
+- the agent reads nothing while they are inside the room. The system wakes it as it slows them down (a change of the
   group's `memory.events`); it then reads what the group uses, less the files the system can drop, and once more 250 ms
-  later. If the runs left none both times, it takes the run furthest above its guarantee back to that guarantee, and the system ends the run's container whole: its
-  runner, its commands and then its services. A run that gave the memory back meanwhile goes on. When the reserves fill
-  the room, each run is guaranteed an even part of what is under those 256 MB, so there is always one above;
-- a ticket's sandbox made before its host held the runs together stays as it is. It can't join the group, so until it is
+  later. If they left none both times, it stops the one furthest above its guarantee. A run it takes back to that guarantee, and the system ends the run's container whole: its
+  runner, its commands and then its services. A run that gave the memory back meanwhile goes on. A GitHub job it ends as one
+  that broke, with why and the numbers, and Symphony has it run again (`GitHubRunners.Reruns`). When the reserves fill
+  the room, each is guaranteed an even part of what is under those 256 MB, so there is always one above;
+- a job that ends gives its kept place's reserve back. Runs that use some of it by then keep it until they gave it back, as
+  the system would end one of them at once for it: the room goes down at the first reading of the runs that finds it fits;
+- a ticket's sandbox or a job's container made before its host held them together stays as it is. It can't join the group, so until it is
   next made (a new run image; nothing its runs left is lost by it) it has an even part of the room of its own, which it can neither lend nor go over, and the
   others share the rest with their guarantees kept. Alone on its host it has the whole room;
 - a run alone that uses the whole room loses only the process that asked for more: no other run would leave it more, and
   its step says so.
 
 Of what it may use, a run's sandbox leaves its services what they use and 512 MB to grow in together, never more than their
-limits (512 MB each at most) and never leaving out more than 512 MB of those limits. `place_max_mb` is the most a GitHub job
-may use, and what a run gets on a VM whose memory its agent has not said.
+limits (512 MB each at most) and never leaving out more than 512 MB of those limits. `place_max_mb` limits neither runs nor
+GitHub jobs there. It is what one gets on a VM whose memory its agent has not said, and the fixed limit of a job under an
+agent from before the jobs shared the memory. Such an agent holds its runs to what their spec says, `work_room_mb` less the
+reserves kept for GitHub (`HostMemory.sandboxes_room_mb/3`).
 
 A stop for memory is told on the ticket. When it ended the run, as why it ended (`ended_because: out_of_memory`,
 `memory_used_mb`, `memory_guaranteed_mb`): "Host linux-vm ran out of memory for its runs and stopped run run-1, which used
@@ -866,7 +872,7 @@ is `symphony-macos` in a Mac's job VM (below), in GitHub's own runner program, r
   that moment, and lists its runners in every report. One it no longer lists is gone. The configuration works once, and is
   never stored, logged or on a command line.
 - On Linux (`host_agent/internal/githubrunner/`) a job is a container under Sysbox with a Docker of its own, on a network that
-  reaches the internet and neither the VM nor any private network. It is held to its place's memory and to 8192
+  reaches the internet and neither the VM nor any private network. It shares the VM's memory with the tickets' runs (above, "What a VM takes at once") and is held to 8192
   processes, as tickets run beside it, and to no part of the VM's CPUs: a job may use every core, and the kernel shares them
   among the containers that compete. Its Docker and caches are each an ext4 file system in a sparse file
   of the VM's (`/var/lib/symphony/github-disks`, three quarters and one quarter of the job's disk), on a loop device a volume
@@ -881,7 +887,11 @@ is `symphony-macos` in a Mac's job VM (below), in GitHub's own runner program, r
   `reused` or `made_why`, use at the `start`, `peak` and `end`, and `full` (less than 5% of its bytes or files left at any time:
   a docker build that fails for want of room gives it back at once, so the end alone would not show it). They stay on the runner's row as `disks`
   (`GitHubRunners.Disks`), its `ended_why` names a full one, and the log has them. A disk its job filled goes with the runner.
-  They count: all of them full may not pass the disk less the reserve, nor leave less
+  A process of the job the system killed for memory is told too: the same look reads the count of the container's control group
+  and what it uses, and the end reports `memory_kill` (`processes`, `used_mb` the most it was seen to use, `guaranteed_mb`),
+  kept on the runner's row (`GitHubRunners.MemoryKill`) and in its `ended_why`. GitHub shows only a step that ended with status
+  137. A failed job with one is treated as one that filled a disk.
+  The disks count: all of them full may not pass the disk less the reserve, nor leave less
   free than half of it. A start first removes the files of jobs that ended, those unused longest first, then gives the job
   less, and under 5 GB it is refused and the runner says why. The volumes and loop devices go with the runner, and the
   agent's start removes those a crash left. What a job writes elsewhere in its container, its work folder and `/tmp` among

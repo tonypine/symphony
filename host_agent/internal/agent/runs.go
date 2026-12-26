@@ -100,6 +100,8 @@ type Runs struct {
 	// Changed, when set, is told a run's setup steps changed (setupsteps.go), so the host reports
 	// them at once rather than at its next heartbeat.
 	Changed func()
+	// GitHubJobs, when set, are the GitHub jobs that share the host's memory with the runs (memory.go).
+	GitHubJobs GitHubJobMemory
 	// Now is the clock of the setup steps' times; nil is the system's.
 	Now func() time.Time
 	// BootID names the host's current boot, which a run's start is marked with; nil is the system's (machine.BootID).
@@ -135,11 +137,11 @@ type Runs struct {
 	going        map[string]string
 	goingRead    bool
 	goingChanges int
-	// divisionMu guards division, how the host's sandboxes share its memory (memory.go), and shared is what WatchMemory
+	// divisionMu guards division, how the host's runs and GitHub jobs share its memory (memory.go), and shared is what WatchMemory
 	// reads of it: it never waits on a division, which asks Docker.
 	divisionMu sync.Mutex
 	division   memoryDivision
-	shared     atomic.Pointer[sandbox.RunsMemory]
+	shared     atomic.Pointer[sandbox.WorkMemory]
 	// stopped are the runs this agent stopped, guarded by startingMu: their runner is read at once, whatever the
 	// start's grace.
 	stopped map[string]bool
@@ -363,7 +365,7 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 		}
 		env[name] = value
 	}
-	// The sandboxes other runs are going in share the host's memory with one more, and this one is made with its limits.
+	// The other runs and the GitHub jobs share the host's memory with one more, and this sandbox is made with its limits.
 	r.divideMemory(ctx, &spec)
 	endCreate := sandbox.BeginStep(ctx, sandbox.StepCreateSandbox)
 	box, err := r.Sandboxes.Create(ctx, spec)
@@ -851,7 +853,8 @@ func (r *Runs) SetLimits(limits *capacity.Limits) {
 	}
 }
 
-// PlaceMaxMB is the most memory a ticket or a GitHub job may use, 0 while Symphony set no limits.
+// PlaceMaxMB is the most memory a GitHub job may use that does not share the host's with the runs (ShareWithGitHubJob), 0
+// while Symphony set no limits.
 func (r *Runs) PlaceMaxMB() int {
 	if limits := r.limits.Load(); limits != nil {
 		return limits.PlaceMaxMB

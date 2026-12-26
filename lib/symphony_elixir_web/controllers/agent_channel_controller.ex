@@ -193,7 +193,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   # What any host that takes runs is told, a Mac whose tickets each have a VM among them.
   defp run_host_answer(host) do
     answer = %{host_id: host.id, reported_at: host.last_reported_at, claude_code: Infrastructure.claude_code_pin(host.id)}
-    if limits = Map.get(host, :vm_limits), do: Map.put(answer, :vm_limits, limits), else: answer
+    if limits = Infrastructure.host_limits_for_agent(host.id), do: Map.put(answer, :vm_limits, limits), else: answer
   end
 
   # What a machine is told besides: of its VMs, its job VM and its installer.
