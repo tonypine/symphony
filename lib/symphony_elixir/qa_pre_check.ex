@@ -27,13 +27,17 @@ defmodule SymphonyElixir.QaPreCheck do
 
   Given the repository's manifest, a name Symphony itself lists for the file the test opens with
   (`SymphonyElixir.TestRunner.tests_in/3`, what the `list_tests` tool answers) is found before any
-  of that, whatever the language.
+  of that, whatever the language. That list is read from the file, so a parameterized test of Vitest or
+  Jest is in it by its title's template (`builds %s first`); the name its runner prints, with the values
+  in, is looked for last, among the titles of the one file the test names
+  (`SymphonyElixir.TestRunner.JavaScriptTests.declares_test?/2`).
   """
 
   alias SymphonyElixir.{CheckProof, CodeSpan}
   alias SymphonyElixir.GitConfigCommands
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.TestRunner
+  alias SymphonyElixir.TestRunner.JavaScriptTests
   alias SymphonyElixir.Walkthrough
 
   @separator ~r/\s*(?:›|\s>\s)\s*/u
@@ -47,6 +51,7 @@ defmodule SymphonyElixir.QaPreCheck do
   @mix_test_suffix ~r/(?:\s+\([A-Z][\w.]*\)|\s+\(\d+(?:\.\d+)?ms\)|\s+\[L#\d+\])+$/
   @quoted ~r/^"(.*)"$|^“(.*)”$/su
   @swift_test ~r/^([A-Za-z_]\w*)(?:\s+|\.|\/)([A-Za-z_]\w*)(?:\(\))?$/u
+  @javascript_file ~r/\.[cm]?[jt]sx?$/
   @tried_forms "tried as a describe plus a test name, a test name, a describe name and a Swift class plus method"
 
   @doc """
@@ -83,14 +88,14 @@ defmodule SymphonyElixir.QaPreCheck do
   defp missing_named(%{file: file, name: name}, workspace, opts) do
     git = Keyword.get(opts, :git, &git/2)
 
-    case git |> checkout_files(workspace) |> Enum.filter(&(&1 == file or String.ends_with?(&1, "/" <> file))) do
+    case git |> checkout_files(workspace) |> files_named(file) do
       [] ->
         "#{CodeSpan.of(file)} is not in the checkout"
 
       files ->
         there? =
           is_nil(name) or Enum.any?(files, &listed?(&1, name, files, workspace, opts[:manifest])) or
-            named_in?(name, {file, files}, git, workspace)
+            named_in?(name, {file, files}, git, workspace) or parameterized_in?(name, files, workspace)
 
         if not there?, do: "#{CodeSpan.of(name)} is not in #{CodeSpan.of(file)} (#{@tried_forms})"
     end
@@ -100,11 +105,33 @@ defmodule SymphonyElixir.QaPreCheck do
     git = Keyword.get(opts, :git, &git/2)
     files = checkout_files(git, workspace)
     file = CheckProof.test_file(test)
-    listed? = is_binary(file) and listed?(file, CheckProof.test_name(test), files, workspace, opts[:manifest])
-    if not listed?, do: find_test(test, files, workspace, git)
+    name = if file, do: CheckProof.test_name(test)
+    listed? = is_binary(file) and listed?(file, name, files, workspace, opts[:manifest])
+
+    with false <- listed?,
+         missing when is_binary(missing) <- find_test(test, files, workspace, git),
+         false <- is_binary(file) and parameterized_in?(name, files_named(files, file), workspace) do
+      missing
+    else
+      _found -> nil
+    end
   end
 
   defp missing_named(nil, _workspace, _opts), do: nil
+
+  defp files_named(files, file), do: Enum.filter(files, &(&1 == file or String.ends_with?(&1, "/" <> file)))
+
+  # Whether one of `files` has the title a parameterized test made the name from: its text is nowhere in the file.
+  defp parameterized_in?(name, files, workspace) do
+    for(file <- files, file =~ @javascript_file, do: File.read(Path.join(workspace, file)))
+    |> Enum.any?(fn read ->
+      with {:ok, source} <- read, true <- String.valid?(source) do
+        Enum.any?([String.trim(name), unquote_part(name)], &JavaScriptTests.declares_test?(source, &1))
+      else
+        _unread -> false
+      end
+    end)
+  end
 
   # Whether the files of the scope hold the name whole, or a describe and a test it gives in parts.
   defp named_in?(name, scope, git, workspace) do

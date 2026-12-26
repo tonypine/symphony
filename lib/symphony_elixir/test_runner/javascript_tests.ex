@@ -3,17 +3,24 @@ defmodule SymphonyElixir.TestRunner.JavaScriptTests do
   Lists the tests a JavaScript or TypeScript test file declares, for
   `SymphonyElixir.TestRunner.Vitest`, `SymphonyElixir.TestRunner.Jest` and
   `SymphonyElixir.TestRunner.Playwright`: the calls of `test` and `it` (`test.only`, `it.each`), outside
-  comments and strings.
+  comments and strings. And tells whether a file declares a test by the name its runner prints
+  (`declares_test?/2`), the values of a parameterized test in place of its title's placeholders.
   """
 
   alias SymphonyElixir.ProjectFiles
   alias SymphonyElixir.TestRunner.{Adapter, SourceCode}
 
   @string ~S{"(?:\\.|[^"\\\n])*+"|'(?:\\.|[^'\\\n])*+'|`(?:\\.|[^`\\])*+`}
+  # Brackets that pair; when they do not, the ones in a string do not count (`["a smile :)"]`).
   @parens ~S"(?<parens>\((?:[^()]++|(?&parens))*+\))"
+  @parens_outside_strings ~S/(?<outside>\((?:[^()"'`]++|/ <> @string <> ~S/|["'`]|(?&outside))*+\))/
+  # A call's type arguments (`<[string, Record<string, X>]>`).
+  @type_arguments "(?<types><(?:[^<>()=]++|=>|[()=]|(?&types))*+>)"
   @token Regex.compile!(
-           ~S{//[^\n]*+|/\*.*?\*/|(?<call>(?<![.\w$])(?:test|it)(?:\.\w+)*(?:(?:<[^>]*>)?\s*(?:} <>
-             @parens <> ~S{|`[^`]*`))?\s*\(\s*(?<title>} <> @string <> ~S{|[^\s,()][^,()\n]*)\s*,)|} <> @string,
+           ~S{//[^\n]*+|/\*.*?\*/|(?<call>(?<![.\w$])(?:test|it|describe|suite)(?:\.\w+)*(?:} <>
+             @type_arguments <>
+             ~S{?\s*(?:} <>
+             @parens <> "|" <> @parens_outside_strings <> ~S{|`[^`]*`))?\s*\(\s*(?<title>} <> @string <> ~S{|[^\s,()][^,()\n]*)\s*,)|} <> @string,
            "s"
          )
 
@@ -21,17 +28,77 @@ defmodule SymphonyElixir.TestRunner.JavaScriptTests do
   # `test.skip` with a condition in place of a title skips the test it is in.
   @playwright_test ~r/^\w+(?:\.only|\.fail\.only)?\s*\(|^\w+\.(?:skip|fixme|fail)\s*\(\s*["'`]/
 
+  @describe_call ~r/^(?:describe|suite)\b/
+  @each_call ~r/^\w+(?:\.\w+)*\.(?:each|for)\b/
+
+  # What a title of `it.each` holds in place of a value: `%s` and its like (`%%` is a percent sign), `$name` or `$a.b`.
+  @each_placeholder ~S"%[%sdifjoOp#$]|\$(?:#|[A-Za-z_]\w*(?:\.\w+)*)"
+  @template_value ~S"\$\{[^}]*\}"
+
+  # How a runner joins a describe and what is in it: Vitest prints ` > `, Jest ` › `.
+  @describe_separator ~r/\s*›\s*|\s+>\s+/u
+
   @doc "The tests of the test file `source`, each named by its title as the file writes it; one whose title is computed says so."
   @spec read(String.t()) :: [Adapter.test()]
   def read(source) do
-    for {call, title, line} <- calls(source), do: test(title, Regex.match?(~r/^\w+(?:\.\w+)*\.(?:each|for)\b/, call), line)
+    for {call, title, line} <- calls(source), not describe?(call), do: test(title, each?(call), line)
   end
 
   @doc "As `read/1`, for a test file of Playwright's, whose `test` has other calls that declare no test (`test.describe`, `test.step`)."
   @spec read_playwright(String.t()) :: [Adapter.test()]
   def read_playwright(source) do
-    for {call, title, line} <- calls(source), Regex.match?(@playwright_test, call), do: test(title, false, line)
+    for {call, title, line} <- calls(source), not describe?(call), Regex.match?(@playwright_test, call), do: test(title, false, line)
   end
+
+  @doc """
+  Whether the test file `source` declares the test or describe a runner prints as `name`: a title, alone or after
+  the describes it is in. Each placeholder in the title of a parameterized test (`it.each`, `describe.each`) or of a
+  template string stands for any text, its other text must be in `name`, and a title of placeholders alone names none.
+  """
+  @spec declares_test?(String.t(), String.t()) :: boolean()
+  def declares_test?(source, name) do
+    {describes, tests} = source |> calls() |> Enum.split_with(fn {call, _title, _line} -> describe?(call) end)
+    describes = title_patterns(describes)
+    named?(name, describes, describes ++ title_patterns(tests))
+  end
+
+  # A value may hold the separator too, so the name is tried whole and then split at each one.
+  defp named?(name, describes, titles) do
+    any_match?(titles, name) or
+      Enum.any?(Regex.scan(@describe_separator, name, return: :index), fn [{offset, length}] ->
+        inner = binary_part(name, offset + length, byte_size(name) - offset - length)
+        any_match?(describes, binary_part(name, 0, offset)) and named?(inner, describes, titles)
+      end)
+  end
+
+  defp any_match?(patterns, name), do: Enum.any?(patterns, &Regex.match?(&1, name))
+
+  defp title_patterns(calls), do: for({call, title, _line} <- calls, quoted?(title), pattern = title_pattern(call, title), do: pattern)
+
+  defp title_pattern(call, title) do
+    text = unquoted(title)
+    template? = String.starts_with?(title, "`")
+    placeholders = for {true, pattern} <- [{each?(call), @each_placeholder}, {template?, @template_value}], do: pattern
+
+    # Fixed text and placeholders in turn, the fixed text first.
+    pieces =
+      if placeholders == [],
+        do: [text],
+        else: placeholders |> Enum.join("|") |> Regex.compile!() |> Regex.split(text, include_captures: true)
+
+    fixed = Enum.take_every(pieces, 2)
+
+    if length(pieces) == 1 or Enum.any?(fixed, &(&1 =~ ~r/[\p{L}\p{N}]/u)) do
+      Regex.compile!("\\A" <> (pieces |> Enum.with_index() |> Enum.map_join(&piece_pattern/1)) <> "\\z", "s")
+    end
+  end
+
+  defp piece_pattern({"%%", index}) when rem(index, 2) == 1, do: "%%?"
+  defp piece_pattern({_placeholder, index}) when rem(index, 2) == 1, do: ".*"
+  defp piece_pattern({fixed, _index}), do: Regex.escape(fixed)
+
+  defp describe?(call), do: Regex.match?(@describe_call, call)
+  defp each?(call), do: Regex.match?(@each_call, call)
 
   defp calls(source) do
     for [{offset, length}] <- Regex.scan(@token, source, return: :index, capture: :first),
@@ -41,11 +108,13 @@ defmodule SymphonyElixir.TestRunner.JavaScriptTests do
   end
 
   defp test(title, each?, line) do
-    quoted? = String.starts_with?(title, ["\"", "'", "`"])
-    name = if quoted?, do: title |> String.slice(1..-2//1) |> String.replace(~r/\\(["'`])/, "\\1"), else: title
-    computed? = each? or not quoted? or (String.starts_with?(title, "`") and String.contains?(title, "${"))
+    name = if quoted?(title), do: unquoted(title), else: title
+    computed? = each? or not quoted?(title) or (String.starts_with?(title, "`") and String.contains?(title, "${"))
     if computed?, do: %{name: name, line: line, computed: true}, else: %{name: name, line: line}
   end
+
+  defp quoted?(title), do: String.starts_with?(title, ["\"", "'", "`"])
+  defp unquoted(title), do: title |> String.slice(1..-2//1) |> String.replace(~r/\\(["'`])/, "\\1")
 
   @doc """
   How Vitest and Jest run only `tests` of `file`: `--testNamePattern`, matched against a test's

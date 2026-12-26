@@ -1918,7 +1918,9 @@ when there is one (`test/foo_test.exs › "does X"`, `test/foo_test.exs: does X`
 name, so a test named `WORKFLOW.md front matter cannot set the agent` is found. A name is found as
 text (a test name or a describe alone) or as ExUnit's full test name, the describe and the test
 joined by a space, as `mix test` prints it (with its leading `test ` and trailing `(Module)` too),
-though the two sit on different lines, or as a Swift test's class plus method. A name found nowhere
+though the two sit on different lines, or as a Swift test's class plus method. In the JavaScript or
+TypeScript file a proof names, the name Vitest or Jest prints for a parameterized test (`it.each`) is
+found by its title, each placeholder (`%s`, `$name`) standing for any text. A name found nowhere
 is refused naming the file it narrowed to (or the checkout) and the forms tried.
 
 Symphony shows the proofs in the description as a block it renders from the events, one
