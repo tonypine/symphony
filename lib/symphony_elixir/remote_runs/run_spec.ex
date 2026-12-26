@@ -97,6 +97,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             corrections: [],
             qa: nil,
             ci_failure: nil,
+            pr_conflict: nil,
             host_id: nil,
             api_url: nil,
             commit_identity: @default_commit_identity,
@@ -153,6 +154,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           corrections: [Control.answer()],
           qa: qa() | nil,
           ci_failure: map() | nil,
+          pr_conflict: map() | nil,
           host_id: String.t() | nil,
           api_url: String.t() | nil,
           commit_identity: commit_identity(),
@@ -227,7 +229,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   the UI adapter whose headless browser its commands use, carried the same way: the host fetches it at
   the run's start, and it opens no tool), `commit_identity` (default
   `commit_identity/2`'s fallback), `resume_id`, `host_id` and `api_url` (the run's Run API address,
-  `…/run-api/<run_id>`) are optional, and so are a CI Fix run's `ci_failure` (`SymphonyElixir.PhaseSteps.FailedCheck.read_for_host/3`), a QA run's `qa` (`t:qa/0`) and `qa_steps`
+  `…/run-api/<run_id>`) are optional, and so are a CI Fix run's `ci_failure` (`SymphonyElixir.PhaseSteps.FailedCheck.read_for_host/3`) and the `pr_conflict` it was sent for (its `head_sha` and `base_ref`), a QA run's `qa` (`t:qa/0`) and `qa_steps`
   (the steps of `phases.qa`, of which its agent steps are walked). `phase`, the ticket's phase now, tells the ticket context
   (`TicketContext.gather/3`, read from Symphony's stores) which interrupted run it may go on from.
   `subject` is the ticket's (`{:ticket, issue_id}`) unless it names a pull request, whose run reads
@@ -282,6 +284,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       corrections: corrections(subject, %{repo_key: repo_key, issue_id: issue_id}, kind, resume),
       qa: Keyword.get(opts, :qa),
       ci_failure: Keyword.get(opts, :ci_failure),
+      pr_conflict: Keyword.get(opts, :pr_conflict),
       host_id: Keyword.get(opts, :host_id),
       api_url: Keyword.get(opts, :api_url),
       commit_identity: Keyword.get(opts, :commit_identity, @default_commit_identity),

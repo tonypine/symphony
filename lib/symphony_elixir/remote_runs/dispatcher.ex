@@ -1203,6 +1203,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       browser_adapter: browser_adapter(kind, place.manifest),
       qa: opts[:qa],
       ci_failure: opts[:ci_failure],
+      pr_conflict: opts[:pr_conflict],
       qa_steps: Keyword.get(opts, :qa_steps, []),
       host_id: place.host_id,
       commit_identity: Keyword.get_lazy(opts, :commit_identity, fn -> RunSpec.commit_identity(place.clone) end)

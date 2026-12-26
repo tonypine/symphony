@@ -1836,6 +1836,14 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       end
     end
 
+    @tag manifest: "formbricks"
+    test "a CI Fix run's spec carries the merge conflict it was sent for" do
+      _host_id = host!("linux", 2, 0)
+      conflict = %{head_sha: "abc1234", base_ref: "main"}
+      assert Dispatcher.dispatch(@ticket, :ci_fix, run_id: "run-conflict", prompt: "Fix it.\n", pr_conflict: conflict) == {:ok, "run-conflict"}
+      assert %{pr_conflict: ^conflict, ci_failure: nil} = RunStore.get_run_spec("run-conflict")
+    end
+
     @tag manifest: @android_app
     test "a repository with no web product gives a coding run no adapter, never the emulator's" do
       _host_id = host!("linux", 2, 0)

@@ -183,6 +183,18 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
       assert Task.await(task) == :ok
     end
 
+    test "sent for a merge conflict carries it, so the host's failed-check step knows no check failed" do
+      conflict = %{pr_number: 7, head_sha: "abc1234", base_ref: "main", mergeable: "CONFLICTING"}
+      task = Task.async(fn -> HostRun.run(@issue, nil, run_opts("run-host-conflict", pr_conflict: conflict, run_profile: %{kind: :ci_fix})) end)
+
+      assert_receive {:host_dispatched, "run-host-conflict", _ticket, :ci_fix, opts}
+      assert opts[:pr_conflict] == %{head_sha: "abc1234", base_ref: "main"}
+      refute Keyword.has_key?(opts, :ci_failure)
+
+      :ok = HostRun.notify_end("run-host-conflict", :decided)
+      assert Task.await(task) == :ok
+    end
+
     test "carries the harness, model and effort of the kind's runs entry, for the runner to start its agent with" do
       profile = %{kind: :implementation, harness: "claude", provider: "anthropic", model: "claude-test-model", effort: "high"}
       task = Task.async(fn -> HostRun.run(@issue, nil, run_opts("run-host-agent", run_profile: profile)) end)

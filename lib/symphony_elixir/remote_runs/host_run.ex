@@ -378,8 +378,18 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   end
 
   # A CI Fix run's failed-check step runs again what failed on GitHub, which the host cannot read:
-  # Symphony reads each failed check's job now, and the spec carries it.
-  defp failure_opts(issue, opts) do
+  # Symphony reads each failed check's job now, and the spec carries it. A run sent for a merge
+  # conflict carries that instead, so the step knows no check failed.
+  defp failure_opts(issue, opts), do: check_failure_opts(issue, opts) ++ conflict_opts(issue, opts)
+
+  defp conflict_opts(issue, opts) do
+    case Keyword.get_lazy(opts, :pr_conflict, fn -> PrWatch.pending_pr_conflict(issue.id, repo_key: Keyword.fetch!(opts, :repo_key)) end) do
+      %{} = conflict -> [pr_conflict: Map.take(conflict, [:head_sha, :base_ref])]
+      nil -> []
+    end
+  end
+
+  defp check_failure_opts(issue, opts) do
     ci_failure = Keyword.get_lazy(opts, :ci_failure, fn -> PrWatch.pending_ci_failure(issue.id, repo_key: Keyword.fetch!(opts, :repo_key)) end)
 
     case FailedCheck.read_for_host(ci_failure, TicketPullRequest.current_url(%{issue | repo_key: Keyword.fetch!(opts, :repo_key)})) do

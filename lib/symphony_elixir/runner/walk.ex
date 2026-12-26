@@ -659,6 +659,7 @@ defmodule SymphonyElixir.Runner.Walk do
       run_services: Keyword.put(Keyword.get(options, :run_services, []), :report_buffer, report_buffer),
       save_upload: Keyword.get(options, :save_upload),
       prepare_options: Keyword.put(options, :report_buffer, report_buffer),
+      pr_conflict: spec["pr_conflict"],
       spec: spec
     }
     |> Map.merge(FailedCheck.host_context(spec["ci_failure"]))
