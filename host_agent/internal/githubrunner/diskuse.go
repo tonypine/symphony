@@ -12,7 +12,7 @@ import (
 
 // How full a job's own disks are (disks.go). As a job starts and once it ended, a disk is a file no one has mounted, and
 // its file system's own summary says it (dumpe2fs). While the job runs, the disk watch's look reads each mounted one
-// (NoteDiskUse), which costs a system call: a docker build that runs out of room takes its layer away as it fails, so the
+// (NoteUse), which costs a system call: a docker build that runs out of room takes its layer away as it fails, so the
 // end alone may not show it.
 
 // startLabel holds, on a runner's volume, what was known of its disk as the job started (manifest.GitHubRunnerDisk).
@@ -99,9 +99,10 @@ func parseFileSystemSummary(said string) (*manifest.DiskUse, error) {
 	}, nil
 }
 
-// NoteDiskUse is DiskMetered: it reads how full each running job's own disks are. One not mounted, as its job starts or has
-// just ended, is left as it was.
-func (c *Containers) NoteDiskUse() {
+// NoteUse is DiskMetered: it reads how full each running job's own disks are, and its memory (noteMemoryUse). A disk not
+// mounted, as its job starts or has just ended, is left as it was.
+func (c *Containers) NoteUse() {
+	c.noteMemoryUse()
 	c.disksMu.Lock()
 	defer c.disksMu.Unlock()
 	for _, disks := range c.disksOf {
@@ -113,7 +114,7 @@ func (c *Containers) NoteDiskUse() {
 	}
 }
 
-// findDisks has runner id's disks watched (NoteDiskUse), as its volumes say them: an agent that started again finds those of
+// findDisks has runner id's disks watched (NoteUse), as its volumes say them: an agent that started again finds those of
 // a job that ran on.
 func (c *Containers) findDisks(ctx context.Context, id string) error {
 	c.disksMu.Lock()

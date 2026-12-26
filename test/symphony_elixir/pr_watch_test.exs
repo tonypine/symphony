@@ -133,6 +133,14 @@ defmodule SymphonyElixir.PrWatchTest do
       end
     end
 
+    test "a pause that ended because the checks went green starts no CI Fix run before the watcher read the PR" do
+      ci_fix = issue("3", "CI Fix")
+      paused = %{rule: "R4", kind: :wait, owner: :symphony, reason: "A Blocked hold pauses the ticket"}
+
+      PrWatchSupport.put_watch!(@repo_key, "3", phase: :ci_fix, facts: %{ci: :green}, decision: paused)
+      assert PrWatch.dispatch_reason(ci_fix, Config.settings!()) == "its pause just ended; the PR watcher reads its PR first"
+    end
+
     test "TP-1518: in CI Fix, GitHub's unknown mergeability holds the run back unless a fix is pending on the head" do
       settings = Config.settings!()
       ci_fix = issue("3", "CI Fix")

@@ -78,18 +78,43 @@ defmodule SymphonyElixir.Infrastructure.HostMemory do
   def reserved_mb(promises), do: Compose.connector_memory_mb() + (promises |> Enum.map(& &1.memory_mb) |> Enum.sum())
 
   @doc """
-  The memory the tickets' sandboxes on `host`, which works by `limits`, may use together beside `promises`, in MB:
-  what the host has, less what is promised, what the system uses, the floor it keeps free and the reserve of each
-  place it always keeps for GitHub jobs. A ticket alone on the host may use all of it; the host's agent shares it
-  between those that run at once. A GitHub job beyond the kept places starts once the host has its reserve free, as a
-  ticket does (`SymphonyElixir.RemoteRuns.Places.low_memory/2`). Nil before the host's agent reported its memory.
+  The memory the tickets' runs and the GitHub jobs on `host`, which works by `limits`, may use together beside `promises`,
+  in MB: what the host has, less what is promised, what the system uses and the floor it keeps free. The host's agent
+  shares it between those that run at once, and holds back the reserve of each place kept for GitHub that no job uses.
+  Nil before the host's agent reported its memory.
+  """
+  @spec work_room_mb(map(), VmLimits.t(), [promise()]) :: non_neg_integer() | nil
+  def work_room_mb(host, limits, promises) do
+    with reported_mb when is_integer(reported_mb) <- reported_mb(host) do
+      max(reported_mb - reserved_mb(promises) - @system_memory_mb - limits.free_memory_floor_mb, 0)
+    end
+  end
+
+  @doc """
+  What of `work_room_mb/3` the tickets' sandboxes on `host` may use together with no GitHub job there, in MB: all of it but
+  the reserve of each place always kept for GitHub jobs. Placement counts with it, and a run's spec carries it: an agent
+  from before the jobs shared the memory holds its runs to it, and gives each job a fixed limit beside them. A GitHub job
+  beyond the kept places starts once the host has its reserve free, as a ticket does
+  (`SymphonyElixir.RemoteRuns.Places.low_memory/2`). Nil before the host's agent reported its memory.
   """
   @spec sandboxes_room_mb(map(), VmLimits.t(), [promise()]) :: non_neg_integer() | nil
   def sandboxes_room_mb(host, limits, promises) do
-    with reported_mb when is_integer(reported_mb) <- reported_mb(host) do
-      kept_for_github_mb = limits.kept_for_github * limits.place_reserve_mb
-      kept_mb = reserved_mb(promises) + @system_memory_mb + limits.free_memory_floor_mb + kept_for_github_mb
-      max(reported_mb - kept_mb, 0)
+    with room_mb when is_integer(room_mb) <- work_room_mb(host, limits, promises),
+         do: max(room_mb - limits.kept_for_github * limits.place_reserve_mb, 0)
+  end
+
+  @doc """
+  The limits set on `host`, as its agent is sent them (`SymphonyElixir.Infrastructure.VmLimits.to_map/1`), with
+  `work_room_mb`: the memory it shares between its runs and GitHub jobs (`work_room_mb/3`), never less than one's reserve,
+  and left out while the host's memory is not known. Nil for a host nobody set limits on. Runs inside a transaction.
+  """
+  @spec limits_for_agent(map()) :: %{String.t() => non_neg_integer()} | nil
+  def limits_for_agent(host) do
+    with %VmLimits{} = limits <- VmLimits.read(host) do
+      case work_room_mb(host, limits, promises(host.id)) do
+        nil -> VmLimits.to_map(limits)
+        room_mb -> limits |> VmLimits.to_map() |> Map.put("work_room_mb", max(room_mb, limits.place_reserve_mb))
+      end
     end
   end
 

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
 
@@ -43,13 +44,13 @@ func (d *sharingDriver) HasOwnMemory(_ context.Context, box sandbox.Sandbox, _ *
 
 func (d *sharingDriver) SlowedDown() <-chan struct{} { return d.slowed }
 
-func (d *sharingDriver) GiveMemory(_ context.Context, box sandbox.Sandbox, memory sandbox.RunMemory) error {
-	d.given = append(d.given, fmt.Sprintf("%s %d of %d beside %d", box.Key, memory.GuaranteedMB, memory.MostMB, memory.GoingRuns-1))
+func (d *sharingDriver) GiveMemory(_ context.Context, box sandbox.Sandbox, memory sandbox.MemoryShare) error {
+	d.given = append(d.given, fmt.Sprintf("%s %d of %d beside %d", box.Key, memory.GuaranteedMB, memory.MostMB, memory.SharedBy-1))
 	return d.giveFails
 }
 
-func (d *sharingDriver) HoldTogether(_ context.Context, memory sandbox.RunsMemory) error {
-	d.together = append(d.together, fmt.Sprintf("%d runs in %d, slowed at %d", memory.GoingRuns, memory.RoomMB, memory.BrakeMB()))
+func (d *sharingDriver) HoldTogether(_ context.Context, memory sandbox.WorkMemory) error {
+	d.together = append(d.together, fmt.Sprintf("%d runs in %d, slowed at %d", memory.SharedBy, memory.RoomMB, memory.BrakeMB()))
 	return d.holdFails
 }
 
@@ -105,7 +106,7 @@ func (d *sharingDriver) madeWith(t *testing.T, want ...string) {
 	t.Helper()
 	var made []string
 	for _, spec := range d.created {
-		made = append(made, fmt.Sprintf("%d of %d beside %d", spec.Limits.MemoryReservationMB, spec.Limits.MemoryMB, spec.Limits.GoingRuns-1))
+		made = append(made, fmt.Sprintf("%d of %d beside %d", spec.Limits.MemoryReservationMB, spec.Limits.MemoryMB, spec.Limits.SharedBy-1))
 	}
 	if !reflect.DeepEqual(made, want) {
 		t.Fatalf("sandboxes made with %q, want %q", made, want)
@@ -174,7 +175,7 @@ func TestAHostWithNoLimitsSharesNothingAndWhatFailsIsLogged(t *testing.T) {
 	startReserving(t, runs, "run-1", "SY-1")
 	driver.giveFails = errors.New("no such container")
 	startReserving(t, runs, "run-2", "SY-2")
-	for _, want := range []string{"the runs are not held together to 8000 MB of the host's memory: no systemd", "sandbox formbricks-SY-1 not guaranteed 2000 MB of the host's memory yet: no such container"} {
+	for _, want := range []string{"the runs and GitHub jobs are not held together to 8000 MB of the host's memory: no systemd", "sandbox formbricks-SY-1 not guaranteed 2000 MB of the host's memory yet: no such container"} {
 		if !strings.Contains(log(), want) {
 			t.Fatalf("log %q lacks %q", log(), want)
 		}
@@ -254,7 +255,7 @@ func TestTheRunFurthestAboveItsGuaranteeIsStoppedOnceTheRunsLeftNoMemory(t *test
 func TestTheAgentReadsNothingUntilTheRunsAreSlowedDown(t *testing.T) {
 	_, driver, _ := watchedRuns(t, "SY-1", "SY-2")
 	driver.mu.Lock()
-	driver.used = map[string]int{"formbricks-SY-1": 5900, "formbricks-SY-2": 1900}
+	driver.used, driver.looks = map[string]int{"formbricks-SY-1": 5900, "formbricks-SY-2": 1900}, 0
 	driver.mu.Unlock()
 	time.Sleep(50 * time.Millisecond)
 	driver.mu.Lock()
@@ -323,5 +324,180 @@ func TestAStopForMemoryIsReportedAndLoggedAndOneThatFailsIsLogged(t *testing.T) 
 	}
 	if reports != 1 {
 		t.Fatalf("%d reports", reports)
+	}
+}
+
+// sharingJobs are GitHub jobs whose containers share the host's memory (GitHubJobMemory): running are the runners that run,
+// used what each uses, given what each was told it works by, and ended those ended for memory.
+type sharingJobs struct {
+	mu                   sync.Mutex
+	running              []string
+	used                 map[string]int
+	own                  map[string]bool
+	given, ended         []string
+	listFails, usedFails error
+}
+
+func (j *sharingJobs) ListRunning(context.Context) ([]string, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Clone(j.running), j.listFails
+}
+
+func (j *sharingJobs) GiveMemory(_ context.Context, id string, memory sandbox.MemoryShare) error {
+	j.given = append(j.given, fmt.Sprintf("%s %d of %d beside %d", id, memory.GuaranteedMB, memory.MostMB, memory.SharedBy-1))
+	return nil
+}
+
+func (j *sharingJobs) HasOwnMemory(_ context.Context, id string) (bool, error) { return j.own[id], nil }
+
+func (j *sharingJobs) UsedByRunnerMB(context.Context) (map[string]int, error) {
+	return j.used, j.usedFails
+}
+
+func (j *sharingJobs) EndForMemory(_ context.Context, id string, usedMB, guaranteedMB int) {
+	j.ended = append(j.ended, fmt.Sprintf("%s at %d of %d", id, usedMB, guaranteedMB))
+}
+
+func (j *sharingJobs) gave(t *testing.T, want ...string) {
+	t.Helper()
+	if !reflect.DeepEqual(j.given, want) {
+		t.Fatalf("jobs given %q, want %q", j.given, want)
+	}
+	j.given = nil
+}
+
+// runsBesideJobs are the runs of a host of 10,000 MB for its runs and GitHub jobs together, 2000 MB guaranteed to each and
+// one place kept for GitHub.
+func runsBesideJobs(t *testing.T, dir string) (*Runs, *sharingDriver, *sharingJobs, func() string) {
+	t.Helper()
+	runs, driver, log := sharingRunsWithLog(t, dir)
+	jobs := &sharingJobs{}
+	runs.GitHubJobs = jobs
+	runs.SetLimits(&capacity.Limits{Places: 5, Tickets: 4, GitHubJobs: 2, KeptForGitHub: 1, PlaceReserveMB: 2000, PlaceMaxMB: 4096, WorkRoomMB: 10000})
+	return runs, driver, jobs, log
+}
+
+func TestAGitHubJobSharesTheRoomWithTheRunsAndAKeptPlacesReserveIsHeldBackWhileNoJobUsesIt(t *testing.T) {
+	runs, driver, jobs, _ := runsBesideJobs(t, t.TempDir())
+	ctx := context.Background()
+	// A job on a host with no run: it is alone, and may use the whole room.
+	if memory, shares := runs.ShareWithGitHubJob(ctx, "rnr_1"); !shares || memory != (sandbox.MemoryShare{GuaranteedMB: 2000, MostMB: 10000, SharedBy: 1}) {
+		t.Fatalf("%+v, %v", memory, shares)
+	}
+	jobs.running = []string{"rnr_1"}
+	// The spec's own memory is for an agent from before the jobs shared it.
+	startReserving(t, runs, "run-1", "SY-1")
+	driver.madeWith(t, "2000 of 10000 beside 1")
+	jobs.gave(t, "rnr_1 2000 of 10000 beside 1")
+	// The second job is on no kept place: the room stays.
+	if memory, _ := runs.ShareWithGitHubJob(ctx, "rnr_2"); memory != (sandbox.MemoryShare{GuaranteedMB: 2000, MostMB: 10000, SharedBy: 3}) {
+		t.Fatalf("%+v", memory)
+	}
+	jobs.running = []string{"rnr_1", "rnr_2"}
+	driver.gave(t, "formbricks-SY-1 2000 of 10000 beside 2")
+	jobs.gave(t, "rnr_1 2000 of 10000 beside 2")
+
+	// Both jobs end: what the kept place's next job needs is held back from the run.
+	jobs.running = nil
+	runs.Reported(ctx, time.Now())
+	runs.Reported(ctx, time.Now())
+	driver.gave(t, "formbricks-SY-1 2000 of 8000 beside 0")
+	want := []string{"1 runs in 10000, slowed at 0", "2 runs in 10000, slowed at 9744", "3 runs in 10000, slowed at 9744", "1 runs in 8000, slowed at 0"}
+	if !reflect.DeepEqual(driver.together, want) {
+		t.Fatalf("held together %q, want %q", driver.together, want)
+	}
+
+	// Symphony says there is less room, as a site was added.
+	runs.SetLimits(&capacity.Limits{KeptForGitHub: 1, PlaceReserveMB: 2000, WorkRoomMB: 7000})
+	runs.Reported(ctx, time.Now())
+	driver.gave(t, "formbricks-SY-1 2000 of 5000 beside 0")
+}
+
+func TestARunThatUsesWhatAKeptPlacesJobLeftKeepsItUntilItGaveItBack(t *testing.T) {
+	runs, driver, jobs, _ := runsBesideJobs(t, t.TempDir())
+	ctx := context.Background()
+	jobs.running = []string{"rnr_1"}
+	startReserving(t, runs, "run-1", "SY-1")
+	jobs.running = nil
+	driver.used = map[string]int{"formbricks-SY-1": 8500}
+	runs.Reported(ctx, time.Now())
+	driver.gave(t, "formbricks-SY-1 2000 of 10000 beside 0")
+	driver.used = map[string]int{"formbricks-SY-1": 3000}
+	runs.Reported(ctx, time.Now())
+	runs.Reported(ctx, time.Now())
+	driver.gave(t, "formbricks-SY-1 2000 of 8000 beside 0")
+}
+
+func TestASymphonyThatSendsNoRoomSharesTheRunsMemoryAloneAndItsJobsKeepAFixedLimit(t *testing.T) {
+	runs, driver, jobs, _ := runsBesideJobs(t, t.TempDir())
+	runs.SetLimits(&capacity.Limits{Places: 5, Tickets: 4, GitHubJobs: 2, KeptForGitHub: 1, PlaceReserveMB: 2000, PlaceMaxMB: 4096})
+	jobs.running = []string{"rnr_1"}
+	if _, shares := runs.ShareWithGitHubJob(context.Background(), "rnr_2"); shares || runs.PlaceMaxMB() != 4096 {
+		t.Fatal("a job shares a room Symphony did not send")
+	}
+	startReserving(t, runs, "run-1", "SY-1")
+	driver.madeWith(t, "2000 of 8000 beside 0")
+	jobs.gave(t)
+	plain, _, _, _ := newRuns(t, t.TempDir())
+	if _, shares := plain.ShareWithGitHubJob(context.Background(), "rnr_1"); shares {
+		t.Fatal("a job shares the memory of a driver that shares none")
+	}
+	plain.divideMemoryAgain(context.Background())
+}
+
+func TestAnAgentWithGitHubJobsWaitsForTheLimitsBeforeItDividesAgain(t *testing.T) {
+	dir := t.TempDir()
+	runs, _, _, _ := runsBesideJobs(t, dir)
+	startReserving(t, runs, "run-1", "SY-1")
+	again, driver, jobs, log := runsBesideJobs(t, dir)
+	limits := again.limits.Load()
+	again.SetLimits(nil)
+	jobs.running = []string{"rnr_1"}
+	ctx := context.Background()
+	again.Restore(ctx)
+	again.Reported(ctx, time.Now())
+	driver.gave(t)
+	again.SetLimits(limits)
+	jobs.listFails = errors.New("no Docker")
+	again.Reported(ctx, time.Now())
+	driver.gave(t)
+	if want := "its GitHub jobs could not be read: no Docker"; !strings.Contains(log(), want) {
+		t.Fatalf("log %q lacks %q", log(), want)
+	}
+	jobs.listFails = nil
+	again.Reported(ctx, time.Now())
+	driver.gave(t, "formbricks-SY-1 2000 of 10000 beside 1")
+	jobs.gave(t, "rnr_1 2000 of 10000 beside 1")
+}
+
+func TestAJobMadeBeforeTheGroupHasAPartOfItsOwn(t *testing.T) {
+	runs, driver, jobs, _ := runsBesideJobs(t, t.TempDir())
+	jobs.running, jobs.own = []string{"rnr_1"}, map[string]bool{"rnr_1": true}
+	startReserving(t, runs, "run-1", "SY-1")
+	driver.madeWith(t, "2000 of 5000 beside 0")
+	jobs.gave(t, "rnr_1 10000 of 10000 beside 0", "rnr_1 5000 of 5000 beside 0")
+}
+
+func TestTheOneFurthestAboveItsGuaranteeIsStoppedWhetherARunOrAJob(t *testing.T) {
+	runs, driver, jobs, log := runsBesideJobs(t, t.TempDir())
+	jobs.running = []string{"rnr_1"}
+	startReserving(t, runs, "run-1", "SY-1")
+	stop := func(runMB, jobMB int) {
+		driver.used, jobs.used = map[string]int{"formbricks-SY-1": runMB}, map[string]int{"rnr_1": jobMB}
+		runs.stopFurthestAbove(context.Background(), driver, *runs.shared.Load())
+	}
+	stop(4000, 5900)
+	if want := []string{"rnr_1 at 5900 of 2000"}; !reflect.DeepEqual(jobs.ended, want) || len(driver.stops) != 0 {
+		t.Fatalf("ended %q, stopped %q", jobs.ended, driver.stops)
+	}
+	stop(7900, 1900)
+	if want := []string{"formbricks-SY-1 at 7900"}; len(jobs.ended) != 1 || !reflect.DeepEqual(driver.stops, want) {
+		t.Fatalf("ended %q, stopped %q", jobs.ended, driver.stops)
+	}
+	jobs.usedFails = errors.New("no Docker")
+	stop(4000, 5900)
+	if len(jobs.ended) != 1 || !strings.Contains(log(), "what each uses could not be read: no Docker") {
+		t.Fatalf("ended %q, log %q", jobs.ended, log())
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/apply"
+	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
 	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
 	"github.com/tonypine/symphony/host_agent/internal/hostcommand"
@@ -176,6 +177,7 @@ func (a *Agent) handleHostCommand(ctx context.Context, command commands.Command)
 		if a.githubRunners == nil {
 			return commands.Decline("this host runs no GitHub jobs")
 		}
+		a.hearLimits(command)
 		return a.githubRunners.Handle(ctx, command)
 	case vmsession.Type:
 		return a.vmSessions.Start(ctx, command)
@@ -186,6 +188,17 @@ func (a *Agent) handleHostCommand(ctx context.Context, command commands.Command)
 		return a.hostCommands.Start(ctx, command)
 	}
 	return a.runs.Handle(ctx, command)
+}
+
+// hearLimits takes the host's limits as command, a start of a GitHub runner, says they are now: the job is sized by them, and
+// the agent's last report may have come before. A Symphony that sends none with it leaves them as they are.
+func (a *Agent) hearLimits(command commands.Command) {
+	var said struct {
+		VMLimits *capacity.Limits `json:"vm_limits"`
+	}
+	if err := json.Unmarshal(command.Data, &said); err == nil && said.VMLimits != nil {
+		a.runs.SetLimits(said.VMLimits)
+	}
 }
 
 // holdForUpdate holds the host's work for the update: its runs, the commands a person gives it and the copies of sites'

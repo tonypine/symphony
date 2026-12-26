@@ -123,6 +123,19 @@ defmodule SymphonyElixir.Infrastructure.HostMemoryTest do
     assert HostMemory.sandboxes_room_mb(%{last_report: nil}, limits, []) == nil
   end
 
+  test "the limits a host's agent is sent say the room its runs and GitHub jobs share, the reserves kept for GitHub in it", %{host: host} do
+    assert HostMemory.limits_for_agent(%{host | vm_limits: nil}) == nil
+    limits = VmLimits.default(:linux, %{"memory_gb" => 20})
+    limited = %{host | vm_limits: VmLimits.to_map(limits)}
+    sent = fn host -> Store.read(fn -> HostMemory.limits_for_agent(host) end) end
+    room_mb = 20_480 - 1024 - limits.free_memory_floor_mb
+    assert HostMemory.work_room_mb(host, limits, []) == room_mb
+    assert sent.(limited) == Map.put(VmLimits.to_map(limits), "work_room_mb", room_mb)
+    # Never less than one's reserve, and unsaid while the host's memory is not known.
+    assert sent.(put_in(limited.last_report["ram_gb"], 1))["work_room_mb"] == limits.place_reserve_mb
+    assert sent.(%{limited | last_report: nil}) == VmLimits.to_map(limits)
+  end
+
   test "a host that never said its memory takes what its agent says", %{host: host} do
     silent = reporting!(host, %{}, 3)
     assert HostMemory.reported_mb(silent) == nil

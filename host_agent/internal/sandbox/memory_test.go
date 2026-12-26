@@ -5,15 +5,15 @@ import "testing"
 func TestARunIsGuaranteedItsReserveAndMayUseWhatTheOthersLeave(t *testing.T) {
 	cases := []struct {
 		going     int
-		each      RunMemory
+		each      MemoryShare
 		brakeMB   int
 		almostMB  int
 		usedUpMB  int
 		neverStop bool
 	}{
-		{going: 1, each: RunMemory{2048, 7895, 1}, neverStop: true},
-		{going: 2, each: RunMemory{2048, 7895, 2}, brakeMB: 7639, almostMB: 7574, usedUpMB: 7575},
-		{going: 3, each: RunMemory{2048, 7895, 3}, brakeMB: 7639, almostMB: 7574, usedUpMB: 7575},
+		{going: 1, each: MemoryShare{2048, 7895, 1}, neverStop: true},
+		{going: 2, each: MemoryShare{2048, 7895, 2}, brakeMB: 7639, almostMB: 7574, usedUpMB: 7575},
+		{going: 3, each: MemoryShare{2048, 7895, 3}, brakeMB: 7639, almostMB: 7574, usedUpMB: 7575},
 	}
 	for _, c := range cases {
 		shared := ShareRoom(7895, 2048, c.going)
@@ -32,10 +32,10 @@ func TestARunIsGuaranteedItsReserveAndMayUseWhatTheOthersLeave(t *testing.T) {
 func TestRunsWhoseReservesFillTheRoomAreGuaranteedAnEvenPartUnderTheBrake(t *testing.T) {
 	for _, c := range []struct {
 		roomMB, reservedMB, going int
-		each                      RunMemory
+		each                      MemoryShare
 	}{
-		{7895, 2048, 4, RunMemory{1909, 7895, 4}},
-		{8192, 2048, 4, RunMemory{1984, 8192, 4}},
+		{7895, 2048, 4, MemoryShare{1909, 7895, 4}},
+		{8192, 2048, 4, MemoryShare{1984, 8192, 4}},
 	} {
 		shared := ShareRoom(c.roomMB, c.reservedMB, c.going)
 		if each := shared.Each(); each != c.each {

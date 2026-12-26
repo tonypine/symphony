@@ -728,8 +728,10 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       {:ok, _pending} = CommandStream.connect(host_id, nil)
 
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
-      assert_receive {CommandStream, :command, %{type: "run.start", spec: spec, vm_limits: %{"place_max_mb" => 4096, "tickets" => 2}}}
-      # 10 GB, less 1 GB for the system, the 1 GB kept free and the reserve of each of the two GitHub jobs.
+      assert_receive {CommandStream, :command, %{type: "run.start", spec: spec, vm_limits: %{"tickets" => 2, "work_room_mb" => work_room_mb}}}
+      # 10 GB, less 1 GB for the system and the 1 GB kept free: what the runs and GitHub jobs share.
+      assert work_room_mb == 10_240 - 1024 - 1024
+      # For an agent whose jobs do not share it: less the reserve of the place kept for GitHub too.
       assert spec.limits == %{cpus: 6, memory_mb: 10_240 - 1024 - 1024 - 2048, memory_reservation_mb: 2048}
     end
 

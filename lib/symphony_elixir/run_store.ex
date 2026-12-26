@@ -2966,7 +2966,8 @@ defmodule SymphonyElixir.RunStore do
              :ok <- durable_transaction(fn -> VmRecordsMigration.run(DateTime.utc_now()) end),
              {:ok, :ok, _events} <- durable_transaction(fn -> write_infrastructure(VmLimitsMigration.run(DateTime.utc_now())) end) do
           :persistent_term.put({__MODULE__, :ready}, self())
-          {:ok, %State{dir: dir}}
+          # It lets go of what the start read: every run and ticket, copied into its memory.
+          {:ok, %State{dir: dir}, :hibernate}
         else
           {:error, reason} ->
             {:stop, reason}

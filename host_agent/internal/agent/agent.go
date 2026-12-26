@@ -365,6 +365,9 @@ func (a *Agent) Start(ctx context.Context) error {
 	}
 	if a.GitHubJobs != nil {
 		a.githubRunners = &githubrunner.Runners{Machine: a.GitHubJobs, Configure: a.client.GitHubRunnerConfiguration, MemoryMB: a.runs.PlaceMaxMB, DiskGB: a.runs.PlaceDiskGB, Changed: changed, Log: a.Log}
+		if a.githubRunners.SharesMemory() {
+			a.runs.GitHubJobs, a.githubRunners.ShareMemory = a.githubRunners, a.runs.ShareWithGitHubJob
+		}
 	}
 	a.hostCommands.Symphony, a.hostCommands.Log = a.client, a.Log
 	a.hostCommands.Scopes = hostcommand.SystemdScopes(filepath.Join(a.StateDir, "host-commands"))

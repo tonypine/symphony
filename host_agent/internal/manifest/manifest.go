@@ -413,6 +413,17 @@ type GitHubRunner struct {
 	Output  string `json:"output,omitempty"`
 	// Disks are the job's own disks, told once it ended: none from a Mac, or of a runner the agent itself ended.
 	Disks []GitHubRunnerDisk `json:"disks,omitempty"`
+	// MemoryKill is told once it ended, when the system killed a process of the job for memory. The job may have ended by
+	// itself all the same: the step whose process it was fails, with status 137.
+	MemoryKill *GitHubRunnerMemoryKill `json:"memory_kill,omitempty"`
+}
+
+// GitHubRunnerMemoryKill is how many Processes of a job the system killed for memory, the most the job was seen to use, in MB,
+// 0 when it was not read, and what was guaranteed to it, 0 for one that did not share its VM's memory with the runs.
+type GitHubRunnerMemoryKill struct {
+	Processes    int `json:"processes"`
+	UsedMB       int `json:"used_mb,omitempty"`
+	GuaranteedMB int `json:"guaranteed_mb,omitempty"`
 }
 
 // GitHubRunnerDisk is one of a job's own disks (package githubrunner, disks.go), of SizeBytes: Name is docker or cache.

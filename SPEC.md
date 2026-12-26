@@ -3671,8 +3671,8 @@ Important nuance:
   `Rework` (one that started on that head) keeps turning up to `execution.limits.max_turns`, while a
   CI-caused one follows the exception above. In `CI Fix`, the first idle turn with checks pending
   on that head MUST end the run in a wait on CI (`{:ci_pending, info}`), which counts towards no
-  dispatch loop, and while the watcher's decision waits on those checks or reruns one no CI Fix run
-  MAY start. So MUST the first idle turn of a `CI Fix` run whose `HEAD` moved past the one it started
+  dispatch loop, and while the watcher's decision waits on those checks or reruns one, or was made
+  under a pause that has since ended, no CI Fix run MAY start. So MUST the first idle turn of a `CI Fix` run whose `HEAD` moved past the one it started
   on only by merging the base branch in, with nothing left uncommitted, whatever GitHub lists on that
   head yet: its head is pushed first, and the watcher reads the checks on it. Nor does it apply, outside `Rework`, to a run started by
   a CI failure once the PR head is the workspace `HEAD` and all its checks have passed: the red
@@ -6033,6 +6033,10 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   bytes or files left at any time) goes with the runner. The runner's end carries what each disk held at the start, at most and
   at the end, whether it was reused, and whether it was full (`disks`, absent from an older agent), and Symphony keeps it on
   the runner's row and logs it.
+- When the system kills a process of a GitHub job on a Linux VM for memory, the runner's end MUST say so, with the most the job
+  was seen to use and what is guaranteed to it (`memory_kill`, absent from an older agent), from its container's own count of
+  such kills and never from status 137. Symphony keeps it on the runner's row, and a failed job it says so of is treated as
+  one whose runner broke.
 - A failed GitHub job that filled a disk is treated as one whose runner broke: it runs again once, on an empty disk, and a
   release's asks a person first. When a later attempt fails for its runner too (it broke, or its disk was full) it is not run
   again, and `infrastructure.github_job_not_rerun` says so, with why as its `cause` and the attempt (`run_attempt`).
@@ -6195,10 +6199,12 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   allow. The wait is recorded on the ticket (`heavy_step.waiting` with what it waits for, such as "SY-12's build", then
   `heavy_step.started`) and MUST NOT count against the step's, the tool's or the turn's time limit. A host whose agent
   gives no turns runs the step at once, and its `heavy_step.started` says why (`without_turn`).
-- The runs of a Linux host with limits share the memory it has for them. Each is guaranteed its reserve, and may use
-  whatever the others leave, what they do not use of their guarantees included. A run MUST NOT be stopped for memory while the host has some for its runs; once
-  it has none, the run furthest above what is guaranteed to it is stopped, whole, and never one that is within it, a
-  deployed site, a GitHub job or the agent. A ticket's sandbox made before its host held the runs together MUST be kept,
+- The runs and the GitHub jobs of a Linux host with limits share the memory it has for them, by one rule. Each is guaranteed
+  its reserve, and may use whatever the others leave, what they do not use of their guarantees included. The reserve of a
+  place kept for GitHub is held back while no job uses it. None MUST be stopped for memory while the host has some for
+  them; once it has none, the run or job furthest above what is guaranteed to it is stopped, whole, and never one that is
+  within it, a deployed site or the agent. A job stopped so runs again, as one whose runner broke. Symphony sends the memory they share with the
+  host's limits (`work_room_mb`); a host whose agent or Symphony is from before that gives each job a fixed limit. A ticket's sandbox made before its host held the runs together MUST be kept,
   and until it is next made it has an even part of that memory of its own. The run's end MUST say that the host ran out, what the run used and what was
   guaranteed to it.
 - When the system kills a process of a step's command for memory, the step's reason MUST say so, with what the run used

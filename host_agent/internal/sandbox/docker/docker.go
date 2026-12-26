@@ -115,7 +115,7 @@ type Driver struct {
 	// limits are each ticket's, as its last run's spec says them (agentMu holds them, as its images).
 	limits map[string]sandbox.Limits
 	// memoryKills are each ticket's count when its last runner was started (StoppedForMemory), memoryStops the sandboxes
-	// StopForMemory ended since, containerIDs each ticket's container, and ownMemory whether that is outside runsSlice.
+	// StopForMemory ended since, containerIDs each ticket's container, and ownMemory whether that is outside WorkSlice.
 	memoryKills  map[string]int
 	memoryStops  map[string]sandbox.MemoryStop
 	containerIDs map[string]string
@@ -267,7 +267,7 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 	}
 	d.agentMu.Lock()
 	set(&d.containerIDs, ticket, container.ID)
-	set(&d.ownMemory, ticket, container.HostConfig.CgroupParent != runsSlice)
+	set(&d.ownMemory, ticket, container.HostConfig.CgroupParent != WorkSlice)
 	d.agentMu.Unlock()
 	// A container found, not made, may still be on the part of its slot an earlier run's app
 	// services left it, or have services of its own left over: they go, and it has its slot back.
@@ -283,7 +283,7 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 				return box, err
 			}
 		}
-	} else if spec.Limits.GoingRuns > 1 {
+	} else if spec.Limits.SharedBy > 1 {
 		if err := setStopsWhole(d.controlGroup(container.ID), true); err != nil {
 			return box, err
 		}
@@ -409,7 +409,7 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 		// 64 MB crashes it. It counts against the memory limit, as any tmpfs does.
 		"--shm-size", sharedMemory,
 	}
-	args = append(append(args, limitArgs(spec.Limits)...), groupArgs(spec.Limits)...)
+	args = append(append(args, limitArgs(spec.Limits)...), GroupArgs(spec.Limits.MemoryReservationMB)...)
 	args = append(args,
 		"--network", networkName(ticket),
 		"--mount", "type=bind,src="+control+",dst="+controlDir,

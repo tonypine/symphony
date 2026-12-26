@@ -59,7 +59,7 @@ type appServices struct {
 	limits       sandbox.Limits
 	images       *serviceImages
 	controlGroup string
-	// ownMemory: the sandbox is outside runsSlice, and so are its services, which use its part.
+	// ownMemory: the sandbox is outside WorkSlice, and so are its services, which use its part.
 	ownMemory bool
 }
 
@@ -338,8 +338,8 @@ func (s appServices) limitSandbox(ctx context.Context, limits sandbox.Limits) er
 	if _, err := run(ctx, nil, nil, append([]string{"update"}, append(limitArgs(limits), containerName(s.ticket))...)...); err != nil {
 		return fmt.Errorf("sizing the sandbox beside its app services: %w", err)
 	}
-	if s.limits.GoingRuns > 0 {
-		if err := setStopsWhole(s.controlGroup, s.limits.GoingRuns > 1); err != nil {
+	if s.limits.SharedBy > 0 {
+		if err := setStopsWhole(s.controlGroup, s.limits.SharedBy > 1); err != nil {
 			return fmt.Errorf("having the sandbox end whole for memory: %w", err)
 		}
 	}
@@ -366,7 +366,7 @@ func (s appServices) runArgs(service uisession.Service, limits sandbox.Limits) [
 	}
 	args = append(args, limitArgs(limits)...)
 	if !s.ownMemory {
-		args = append(args, groupArgs(limits)...)
+		args = append(args, GroupArgs(limits.MemoryReservationMB)...)
 	}
 	args = append(args, "--pids-limit", strconv.Itoa(servicePIDs))
 	names := make([]string, 0, len(service.Env))
