@@ -9,6 +9,7 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
 
   alias SymphonyElixir.{ControlToken, DeployWorld, Infrastructure}
   alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Host, Store}
+  alias SymphonyElixir.RemoteRuns.RepoClone
 
   @endpoint SymphonyElixirWeb.Endpoint
   @contract Path.expand("../support/fixtures/host_agent/deploy_manifest.json", __DIR__)
@@ -156,6 +157,7 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
   end
 
   test "the agent is given the deploy in the contract's shape, pulls with its credential and is refused another's", world do
+    DeployWorld.commit!(world.upstream, DeployWorld.file_storage_manifest(), "With files")
     deploy = DeployWorld.start!(world)
     DeployWorld.advance(deploy)
     manifest = agent_get(world, "/agent/manifest") |> json_response(200)
@@ -185,7 +187,7 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     |> String.replace(deploy.id, "dep_contract")
     |> String.replace(suffix, "contract00")
     |> String.replace(world.host.id, "hst_contract")
-    |> String.replace(~r/sha256:[0-9a-f]{64}/, "sha256:" <> String.duplicate("0", 64))
+    |> String.replace(~r/(shop-\w+@sha256:)[0-9a-f]{64}/, "\\g{1}" <> String.duplicate("0", 64))
     |> Jason.decode!()
     |> Map.put("id", "hmf_contract")
   end
@@ -223,6 +225,35 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     assert memory > 1024
     DeployWorld.report!(world.host, %{"data_bytes" => %{"shop-production" => 4096, "another" => "x"}})
     assert [%{"data_bytes" => 4096}] = sites.()
+  end
+
+  test "file storage is set up and shown with its size limit, and what its volume holds", world do
+    DeployWorld.commit!(world.upstream, DeployWorld.file_storage_manifest(), "With files")
+
+    services = fn ->
+      %{"services" => services} = build_conn() |> get("/api/v1/infrastructure/environments/#{world.environment_id}", %{}) |> json_response(200)
+      services
+    end
+
+    sized = %{services: %{"site" => %{}, "file-storage" => %{"storage_limit_mb" => 5120}}}
+    :ok = RepoClone.fetch_newest(Path.join(world.root, "clone"), "main")
+    draft = world |> DeployWorld.draft("production") |> Map.merge(sized)
+    assert %{"check" => %{"running" => ["api", "file-storage", "postgres", "redis", "site"]}} = told("/api/v1/control/infrastructure/environments/check", draft) |> json_response(200)
+    DeployWorld.save!(world, sized)
+    # Saved and not deployed: no volume has a limit yet.
+    assert %{"kind" => "file_storage", "storage_limit_mb" => nil} = Enum.find(services.(), &(&1["name"] == "file-storage"))
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    %{"setup" => setup} = asked("/api/v1/control/infrastructure/environments/setup", %{repository_id: "shop", environment_id: world.environment_id}) |> json_response(200)
+    assert %{"kind" => "file_storage", "stack" => ["VersityGW"], "storage_limit_mb" => 5120, "on" => true} = Enum.find(setup["services"], &(&1["name"] == "file-storage"))
+    assert %{"storage_limit_mb" => nil} = Enum.find(setup["services"], &(&1["name"] == "postgres"))
+    assert setup["storage_limit_steps"] == [5120, 10_240, 20_480, 51_200, 102_400]
+
+    # What is saved holds from the next deploy on: the page shows the limit there is.
+    DeployWorld.save!(world, %{services: %{"site" => %{}, "file-storage" => %{"storage_limit_mb" => 20_480}}})
+    DeployWorld.report!(world.host, %{"usage" => %{"storage_mb" => %{"shop-production/file-storage" => 1229}}})
+    services = services.()
+    assert %{"kind" => "file_storage", "storage_mb" => 1229, "storage_limit_mb" => 5120} = Enum.find(services, &(&1["name"] == "file-storage"))
+    assert %{"storage_limit_mb" => nil} = Enum.find(services, &(&1["name"] == "postgres"))
   end
 
   test "an adoption is read, then confirmed, through the host's answers", world do

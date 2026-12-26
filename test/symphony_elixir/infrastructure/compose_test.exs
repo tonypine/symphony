@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.Infrastructure.ComposeTest do
   use ExUnit.Case, async: true
 
-  alias SymphonyElixir.Infrastructure.Compose
+  alias SymphonyElixir.Infrastructure.{Compose, Entity, EnvironmentServices, HostProjects}
   alias SymphonyElixir.RepoManifest
 
   test "postgres and redis render into one project of the environment, reading their passwords from files" do
@@ -35,7 +35,61 @@ defmodule SymphonyElixir.Infrastructure.ComposeTest do
   test "an environment with no service the renderer knows has no project" do
     assert Compose.project("cycle", "dev", %{"site" => %{}, "api" => %{}}) == nil
     assert Compose.project("cycle", "dev", %{}) == nil
-    assert Compose.rendered_services() == ["postgres", "redis"]
+    assert Compose.rendered_services() == ["file-storage", "postgres", "redis"]
+  end
+
+  test "file storage renders beside the database, its keys in files and its data on a volume the host's agent makes" do
+    project = Compose.project("Shop", "Preview", %{"postgres" => %{}, "file-storage" => %{"storage_limit_mb" => 10_240}})
+    assert %{services: ["file-storage", "postgres"], memory_mb: 1280} = project
+    assert project.volumes == [%{name: "shop-preview_file-storage_data", service: "file-storage", size_limit_mb: 10_240}]
+
+    assert project.secrets == [
+             %{name: "Shop/Preview/FILE_STORAGE_ACCESS_KEY_ID", file: "secrets/file_storage_access_key_id"},
+             %{name: "Shop/Preview/FILE_STORAGE_SECRET_ACCESS_KEY", file: "secrets/file_storage_secret_access_key"},
+             %{name: "Shop/Preview/POSTGRES_PASSWORD", file: "secrets/postgres_password"}
+           ]
+
+    compose = Jason.decode!(project.files["compose.yml"])
+    assert compose["volumes"] == %{"file-storage_data" => %{"name" => "shop-preview_file-storage_data", "external" => true}, "postgres_data" => %{}}
+    storage = compose["services"]["file-storage"]
+    assert storage["image"] =~ ~r/^versity\/versitygw:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$/
+    assert %{"mem_limit" => "256m", "restart" => "unless-stopped", "volumes" => ["file-storage_data:/data"]} = storage
+    assert storage["secrets"] == ["file_storage_access_key_id", "file_storage_secret_access_key"]
+    # No port on the host, and no key in the environment the compose file gives.
+    refute Map.has_key?(storage, "ports")
+    assert Map.keys(storage["environment"]) == ~w(VGW_BACKEND VGW_BACKEND_ARG VGW_FSYNC VGW_HEALTH VGW_MP_MAX_PARTS)
+    assert %{"VGW_BACKEND_ARG" => "/data/buckets", "VGW_FSYNC" => "true"} = storage["environment"]
+    assert ["/bin/sh", "-ec", start] = storage["entrypoint"]
+    assert start =~ ~S{ROOT_SECRET_ACCESS_KEY="$$(cat /run/secrets/file_storage_secret_access_key)"}
+    assert start =~ "if [ -e /data/read-only ]; then export VGW_READ_ONLY=true; fi"
+    assert storage["healthcheck"]["test"] == ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:7070/_/health"]
+  end
+
+  test "only file storage has a size limit, 5 GB unless the environment says another" do
+    assert Compose.storage_limit_mb("file-storage") == 5120
+    assert Compose.storage_limit_mb("file-storage", %{"file-storage" => %{"memory_mb" => 256}}) == 5120
+    assert Compose.storage_limit_mb("file-storage", %{"file-storage" => %{"storage_limit_mb" => 1024}}) == 1024
+    assert Compose.storage_limit_mb("postgres", %{"postgres" => %{"storage_limit_mb" => 1024}}) == nil
+    refute Map.has_key?(Compose.project("shop", "preview", %{"postgres" => %{}, "redis" => %{}}), :volumes)
+  end
+
+  test "every data service a manifest may need is rendered, and has a kind, a stack and a variable for the app" do
+    assert Enum.sort(RepoManifest.Deploy.data_services()) == Enum.sort(Compose.rendered_services())
+    api = %RepoManifest.Deploy.Service{name: "api", image: "ghcr.io/acme/shop-api", port: 3001, needs: Compose.rendered_services()}
+    manifest = %RepoManifest{version: 7, deploy: %RepoManifest.Deploy{services: %{"api" => api}}}
+
+    for %{name: name} = service <- EnvironmentServices.list(manifest), name != "api" do
+      assert service.kind != "service" and service.stack != []
+      assert [_one | _more] = Compose.given_variables(name)
+    end
+
+    assert length(EnvironmentServices.list(manifest)) == length(Compose.rendered_services()) + 1
+  end
+
+  test "a project with file storage is told to its host's agent as the contract has it" do
+    contract = "../../support/fixtures/host_agent/manifest.json" |> Path.expand(__DIR__) |> File.read!() |> Jason.decode!()
+    project = "storefront" |> Compose.project("preview", %{"postgres" => %{}, "file-storage" => %{}}) |> Entity.data() |> HostProjects.manifest_project()
+    assert project == contract["file_storage_project"]
   end
 
   test "a project name keeps only what Compose accepts" do
@@ -113,6 +167,28 @@ defmodule SymphonyElixir.Infrastructure.ComposeTest do
              ]
     end
 
+    test "an app that needs file storage has its address, region and bucket in plain variables, and its keys in files" do
+      deploy = %{@deploy | services: %{"site" => @web, "api" => %{@api | needs: ["file-storage", "postgres"]}}}
+      app = app(%{deploy: deploy, data: ["postgres", "file-storage"]})
+      compose = compose(app)
+
+      given = %{
+        "DATABASE_URL_FILE" => "/run/secrets/database_url",
+        "FILE_STORAGE_ENDPOINT" => "http://file-storage:7070",
+        "FILE_STORAGE_REGION" => "us-east-1",
+        "FILE_STORAGE_BUCKET" => "files",
+        "FILE_STORAGE_ACCESS_KEY_ID_FILE" => "/run/secrets/file_storage_access_key_id",
+        "FILE_STORAGE_SECRET_ACCESS_KEY_FILE" => "/run/secrets/file_storage_secret_access_key"
+      }
+
+      files = ["file_storage_access_key_id", "file_storage_secret_access_key", "database_url"]
+      for name <- ["api-abcdefghjk", "migrate-abcdefghjk"], do: assert(%{"environment" => ^given, "secrets" => ^files} = compose["services"][name])
+      assert %{"environment" => %{"PRICE" => "$$5"}, "secrets" => []} = compose["services"]["site-abcdefghjk"]
+
+      assert Enum.map(app.project.secrets, & &1.name) ==
+               ["shop/production/FILE_STORAGE_ACCESS_KEY_ID", "shop/production/FILE_STORAGE_SECRET_ACCESS_KEY", "shop/production/DATABASE_URL"]
+    end
+
     test "with no data, no public service and no migration it joins no other network" do
       deploy = %{@deploy | public: [], migrate: nil, services: %{"api" => %{@api | needs: []}}}
       app = app(%{deploy: deploy, services: ["api"], data: []})
@@ -180,5 +256,6 @@ defmodule SymphonyElixir.Infrastructure.ComposeTest do
     assert {"shop/production/REDIS_PASSWORD", url} = Compose.derived_secret("shop/production/REDIS_URL")
     assert url.("x") == "redis://:x@redis:6379"
     assert Compose.derived_secret("shop/production/POSTGRES_PASSWORD") == nil
+    assert Compose.derived_secret("shop/production/FILE_STORAGE_ACCESS_KEY_ID") == nil
   end
 end

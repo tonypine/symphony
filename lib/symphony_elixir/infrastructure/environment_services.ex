@@ -9,8 +9,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentServices do
   alias SymphonyElixir.Infrastructure.DeployPlan
   alias SymphonyElixir.RemoteRuns.RepoClone
 
-  @data_kinds %{"postgres" => "database", "redis" => "cache"}
-  @data_stacks %{"postgres" => ["PostgreSQL"], "redis" => ["Redis"]}
+  @data_kinds %{"postgres" => "database", "redis" => "cache", "file-storage" => "file_storage"}
+  @data_stacks %{"postgres" => ["PostgreSQL"], "redis" => ["Redis"], "file-storage" => ["VersityGW"]}
 
   @typedoc "A service as a page shows it."
   @type service :: %{name: String.t(), kind: String.t(), stack: [String.t()], needs: [String.t()]}
@@ -49,7 +49,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentServices do
     end
   end
 
-  @doc "What `name` is: `web`, `worker`, `service`, `database` or `cache`. With no manifest to read, an app service is a `service`."
+  @doc "What `name` is: `web`, `worker`, `service`, `database`, `cache` or `file_storage`. With no manifest to read, an app service is a `service`."
   @spec kind(String.t(), RepoManifest.t() | nil) :: String.t()
   def kind(name, _manifest) when is_map_key(@data_kinds, name), do: @data_kinds[name]
   def kind(_name, nil), do: "service"

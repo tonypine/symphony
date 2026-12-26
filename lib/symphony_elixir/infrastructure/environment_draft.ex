@@ -7,7 +7,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
   Its services are the repository's, as its manifest on the base branch names them
   (`SymphonyElixir.Infrastructure.EnvironmentServices`). Only a web app can be left out, and not the last one: every other app
   service runs, with the data services they need. Each has a memory limit, and each web app an address, which must be free:
-  of no other environment, and with no DNS record Symphony did not make.
+  of no other environment, and with no DNS record Symphony did not make. File storage also has a size limit
+  (`storage_limit_mb`), which is kept when a draft says none and never goes below what the live version has.
 
   The name of an environment never changes, nor does its host once it was deployed. The limits of data a person put up by
   hand are its containers' own.
@@ -37,10 +38,11 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
   alias SymphonyElixir.TicketEvents
 
   @memory_steps_mb [128, 256, 384, 512, 1024, 2048, 4096]
+  @storage_limit_steps_mb [1024, 2048, 5120, 10_240, 20_480, 51_200, 102_400]
 
   @typedoc """
   What a person set: the `repository_id`, the `environment_id` of one that exists, its `name`, its `host_id`, its
-  `services` (`%{name => %{"memory_mb" => megabytes}}`; a web app that is absent is off) and the `addresses` of its web apps
+  `services` (`%{name => %{"memory_mb" => megabytes}}`, and for file storage `"storage_limit_mb"`; a web app that is absent is off) and the `addresses` of its web apps
   (`%{name => %{"subdomain", "domain", "account_id"}}`; no subdomain is the domain itself). `takes_over` says that a site a
   person put up by hand has its address, which is then not free and need not be
   (`SymphonyElixir.Infrastructure.Adoption`).
@@ -69,7 +71,10 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
 
   # What the page starts with
 
-  @doc "What a new environment of the repository starts with, or the one with `environment_id` as it is saved."
+  @doc """
+  What a new environment of the repository starts with, or the one with `environment_id` as it is saved. `memory_steps` and
+  `storage_limit_steps` are the limits a person can choose, in MB: of a size limit, none below what the live version has.
+  """
   @spec setup(String.t(), String.t() | nil) :: {:ok, map()} | {:error, term()}
   def setup(repository_id, environment_id) do
     with {:ok, manifest} <- manifest(repository_id),
@@ -85,6 +90,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
          host_fixed: saved.deploys != [],
          domains: domains,
          memory_steps: @memory_steps_mb,
+         storage_limit_steps: Enum.filter(@storage_limit_steps_mb, &(&1 >= (DeployPlan.applied_storage_limit_mb(saved.live, "file-storage") || 0))),
          services: services,
          addresses: for(%{kind: "web", name: name} <- services, into: %{}, do: {name, setup_address(saved, name, domains)})
        }}
@@ -128,6 +134,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
       Map.merge(service, %{
         memory_mb: (by_hand? && limit_by_hand(saved, service.name)) || Compose.memory_mb(service.name, services),
         memory_fixed_reason: if(by_hand?, do: "Put up by hand: it keeps the limit it has"),
+        storage_limit_mb: Compose.storage_limit_mb(service.name, services),
         on: service.name in app or service.name in data
       })
     end
@@ -195,11 +202,39 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
     cond do
       unknown != [] -> {:error, {:cannot_save, ["The manifest has no service #{Enum.join(unknown, ", ")}."]}}
       wrong != [] -> {:error, {:cannot_save, ["The memory limit of #{Enum.join(wrong, ", ")} must be one of #{Enum.map_join(@memory_steps_mb, ", ", &"#{&1} MB")}."]}}
-      true -> {:ok, given}
+      true -> storage_limits(given, current, saved.live)
     end
   end
 
   defp limits(_given, _manifest, _saved), do: {:error, :invalid_services}
+
+  # `given` when each size limit in it is one that can be chosen, and none is less than the live version has.
+  defp storage_limits(given, current, live) do
+    sizes =
+      for {name, %{"storage_limit_mb" => size_mb}} when size_mb != nil <- Enum.sort(given),
+          saved_mb = Compose.storage_limit_mb(name, current),
+          do: {name, size_mb, saved_mb}
+
+    wrong = for {name, size_mb, saved_mb} <- sizes, size_mb not in [saved_mb | @storage_limit_steps_mb], do: name
+
+    smaller =
+      for {name, size_mb, _saved_mb} <- sizes,
+          live_mb = DeployPlan.applied_storage_limit_mb(live, name),
+          size_mb < live_mb,
+          do: live_mb
+
+    cond do
+      wrong != [] ->
+        steps = Enum.map_join(@storage_limit_steps_mb, ", ", &DeployPlan.whole_gigabytes/1)
+        {:error, {:cannot_save, ["The size limit of #{Enum.join(wrong, ", ")} must be one of #{steps}."]}}
+
+      smaller != [] ->
+        {:error, {:cannot_save, ["File storage has #{DeployPlan.whole_gigabytes(hd(smaller))} now, and its size limit can only go up."]}}
+
+      true ->
+        {:ok, given}
+    end
+  end
 
   # One given without a limit has the usual one.
   defp limit?(%{} = service, current), do: service["memory_mb"] in [nil, current | @memory_steps_mb]
@@ -213,13 +248,19 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
     cond do
       deploy.public != [] and off == deploy.public -> {:error, {:cannot_save, ["No web app is on."]}}
       needing != [] -> {:error, {:cannot_save, needing}}
-      true -> {:ok, Map.new(app ++ DeployPlan.data_services(deploy, app, saved.live), &{&1, %{"memory_mb" => limit(&1, limits, saved)}})}
+      true -> {:ok, Map.new(app ++ DeployPlan.data_services(deploy, app, saved.live), &{&1, service_limits(&1, limits, saved)})}
     end
   end
 
-  defp limit(name, limits, saved) do
-    limits = if by_hand?(saved.environment, name), do: saved.revision.services, else: limits
-    Compose.memory_mb(name, limits)
+  defp service_limits(name, limits, saved) do
+    current = if saved.revision, do: saved.revision.services, else: %{}
+    memory_mb = Compose.memory_mb(name, if(by_hand?(saved.environment, name), do: current, else: limits))
+
+    # One given without a size limit keeps the one it has.
+    case Compose.storage_limit_mb(name, current) do
+      nil -> %{"memory_mb" => memory_mb}
+      saved_mb -> %{"memory_mb" => memory_mb, "storage_limit_mb" => get_in(limits, [name, "storage_limit_mb"]) || saved_mb}
+    end
   end
 
   defp address(%{} = address) do

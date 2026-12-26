@@ -119,7 +119,7 @@ defmodule SymphonyElixir.Infrastructure.Payload do
 
   @doc """
   An environment's page: the environment, the `versions` it can be taken to (`SymphonyElixir.Infrastructure.Versions`), its
-  services, each with its kind, its health and what it used in the last day, and its `variables`
+  services, each with its kind, its health, what it used in the last day and the most its volume may hold as the live version has it (`storage_limit_mb`, nil when that has no such limit), and its `variables`
   (`SymphonyElixir.Infrastructure.EnvironmentVariables.list/3`). `manifest` is the repository's, or nil.
   """
   @spec environment_page(map(), %{problem: String.t() | nil, list: [map()]}, SymphonyElixir.RepoManifest.t() | nil) ::
@@ -141,7 +141,16 @@ defmodule SymphonyElixir.Infrastructure.Payload do
       used = used[name] || ServiceUsage.none()
       limit_mb = used.memory.limit_mb || Compose.memory_mb(name, limits)
       health = if shown["host_silent"], do: nil, else: shown["health"][name]
-      %{name: name, kind: EnvironmentServices.kind(name, manifest), health: health, cpu: used.cpu, memory: %{used.memory | limit_mb: limit_mb}, storage_mb: used.storage_mb}
+
+      %{
+        name: name,
+        kind: EnvironmentServices.kind(name, manifest),
+        health: health,
+        cpu: used.cpu,
+        memory: %{used.memory | limit_mb: limit_mb},
+        storage_mb: used.storage_mb,
+        storage_limit_mb: DeployPlan.applied_storage_limit_mb(live, name)
+      }
     end
   end
 

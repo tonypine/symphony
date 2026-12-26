@@ -115,6 +115,9 @@ defmodule SymphonyElixir.DeployWorld do
 
   def manifest, do: @manifest
 
+  @doc "The manifest with an api that needs file storage too."
+  def file_storage_manifest, do: String.replace(@manifest, "needs: [postgres, redis]", "needs: [postgres, redis, file-storage]")
+
   defp git!(dir, args) do
     {output, 0} = System.cmd("git", ["-C", dir | args], stderr_to_stdout: true)
     String.trim(output)
@@ -178,6 +181,7 @@ defmodule SymphonyElixir.DeployWorld do
       "carries_deploys" => true,
       "carries_undo" => true,
       "carries_removals" => true,
+      "file_storage" => %{"ready" => true, "room_gb" => 42},
       "contents" => %{"projects" => []}
     }
 

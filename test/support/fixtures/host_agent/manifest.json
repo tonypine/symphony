@@ -23,12 +23,34 @@
     }
   ],
   "file_storage_project": {
-    "files": {},
+    "files": {
+      "compose.yml": "{\n  \"name\": \"storefront-preview\",\n  \"secrets\": {\n    \"file_storage_access_key_id\": {\n      \"file\": \"./secrets/file_storage_access_key_id\"\n    },\n    \"file_storage_secret_access_key\": {\n      \"file\": \"./secrets/file_storage_secret_access_key\"\n    },\n    \"postgres_password\": {\n      \"file\": \"./secrets/postgres_password\"\n    }\n  },\n  \"services\": {\n    \"file-storage\": {\n      \"entrypoint\": [\n        \"/bin/sh\",\n        \"-ec\",\n        \"ROOT_ACCESS_KEY_ID=\\\"$$(cat /run/secrets/file_storage_access_key_id)\\\"\\nROOT_SECRET_ACCESS_KEY=\\\"$$(cat /run/secrets/file_storage_secret_access_key)\\\"\\nexport ROOT_ACCESS_KEY_ID ROOT_SECRET_ACCESS_KEY\\nmkdir -p /data/buckets\\nif [ -e /data/read-only ]; then export VGW_READ_ONLY=true; fi\\nexec /usr/local/bin/docker-entrypoint.sh\\n\"\n      ],\n      \"environment\": {\n        \"VGW_BACKEND\": \"posix\",\n        \"VGW_BACKEND_ARG\": \"/data/buckets\",\n        \"VGW_FSYNC\": \"true\",\n        \"VGW_HEALTH\": \"/_/health\",\n        \"VGW_MP_MAX_PARTS\": \"255\"\n      },\n      \"healthcheck\": {\n        \"interval\": \"10s\",\n        \"retries\": 5,\n        \"test\": [\n          \"CMD\",\n          \"wget\",\n          \"-q\",\n          \"-O\",\n          \"/dev/null\",\n          \"http://127.0.0.1:7070/_/health\"\n        ],\n        \"timeout\": \"5s\"\n      },\n      \"image\": \"versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158\",\n      \"logging\": {\n        \"driver\": \"json-file\",\n        \"options\": {\n          \"max-file\": \"5\",\n          \"max-size\": \"10m\"\n        }\n      },\n      \"mem_limit\": \"256m\",\n      \"restart\": \"unless-stopped\",\n      \"secrets\": [\n        \"file_storage_access_key_id\",\n        \"file_storage_secret_access_key\"\n      ],\n      \"volumes\": [\n        \"file-storage_data:/data\"\n      ]\n    },\n    \"postgres\": {\n      \"entrypoint\": [\n        \"sh\",\n        \"-c\",\n        \"docker-ensure-initdb.sh postgres && exec env -u POSTGRES_PASSWORD_FILE docker-entrypoint.sh postgres\"\n      ],\n      \"environment\": {\n        \"POSTGRES_DB\": \"app\",\n        \"POSTGRES_PASSWORD_FILE\": \"/run/secrets/postgres_password\",\n        \"POSTGRES_USER\": \"app\"\n      },\n      \"healthcheck\": {\n        \"interval\": \"10s\",\n        \"retries\": 5,\n        \"test\": [\n          \"CMD-SHELL\",\n          \"pg_isready -h 127.0.0.1 -U app -d app\"\n        ],\n        \"timeout\": \"5s\"\n      },\n      \"image\": \"postgres:17-alpine\",\n      \"logging\": {\n        \"driver\": \"json-file\",\n        \"options\": {\n          \"max-file\": \"5\",\n          \"max-size\": \"10m\"\n        }\n      },\n      \"mem_limit\": \"1024m\",\n      \"restart\": \"unless-stopped\",\n      \"secrets\": [\n        \"postgres_password\"\n      ],\n      \"shm_size\": \"128m\",\n      \"volumes\": [\n        \"postgres_data:/var/lib/postgresql/data\"\n      ]\n    }\n  },\n  \"volumes\": {\n    \"file-storage_data\": {\n      \"external\": true,\n      \"name\": \"storefront-preview_file-storage_data\"\n    },\n    \"postgres_data\": {}\n  }\n}\n"
+    },
     "name": "storefront-preview",
-    "secrets": [],
-    "services": ["postgres", "file-storage"],
+    "secrets": [
+      {
+        "file": "secrets/file_storage_access_key_id",
+        "name": "storefront/preview/FILE_STORAGE_ACCESS_KEY_ID"
+      },
+      {
+        "file": "secrets/file_storage_secret_access_key",
+        "name": "storefront/preview/FILE_STORAGE_SECRET_ACCESS_KEY"
+      },
+      {
+        "file": "secrets/postgres_password",
+        "name": "storefront/preview/POSTGRES_PASSWORD"
+      }
+    ],
+    "services": [
+      "file-storage",
+      "postgres"
+    ],
     "volumes": [
-      {"name": "storefront-preview_file-storage_data", "service": "file-storage", "size_limit_mb": 5120}
+      {
+        "name": "storefront-preview_file-storage_data",
+        "service": "file-storage",
+        "size_limit_mb": 5120
+      }
     ]
   },
   "removals": [

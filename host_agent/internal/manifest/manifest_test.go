@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -66,7 +67,12 @@ func TestTheContractManifestOfADeployDecodes(t *testing.T) {
 			t.Errorf("compose.yml lacks %q:\n%s", text, d.Project.Files["compose.yml"])
 		}
 	}
-	want := []Secret{{Name: "shop/production/DATABASE_URL", File: "secrets/database_url"}, {Name: "shop/production/REDIS_URL", File: "secrets/redis_url"}}
+	want := []Secret{
+		{Name: "shop/production/FILE_STORAGE_ACCESS_KEY_ID", File: "secrets/file_storage_access_key_id"},
+		{Name: "shop/production/FILE_STORAGE_SECRET_ACCESS_KEY", File: "secrets/file_storage_secret_access_key"},
+		{Name: "shop/production/DATABASE_URL", File: "secrets/database_url"},
+		{Name: "shop/production/REDIS_URL", File: "secrets/redis_url"},
+	}
 	if !reflect.DeepEqual(d.Project.Secrets, want) {
 		t.Fatalf("secrets = %+v", d.Project.Secrets)
 	}
@@ -266,6 +272,9 @@ func TestAProjectWithoutVolumesEncodesWithoutThem(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, project := range m.Projects {
+			if slices.Contains(project.Services, "file-storage") {
+				continue
+			}
 			if volumes, said := encodedKeys(t, project)["volumes"]; said || project.Volumes != nil {
 				t.Errorf("%s: the volumes of %s = %v", name, project.Name, volumes)
 			}
@@ -288,7 +297,7 @@ func TestTheContractMoveOfFileStorageDecodesAndEncodesBack(t *testing.T) {
 	if json.Unmarshal(data, &fixture) != nil || json.Unmarshal(data, &wanted) != nil {
 		t.Fatal("the contract move does not read")
 	}
-	want := []SiteData{{ID: "mov_contract", Project: "shop-production", Services: []string{"postgres", "redis", "file-storage"}, State: SiteDataReadOnly}}
+	want := []SiteData{{ID: "mov_contract", Project: "shop-production", Services: []string{"file-storage", "postgres", "redis"}, State: SiteDataReadOnly}}
 	if !reflect.DeepEqual(fixture.FileStorage.SiteData, want) {
 		t.Fatalf("site data = %+v", fixture.FileStorage.SiteData)
 	}

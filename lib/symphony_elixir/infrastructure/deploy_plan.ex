@@ -13,7 +13,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
   Symphony has the place to do it, that place (`t:problem/0`), before anything changes: no
   deploy block in the repository's manifest, no web app switched on or one that is needed switched off, an image the registry does not hold for the commit or for the host's platform, a
   credential that is missing or refused, a secret of the version nobody has set, a DNS record someone else made, a host that is not there, has too little
-  memory or whose agent is too old to carry deploys out.
+  memory, can't hold the site's file storage (`file_storage_problem/2`) or whose agent is too old to carry deploys out.
   """
 
   alias SymphonyElixir.{Config, Infrastructure, RepoManifest}
@@ -93,7 +93,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
       database = database(clone, subject, found)
       {undo, undo_problems} = chosen_undo(database, asked[:undo_migrations] == true)
 
-      room_problems = room(subject, services ++ data, asked[:moving?] == true)
+      room_problems = room(subject, services ++ data, asked[:moving?] == true) ++ file_storage_problems(subject, data)
 
       variable_problems = addresses_off(found) ++ secret_problems(subject, found, undo)
 
@@ -415,6 +415,55 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
       else: []
   end
 
+  defp file_storage_problems(%{host: host, revision: revision} = subject, data) do
+    if "file-storage" in data do
+      growth_mb = Compose.storage_limit_mb("file-storage", revision.services) - applied_file_storage_mb(subject)
+      List.wrap(file_storage_problem(host, max(growth_mb, 0)))
+    else
+      []
+    end
+  end
+
+  # What the host already holds for the site's file storage: the live version's, and that of a deploy since which failed
+  # with its data started, as the volume stays.
+  defp applied_file_storage_mb(%{host: host, live: live, deploys: deploys}) do
+    since = if live, do: Enum.drop_while(deploys, &(&1.id != live.id)), else: deploys
+    applied = for deploy <- since, deploy.host_id == host.id, (live != nil and deploy.id == live.id) or data_started?(deploy), do: applied_storage_limit_mb(deploy, "file-storage") || 0
+    Enum.max(applied, fn -> 0 end)
+  end
+
+  defp data_started?(%{steps: steps}), do: Enum.any?(steps || [], &(&1["name"] == "data" and &1["state"] == "done"))
+
+  @doc "What keeps `host` from holding a site's file storage with `needed_mb` more of its disk; nil for nothing."
+  @spec file_storage_problem(map(), non_neg_integer()) :: problem() | nil
+  def file_storage_problem(%{name: name} = host, needed_mb) do
+    case (Map.get(host, :last_report) || %{})["file_storage"] do
+      nil ->
+        problem("The agent on #{name} is too old to run file storage: it updates itself within minutes, so check again then.")
+
+      %{"ready" => false, "reason" => reason} ->
+        problem("#{name} can't run file storage: #{String.trim_trailing(reason, ".")}.")
+
+      %{"room_gb" => room_gb} when needed_mb > room_gb * 1024 ->
+        problem("#{name} has #{room_gb} GB of disk to give, and the file storage needs #{whole_gigabytes(needed_mb)}: lower its size limit or choose another host.", "environment")
+
+      _ready ->
+        nil
+    end
+  end
+
+  @doc "The most the volume of `service` may hold as `deploy` was planned, in MB; nil for no deploy or no such limit."
+  @spec applied_storage_limit_mb(map() | nil, String.t()) :: pos_integer() | nil
+  def applied_storage_limit_mb(nil, _service), do: nil
+
+  def applied_storage_limit_mb(%{plan: plan}, service) do
+    Enum.find_value(get_in(plan, ["data_project", "volumes"]) || [], &(&1["service"] == service && &1["size_limit_mb"]))
+  end
+
+  @doc "Megabytes that make whole gigabytes, as a person reads them: `20 GB`."
+  @spec whole_gigabytes(non_neg_integer()) :: String.t()
+  def whole_gigabytes(megabytes), do: "#{div(megabytes, 1024)} GB"
+
   @doc "Megabytes as a person reads them, in gigabytes: `1.1 GB`."
   @spec gigabytes(non_neg_integer()) :: String.t()
   def gigabytes(megabytes), do: :erlang.float_to_binary(megabytes / 1024, decimals: 1) <> " GB"
@@ -493,7 +542,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
     }
 
     plan = Map.merge(plan, found |> web_apps(revision) |> planned_addresses())
-    Map.put(plan, "changes", changes(plan, live && live.plan))
+    Map.put(plan, "changes", changes(plan, live && live.plan) ++ storage_growth(found.data, revision, live))
   end
 
   # The project of the environment's data with its memory. Data a person put up has none that Symphony renders.
@@ -526,6 +575,15 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
     migration = if plan["migration"], do: [change("migration", nil, plan["migration"])], else: []
     address = [change("address", hostnames(before), hostnames(plan))]
     Enum.reject(services ++ data ++ migration ++ address, &(&1["from"] == &1["to"]))
+  end
+
+  defp storage_growth(data, revision, live) do
+    for service <- data,
+        was_mb = applied_storage_limit_mb(live, service),
+        now_mb = Compose.storage_limit_mb(service, revision.services),
+        now_mb > was_mb do
+      change("#{service} size limit", whole_gigabytes(was_mb), whole_gigabytes(now_mb))
+    end
   end
 
   @doc "The addresses of a deploy's `plan`, as a person reads them; nil for none."

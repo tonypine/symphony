@@ -839,7 +839,10 @@ A version of a repository without its images says why from what GitHub delivered
 manifest's `deploy.workflow` names, or of every one when it names none.
 
 Where a repository runs is an environment that module keeps: made from the `deploy` block of the repository's manifest,
-on a host a person picks, with a memory limit for each service and an address for each of its web apps. Symphony MUST NOT
+on a host a person picks, with a memory limit for each service and an address for each of its web apps. A service that needs
+`file-storage` is given an S3-compatible store of the environment's own: its address, region and bucket in plain variables, its keys in
+files, never in the rendered project. Its size limit MAY grow and MUST NOT shrink below what the live version has, and a deploy or a move
+that needs it MUST be refused, with why, for a host whose agent does not say it can hold it or has not the disk. Symphony MUST NOT
 deploy, roll back or remove one by itself, and no agent has a tool for it. A secret the manifest names for a service is set by a
 person for each environment, before a deploy; Symphony MUST NOT deploy while one is missing, MUST NOT answer or record its
 value, and gives its name no meaning. What an environment was promised of its host's

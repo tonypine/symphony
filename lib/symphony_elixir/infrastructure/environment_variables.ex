@@ -34,7 +34,6 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentVariables do
 
   @max_bytes 32_768
   @set_at_label "symphony.variables_set_at"
-  @data %{"postgres" => "DATABASE_URL", "redis" => "REDIS_URL"}
 
   @typedoc "A secret a person sets: the services that read it, the fewest characters they take, when it was set (nil: never) and the services of the live version that are being started again with it."
   @type set_by_person :: %{
@@ -228,7 +227,9 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentVariables do
       end
 
     from_manifest = for service <- services, {name, value} <- service.env, do: {{name, value, false, "manifest"}, service.name}
-    from_data = for service <- services, need <- service.needs, name = @data[need], do: {{name, nil, true, need}, service.name}
+
+    from_data =
+      for service <- services, need <- service.needs, need in Compose.rendered_services(), given <- Compose.given_variables(need), do: {{given.name, given.value, given.secret, need}, service.name}
 
     for given <- [from_address, from_manifest, from_data], {{name, value, secret?, from}, services} <- given |> Enum.group_by(&elem(&1, 0), &elem(&1, 1)) |> Enum.sort() do
       %{name: name, services: services, value: value, secret: secret?, from: from}
