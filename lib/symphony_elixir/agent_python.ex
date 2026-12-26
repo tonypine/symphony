@@ -2,17 +2,15 @@ defmodule SymphonyElixir.AgentPython do
   @moduledoc """
   The agent's own Python for the sessions Symphony starts on its own machine (a code review, a
   landing, an epic review, the Conductor's turns that read code): `python3` for the scripts an agent
-  writes, with Pillow for pictures. It is the one a run on a host has (`SymphonyElixir.Runner.Runtimes`): python-build-standalone's
+  writes. It is the one a run on a host has (`SymphonyElixir.Runner.Runtimes`): python-build-standalone's
   build of the same version, which the run image (`images/run/Dockerfile`) and a Mac VM's set-up
-  (`host_agent/internal/sandbox/macuser/vmsetup.go`) pin too, with the
-  same Pillow. A test holds the three together; an upgrade changes the version, the release and every
-  digest in all of them, and one of Python's minor version Pillow's wheels too, which are of one.
+  (`host_agent/internal/sandbox/macuser/vmsetup.go`) pin too. A test holds the three together; an
+  upgrade changes the version, the release and every digest in all of them.
 
   ## Where it is
 
-  Symphony gets it itself, before the first session that has a shell, checks the archive and
-  Pillow's wheel against their SHA-256 below and keeps it in
-  `<user cache>/symphony/tools/python-<version>+<release>+pillow-<version>`
+  Symphony gets it itself, before the first session that has a shell, checks the archive against its
+  SHA-256 below and keeps it in `<user cache>/symphony/tools/python-<version>+<release>`
   (`~/Library/Caches` on macOS), beside the agents' cache folder (`SymphonyElixir.AgentCaches`). Not in
   the state root, where `cloudflared` is: on macOS that is in `~/Library/Application Support`, which no
   agent may read. A sandbox reads this folder and never writes it. macOS may clear a cache, so each
@@ -44,9 +42,6 @@ defmodule SymphonyElixir.AgentPython do
   @version "3.15.3"
   @release "20261215"
   @releases_url "https://github.com/astral-sh/python-build-standalone/releases/download"
-  @pillow_version "13.0.0"
-  @pillow_python "cp315"
-  @wheels_url "https://files.pythonhosted.org/packages"
   @connect_timeout_ms 10_000
   @receive_timeout_ms 60_000
   @zsh_files ~w(.zshenv .zprofile .zshrc .zlogin)
@@ -59,14 +54,6 @@ defmodule SymphonyElixir.AgentPython do
     "linux-arm64" => {"aarch64-unknown-linux-gnu", "f3cc37a6c2bc9e6e7b1dbae6c4b831a9c40721e06030b8421d0dc1669057e46d"}
   }
 
-  # The same platforms: the platform tag of Pillow's wheel, and the wheel's SHA-256.
-  @wheels %{
-    "darwin-arm64" => {"macosx_11_0_arm64", "04a63720f79e22fd54d897c233a68314c50ca0603360f54ce2bd5db8f0f43782"},
-    "darwin-amd64" => {"macosx_10_15_x86_64", "20722cd5375533ad754053363a80b8fb30c79d37930a6f7228030e237ce3bd5d"},
-    "linux-amd64" => {"manylinux_2_27_x86_64.manylinux_2_28_x86_64", "8f36aa77f74b14a2103622b196402c71330e4e7cf4122ee45c854e9a01e0eecf"},
-    "linux-arm64" => {"manylinux_2_27_aarch64.manylinux_2_28_aarch64", "4f8db54177035a2b5f717f94475b74907e12a96dc74f6d487f3966b0a4694071"}
-  }
-
   @doc "The pinned version and python-build-standalone's release of it."
   @spec pinned() :: {String.t(), String.t()}
   def pinned, do: {@version, @release}
@@ -74,10 +61,6 @@ defmodule SymphonyElixir.AgentPython do
   @doc "The SHA-256 of the pinned archive for each platform."
   @spec digests() :: %{String.t() => String.t()}
   def digests, do: Map.new(@archives, fn {platform, {_target, digest}} -> {platform, digest} end)
-
-  @doc "The pinned Pillow: its version, the Python its wheels are for, and the SHA-256 of each platform's."
-  @spec pillow() :: {String.t(), String.t(), %{String.t() => String.t()}}
-  def pillow, do: {@pillow_version, @pillow_python, Map.new(@wheels, fn {platform, {_tag, digest}} -> {platform, digest} end)}
 
   @doc """
   The variables that put the agent's Python first on the PATH of a local session's shell, installing
@@ -116,13 +99,13 @@ defmodule SymphonyElixir.AgentPython do
   @doc """
   The folder that holds the pinned Python and its shells' startup files, installed first when it isn't
   there or doesn't work. One caller installs at a time. `opts`: `:root` (the folder it is kept in),
-  `:platform`, `:req_options` (merged into the downloads') and `:archives` and `:wheels` (in place of
-  the pinned ones), for tests.
+  `:platform`, `:req_options` (merged into the download's) and `:archives` (in place of the pinned
+  ones), for tests.
   """
   @spec install(keyword()) :: {:ok, Path.t()} | {:error, String.t()}
   def install(opts) do
     root = Keyword.get(opts, :root, default_root())
-    folder = Path.join(root, "python-#{@version}+#{@release}+pillow-#{@pillow_version}")
+    folder = Path.join(root, "python-#{@version}+#{@release}")
 
     :global.trans({{__MODULE__, root}, self()}, fn ->
       with :ok <- ensure_python(folder, opts), :ok <- write_startup_files(folder), do: {:ok, folder}
@@ -136,24 +119,19 @@ defmodule SymphonyElixir.AgentPython do
   defp ensure_python(folder, opts) do
     platform = Keyword.get_lazy(opts, :platform, &Cloudflared.platform/0)
 
-    with {:error, _reason} <- check_python(folder),
-         {:ok, archive} <- Map.fetch(Keyword.get(opts, :archives, @archives), platform),
-         {:ok, wheel} <- Map.fetch(Keyword.get(opts, :wheels, @wheels), platform) do
-      install_python(folder, archive, wheel, Keyword.get(opts, :req_options, []))
-    else
-      :ok -> :ok
-      :error -> {:error, "Symphony has no Python for this machine (#{platform})."}
+    case {check_python(folder), Map.fetch(Keyword.get(opts, :archives, @archives), platform)} do
+      {:ok, _archive} -> :ok
+      {_failed, {:ok, archive}} -> install_archive(folder, archive, Keyword.get(opts, :req_options, []))
+      {_failed, :error} -> {:error, "Symphony has no Python for this machine (#{platform})."}
     end
   end
 
-  defp check_python(folder), do: run_python(folder, ["-B", "-c", "import json, sqlite3, ssl; from PIL import Image"])
-
-  # `-I`: nothing of the caller's folder is imported.
-  defp run_python(folder, args) do
+  # `-I -B`: nothing of the caller's folder is imported, and no bytecode is written.
+  defp check_python(folder) do
     python = Path.join(bin(folder), "python3")
 
     with true <- File.regular?(python),
-         {_output, 0} <- System.cmd(python, ["-I" | args], stderr_to_stdout: true) do
+         {_output, 0} <- System.cmd(python, ["-I", "-B", "-c", "import json, sqlite3, ssl"], stderr_to_stdout: true) do
       :ok
     else
       false -> {:error, "it holds no python3"}
@@ -164,16 +142,13 @@ defmodule SymphonyElixir.AgentPython do
   end
 
   # Unpacked beside, then moved into place, so a folder of that name always holds a whole Python.
-  defp install_python(folder, {target, digest}, {tag, wheel_digest}, req_options) do
+  defp install_archive(folder, {target, digest}, req_options) do
     partial = folder <> ".partial"
     _left = File.rm_rf(partial)
 
-    with {:ok, archive} <- download("Python", "GitHub", archive_url(target), req_options),
-         :ok <- verify("Python", archive, digest),
-         {:ok, wheel} <- download("Pillow", "PyPI", "#{@wheels_url}/#{@pillow_python}/p/pillow/#{wheel_name(tag)}", req_options),
-         :ok <- verify("Pillow", wheel, wheel_digest),
+    with {:ok, archive} <- download(target, req_options),
+         :ok <- verify(archive, digest),
          :ok <- unpack(archive, partial),
-         :ok <- add_pillow(partial, wheel_name(tag), wheel),
          :ok <- check_unpacked(partial),
          :ok <- replace(folder, partial) do
       remove_other_versions(folder)
@@ -185,13 +160,10 @@ defmodule SymphonyElixir.AgentPython do
     end
   end
 
-  defp archive_url(target), do: "#{@releases_url}/#{@release}/cpython-#{@version}+#{@release}-#{target}-install_only_stripped.tar.gz"
-  defp wheel_name(tag), do: "pillow-#{@pillow_version}-#{@pillow_python}-#{@pillow_python}-#{tag}.whl"
-
-  defp download(what, from, url, req_options) do
+  defp download(target, req_options) do
     [
       method: :get,
-      url: url,
+      url: "#{@releases_url}/#{@release}/cpython-#{@version}+#{@release}-#{target}-install_only_stripped.tar.gz",
       raw: true,
       # The address GitHub sends the download to is signed.
       redirect_log_level: false,
@@ -203,13 +175,13 @@ defmodule SymphonyElixir.AgentPython do
     |> Req.request()
     |> case do
       {:ok, %Req.Response{status: 200, body: body}} when is_binary(body) -> {:ok, body}
-      {:ok, %Req.Response{status: status}} -> {:error, "Couldn't download #{what}: #{from} answered #{status}."}
-      {:error, exception} -> {:error, "Couldn't download #{what}: #{Exception.message(exception)}."}
+      {:ok, %Req.Response{status: status}} -> {:error, "Couldn't download Python: GitHub answered #{status}."}
+      {:error, exception} -> {:error, "Couldn't download Python: #{Exception.message(exception)}."}
     end
   end
 
-  defp verify(what, content, digest) do
-    if :sha256 |> :crypto.hash(content) |> Base.encode16(case: :lower) == digest, do: :ok, else: {:error, "The #{what} download didn't match its checksum."}
+  defp verify(archive, digest) do
+    if :sha256 |> :crypto.hash(archive) |> Base.encode16(case: :lower) == digest, do: :ok, else: {:error, "The Python download didn't match its checksum."}
   end
 
   defp unpack(archive, partial) do
@@ -218,19 +190,6 @@ defmodule SymphonyElixir.AgentPython do
       :ok
     else
       {:error, reason} -> {:error, "Couldn't unpack Python in #{partial}: #{inspect(reason)}."}
-    end
-  end
-
-  # By the Python's own pip, which reads no configuration of the user's and asks no index.
-  defp add_pillow(partial, name, wheel) do
-    path = Path.join(partial, name)
-
-    with :ok <- File.write(path, wheel),
-         :ok <- run_python(partial, ~w(-m pip --isolated install --no-index --no-deps --no-cache-dir) ++ [path]),
-         :ok <- File.rm(path) do
-      :ok
-    else
-      {:error, reason} -> {:error, "Couldn't install Pillow: #{reason}."}
     end
   end
 

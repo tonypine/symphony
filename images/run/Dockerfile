@@ -45,8 +45,8 @@ ARG PYTHON_VERSION=3.15.3
 ARG PYTHON_RELEASE=20261215
 ARG PYTHON_SHA256_AMD64=8b24d2ebd7326059c68fabc9101526523421fc54b3a56e89e77b113111677da5
 ARG PYTHON_SHA256_ARM64=f3cc37a6c2bc9e6e7b1dbae6c4b831a9c40721e06030b8421d0dc1669057e46d
-# Pillow for that Python, from its wheel on PyPI, held together by the same tests. A wheel is of one
-# minor version of Python: PILLOW_PYTHON is PYTHON_VERSION's.
+# Pillow for that Python, from its wheel on PyPI, in this image alone. A wheel is of one minor version of
+# Python: PILLOW_PYTHON is PYTHON_VERSION's, or pip refuses it below.
 ARG PILLOW_VERSION=13.0.0
 ARG PILLOW_PYTHON=cp315
 ARG PILLOW_SHA256_AMD64=8f36aa77f74b14a2103622b196402c71330e4e7cf4122ee45c854e9a01e0eecf

@@ -1,7 +1,6 @@
 defmodule SymphonyElixir.AgentPythonTest do
   # The download is a `Req.Test` stand-in for GitHub's releases; the archives hold a `python3` that is
-  # a shell script, whose digests the test pins in place of the real ones. Pillow's wheel is any bytes: the
-  # stand-in `python3` is only asked to install it.
+  # a shell script, whose digests the test pins in place of the real ones.
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{AgentEnv, AgentPython, ClaudeCode, Codex, Opencode}
@@ -15,8 +14,7 @@ defmodule SymphonyElixir.AgentPythonTest do
     File.mkdir_p!(home)
     on_exit(fn -> File.rm_rf(root) end)
     {version, release} = AgentPython.pinned()
-    {pillow, _python, _digests} = AgentPython.pillow()
-    %{root: root, home: home, folder: Path.join(root, "python-#{version}+#{release}+pillow-#{pillow}")}
+    %{root: root, home: home, folder: Path.join(root, "python-#{version}+#{release}")}
   end
 
   defp bin(ctx), do: Path.join(ctx.folder, "python/bin")
@@ -34,44 +32,35 @@ defmodule SymphonyElixir.AgentPythonTest do
     body
   end
 
-  # `install/1`'s options with GitHub answering `answer`, and PyPI `:pillow`: each asked path is told to the test.
-  defp opts(ctx, answer, changes \\ []) do
-    pillow = Keyword.get(changes, :pillow, "a wheel")
+  # `install/1`'s options with GitHub answering `answer`: each asked path is told to the test.
+  defp opts(ctx, answer, digest \\ nil) do
     test = self()
     stub = {:agent_python, System.unique_integer([:positive])}
 
     Req.Test.stub(stub, fn conn ->
       send(test, {:downloaded, conn.request_path})
 
-      respond(conn, if(conn.request_path =~ "/pillow/", do: pillow, else: answer))
+      case answer do
+        {:status, status} -> Plug.Conn.send_resp(conn, status, "")
+        :unreachable -> Req.Test.transport_error(conn, :econnrefused)
+        body -> Plug.Conn.send_resp(conn, 200, body)
+      end
     end)
 
-    digest = if(is_binary(answer), do: sha256(answer), else: "")
-    wheels = %{"test" => {"some_tag", Keyword.get(changes, :pillow_digest, sha256("a wheel"))}}
-    archives = %{"test" => {"some-target", Keyword.get(changes, :digest, digest)}}
-    [root: ctx.root, platform: "test", archives: archives, wheels: wheels, req_options: [plug: {Req.Test, stub}]]
+    digest = digest || if(is_binary(answer), do: sha256(answer), else: "")
+    [root: ctx.root, platform: "test", archives: %{"test" => {"some-target", digest}}, req_options: [plug: {Req.Test, stub}]]
   end
-
-  defp respond(conn, {:status, status}), do: Plug.Conn.send_resp(conn, status, "")
-  defp respond(conn, :unreachable), do: Req.Test.transport_error(conn, :econnrefused)
-  defp respond(conn, body), do: Plug.Conn.send_resp(conn, 200, body)
 
   defp sha256(body), do: :sha256 |> :crypto.hash(body) |> Base.encode16(case: :lower)
 
-  test "the pinned Python is downloaded once with Pillow, checked, and takes the place of another version or one without it", ctx do
+  test "the pinned Python is downloaded once, checked, and takes the place of another version", ctx do
     {version, release} = AgentPython.pinned()
-    {pillow, python, _digests} = AgentPython.pillow()
-    old = Path.join(ctx.root, "python-#{version}+#{release}")
+    old = Path.join(ctx.root, "python-3.1.0+20200101")
     File.mkdir_p!(old)
-    records_install = "#!/bin/sh\ncase \"$*\" in *' install '*) for last; do :; done; cp \"$last\" \"$(dirname \"$0\")/installed\";; esac\n"
 
-    assert AgentPython.install(opts(ctx, archive(records_install))) == {:ok, ctx.folder}
+    assert AgentPython.install(opts(ctx, archive(@works))) == {:ok, ctx.folder}
     assert_received {:downloaded, path}
     assert URI.decode(path) == "/astral-sh/python-build-standalone/releases/download/#{release}/cpython-#{version}+#{release}-some-target-install_only_stripped.tar.gz"
-    assert_received {:downloaded, wheel}
-    assert wheel == "/packages/#{python}/p/pillow/pillow-#{pillow}-#{python}-#{python}-some_tag.whl"
-    assert File.read!(Path.join(bin(ctx), "installed")) == "a wheel"
-    assert Path.wildcard(Path.join(ctx.folder, "*.whl")) == []
     assert {"", 0} = System.cmd(Path.join(bin(ctx), "python3"), [])
     refute File.exists?(old)
 
@@ -96,15 +85,11 @@ defmodule SymphonyElixir.AgentPythonTest do
   end
 
   test "each failure says why, and nothing is kept", ctx do
-    assert AgentPython.install(opts(ctx, "other bytes", digest: "0")) == {:error, "The Python download didn't match its checksum."}
+    assert AgentPython.install(opts(ctx, "other bytes", "0")) == {:error, "The Python download didn't match its checksum."}
     assert AgentPython.install(opts(ctx, {:status, 404})) == {:error, "Couldn't download Python: GitHub answered 404."}
     assert {:error, "Couldn't download Python: " <> _reason} = AgentPython.install(opts(ctx, :unreachable))
     assert {:error, "Couldn't unpack Python in " <> _reason} = AgentPython.install(opts(ctx, "not a tar"))
-    assert AgentPython.install(opts(ctx, archive(@works), pillow: {:status, 404})) == {:error, "Couldn't download Pillow: PyPI answered 404."}
-    assert AgentPython.install(opts(ctx, archive(@works), pillow_digest: "0")) == {:error, "The Pillow download didn't match its checksum."}
-    assert AgentPython.install(opts(ctx, archive("#!/bin/sh\necho no; exit 3\n"))) == {:error, "Couldn't install Pillow: its python3 exits 3: no."}
-    no_pictures = "#!/bin/sh\ncase \"$*\" in *PIL*) echo no; exit 3;; esac\n"
-    assert AgentPython.install(opts(ctx, archive(no_pictures))) == {:error, "The Python download doesn't work here: its python3 exits 3: no."}
+    assert {:error, "The Python download doesn't work here: its python3 exits 3: no" <> _rest} = AgentPython.install(opts(ctx, archive("#!/bin/sh\necho no; exit 3\n")))
     assert Path.wildcard(Path.join(ctx.root, "python-*")) == []
     assert AgentPython.install(root: ctx.root, platform: "windows-amd64") == {:error, "Symphony has no Python for this machine (windows-amd64)."}
   end
@@ -273,13 +258,10 @@ defmodule SymphonyElixir.AgentPythonTest do
     refute Enum.any?(denied, &String.starts_with?(root <> "/", &1 <> "/"))
   end
 
-  test "it is the run image's and a Mac VM's Python, with the same Pillow" do
+  test "it is the run image's and a Mac VM's Python" do
     {version, release} = AgentPython.pinned()
     digests = AgentPython.digests()
-    {pillow, pillow_python, wheels} = AgentPython.pillow()
-    for pinned <- [digests, wheels], do: assert(pinned |> Map.keys() |> Enum.sort() == ~w(darwin-amd64 darwin-arm64 linux-amd64 linux-arm64))
-    assert [_whole, major, minor] = Regex.run(~r/^(\d+)\.(\d+)\./, version)
-    assert pillow_python == "cp#{major}#{minor}"
+    assert digests |> Map.keys() |> Enum.sort() == ~w(darwin-amd64 darwin-arm64 linux-amd64 linux-arm64)
     repository = Path.expand("../..", __DIR__)
 
     image = File.read!(Path.join(repository, "images/run/Dockerfile"))
@@ -287,11 +269,7 @@ defmodule SymphonyElixir.AgentPythonTest do
     for {name, value} <- [VERSION: version, RELEASE: release, SHA256_AMD64: digests["linux-amd64"], SHA256_ARM64: digests["linux-arm64"]],
         do: assert(image =~ "ARG PYTHON_#{name}=#{value}\n")
 
-    for {name, value} <- [VERSION: pillow, PYTHON: pillow_python, SHA256_AMD64: wheels["linux-amd64"], SHA256_ARM64: wheels["linux-arm64"]],
-        do: assert(image =~ "ARG PILLOW_#{name}=#{value}\n")
-
     mac = File.read!(Path.join(repository, "host_agent/internal/sandbox/macuser/vmsetup.go"))
     for {name, value} <- [Version: version, Release: release, Digest: digests["darwin-arm64"]], do: assert(mac =~ ~r/agentPython#{name}\s+= "#{value}"/)
-    for {name, value} <- [Version: pillow, Python: pillow_python, Digest: wheels["darwin-arm64"]], do: assert(mac =~ ~r/agentPillow#{name}\s+= "#{value}"/)
   end
 end
