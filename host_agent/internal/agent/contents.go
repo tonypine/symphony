@@ -28,7 +28,9 @@ func (a *Agent) dataBytes(ctx context.Context) map[string]int64 {
 	}
 	ctx, cancel := context.WithTimeout(ctx, contentsWithin)
 	defer cancel()
-	return apply.Applier{Run: a.Docker}.DataBytes(ctx)
+	applier := a.applier
+	applier.Run = a.Docker
+	return applier.DataBytes(ctx)
 }
 
 // unnamedVolumes is the name volumes made without one are listed by, when no container that is there has
