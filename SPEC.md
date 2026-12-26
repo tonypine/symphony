@@ -2556,7 +2556,9 @@ and `manifest_check` in a git workspace, also check the map against the tree: ev
 has one owner (the longest matching path; scenarios may share a test file, and a change to it
 reaches each), every workflow is mapped, and no claimed path matches nothing; a push is refused
 only for the problems its branch adds, compared file by file with the tree it forked from (its
-merge-base with the base branch). Its guards run in Symphony first, on
+merge-base with the base branch). A command the service runs without a shell and that has a shell
+operator (`&&`, `|`, `>`) as a word MUST NOT make the loader refuse the manifest; `manifest_check` MUST report it, a push
+MUST be refused when its branch adds it, and the step that would run it MUST NOT start it and MUST fail saying why. Its guards run in Symphony first, on
 Symphony's clone of the repository at the PR
 head, fetched from the PR's branch, or from the PR's own head (`refs/pull/<number>/head`) when its
 branch is not known (`QaVerification.run_on_host/2`): the PR and CI checks, a carried pass, the
@@ -2590,7 +2592,7 @@ resize, health check and quit are answered with the `ui_*` tools (`ui_start_app`
 product's `page` launch setting; the Gallery's comparison draws each catalog whole in one
 run of its gallery (`UiSessions.draw_entries/2`), with no app started when the gallery's built program draws
 it, the base's in a second pass of sessions on a checkout of the merge-base, by its own manifest, unless a pass of any
-ticket already drew the same base, whose pictures Symphony keeps by the base's git tree and all else they are drawn from
+ticket already drew the same base, whose pictures Symphony keeps, a set for each width, by the base's git tree and all else they are drawn from
 (`SymphonyElixir.Runner.GalleryBasePictures`), and compares the
 pictures as the Mac does, keeping the changed and new ones as evidence; where the pass stands is
 kept in a file beside the workspace, so a restarted run goes on from it. `run.finished`'s

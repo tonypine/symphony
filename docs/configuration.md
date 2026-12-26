@@ -251,7 +251,8 @@ coding runs and QA passes ("No manifest"), and so does one whose manifest on the
 that validation ("Invalid manifest", with the problems), until a push to the base branch changes it:
 the dispatch is never tried again on the same commit. A branch never brings such a manifest to
 GitHub: a push that changes `.symphony/manifest.yml` since the base branch (`github_push_branch`, or
-a run's push on a host) is refused with the same problems while the file fails the validation; a
+a run's push on a host) is refused with the same problems while the file fails the validation, or when it
+adds a command with a shell operator that runs without a shell; a
 push that leaves the manifest alone is refused only when its tree breaks the map (a new file no
 entry owns, a removed path a part still claims).
 
@@ -260,7 +261,9 @@ entry owns, a removed path a part still claims).
   `xcodegen: {version: "2.49.0", platforms: [macos]}`, `platforms: [macos]` on the command; a run on
   another platform is given neither, so it never tries to install the tool), and the
   boxes of checks (`format`, `lint`, `types`, `generated`, `tests`, `wider`), each entry scoped by
-  globs and a `cost` (`fast` runs in the code loop); the `secrets` the run needs, by name; the extra
+  globs and a `cost` (`fast` runs in the code loop), a `tests` or `wider` one with the `before` steps to run
+  first; each command of these boxes runs without a shell, so one with a shell operator as a word (`&&`, `|`, `>`)
+  is not started and fails its step, which says what to write instead; the `secrets` the run needs, by name; the extra
   hosts its runs reach (`network`).
 - `parts`: what the software is made of (clients, services, workers, libraries, catalogs,
   databases, queues, caches, runtimes, externals), each with its dash-case `id`, `kind`,
@@ -4320,12 +4323,12 @@ is asked for and the product does not declare is refused, and the step ends as a
   each named its width, the QA target's, and its appearance, the QA target's (light and dark for `web` and
   `android_app`, and every one the app declares when no check names one), and the pictures are paired
   by file name and compared by their decoded pixels: a picture that differs, or that only the change has, is judged; one only the base has is listed as removed
-  and not judged. The base is drawn once: Symphony keeps its pictures for the repository's later QA passes, of any
-  ticket and on any host, under a key made of the base's git tree, the part, each window size (name, width, height) and
+  and not judged. The base is drawn once at each width: Symphony keeps its pictures for the repository's later QA passes, of any
+  ticket and on any host, the pictures of each width as a set of their own, under a key made of the base's git tree, the part, that width, each
   appearance, the run image and architecture, the adapters', the runner's and the runtimes' versions, the run's internet access and
   allowed hosts, its services' images, its secrets' values (hashed inside the run with all the rest, and never sent) and the day (and, for a part that is no web page or a host with no run
-  image, the host and its system's version). A pass whose key is kept checks out, prepares and draws nothing of the base. With none kept, or
-  damaged ones (which are removed), it draws the base and keeps it, 500 MB at most, sent in pieces of 95 MB at most and kept once every piece and the
+  image, the host and its system's version). A pass asks for each width it draws at, whatever other sizes the passes before it drew: one whose keys are all kept checks out, prepares and draws nothing of the base. At
+  the widths with none kept, or damaged ones (which are removed), and at no other, it draws the base and keeps each set, 500 MB at most, sent in pieces of 95 MB at most and kept once every piece and the
   whole's SHA-256 are in. The change's own pictures are kept the same way, by the git tree of its commit, once drawn: a
   pull request squashed or merged while up to date with its base branch leaves that very tree on it, so the next ticket's pass finds its
   base drawn. One merged behind its base branch leaves another tree, which the next pass draws. They are not kept when the
@@ -4333,7 +4336,8 @@ is asked for and the product does not declare is refused, and the step ends as a
   base branch's) is not the commit's own. The step's output says whether the base's pictures
   came from the store or were drawn, why, whether the change's were kept, and the seconds each side took; its end on the
   ticket says it in one line ("Change: 1128 pictures drawn in 130 s. Base: 1120 read from Symphony's store in 3 s. 6
-  changed, 14 new, 0 removed."). A repository keeps the ten sets kept or read last, and none longer than two days
+  changed, 14 new, 0 removed."; with one size read and the other drawn, "Base: 572 read from Symphony's store in 3 s, 572 drawn in 70 s."), and ends with what
+  the store was asked for and did not have ("Symphony's store was asked for base a7a8474b9200 at 390 px wide: none are kept drawn the same way today."). A repository keeps the twenty sets kept or read last (ten trees at two sizes), and none longer than two days
   after: the others are removed when the next ones are sent. A web gallery's entries are drawn as many at once as the run has cores, each
   in a browser context of its own, with a CSS animation or transition that ends drawn ended and one that never ends as it is before it starts, so a picture is the same
   whatever is drawn beside it. The two sides are drawn one after the other, since their galleries are served at the same address. The pictures to judge are copied into the pass's evidence folder, kept on the
@@ -4896,7 +4900,8 @@ is on disk, committed or not, with Symphony's own loader, and returns:
   `#/toolchain/tests/0`, `yaml` for text that does not parse, the path for a missing file) and the
   `problem` there, and the `rule`: what the format's schema says of that place, when it says
   something. A value outside an enum is answered with the allowed values, and a failed
-  if/then rule of the schema with the rule itself.
+  if/then rule of the schema with the rule itself. A command that runs without a shell and has a shell
+  operator as a word (`&&`, `|`, `>`) is an error here too, though a run still starts on such a manifest.
 - `derived`, for a file it takes: the `toolchain` (host, runtimes, what it requires, the names of
   its secrets, its network and ignored globs); `steps`, the steps of a coding run's step list the
   manifest gives commands, each with its `entries` as the manifest writes them (on any host,
@@ -4933,7 +4938,7 @@ manifest has them. An entry of that name is replaced whole; a new one goes after
 
 Symphony changes only the lines of the entry: comments, order and layout stay. It reads the result with
 its own loader before it writes it. A result it refuses is not written, and the answer lists the
-problems (`errors`, as `manifest_check`'s). A file it cannot edit without losing something (a comment
+problems (`errors`, as `manifest_check`'s); so is an entry whose command has a shell operator. A file it cannot edit without losing something (a comment
 inside the lines to replace, an anchor, a link) is left as it was, and the answer says to edit it by hand.
 
 The answer has the `entry` as written, says that the file is part of the ticket's change, and what the

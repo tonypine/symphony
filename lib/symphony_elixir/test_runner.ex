@@ -17,7 +17,7 @@ defmodule SymphonyElixir.TestRunner do
   - `:related`: each runner's `related` command on the changed files that are no runner's test
     files, no end-to-end suite's files (`:e2e_test_files`, the globs of `scenarios[].test_files`),
     not ignored and under its `dir`, and on its own test files that are helpers (below);
-  - `:wider`: each of the toolchain's `wider` runs whose `when` matched a changed file.
+  - `:wider`: each of the toolchain's `wider` runs whose `when` matched a changed file, after its `before` steps.
 
   Of the test files a tier picks, the ones that are gone from the workspace are left out, and so are
   the ones this machine does not build (`not_built_here/4`). For a command that picks its tests by
@@ -43,7 +43,8 @@ defmodule SymphonyElixir.TestRunner do
   it started (it is not reached). Its files got no result (`files_without_result`).
 
   A command that failed with no failing test (a build error, a crash, a `before` step that failed, an
-  exit status the results do not explain), or that passed and ran none of the tests picked for it,
+  exit status the results do not explain), one with a shell operator, which is not started
+  (`SymphonyElixir.RepoManifest.ShellOperators`), or that passed and ran none of the tests picked for it,
   counts as one failed test, whatever its results say, and fails every file it was given: none of them
   reads as passed. One that failed some tests passes another file only when its results show it ran that
   file's tests, or how it ended says it ran everything (`c:SymphonyElixir.TestRunner.Adapter.reached/2`):
@@ -58,7 +59,7 @@ defmodule SymphonyElixir.TestRunner do
   alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.ProjectFiles
   alias SymphonyElixir.QaAgent.Selection
-  alias SymphonyElixir.RepoManifest.Toolchain
+  alias SymphonyElixir.RepoManifest.{ShellOperators, Toolchain}
   alias SymphonyElixir.Runner.SecretRedaction
   alias SymphonyElixir.TestRunner.{Adapter, ExitStatus, ExUnit, GoTest, Gradle, Jest}
   alias SymphonyElixir.TestRunner.{Playwright, PythonUnittest, SwiftPackage, Vitest}
@@ -653,7 +654,8 @@ defmodule SymphonyElixir.TestRunner do
     runner = Keyword.get(opts, :command_runner) || (&Workspace.run_step_command(&1, &2, nil, &3, &4))
 
     outcome =
-      with {:ok, secrets} <- ProjectFiles.secrets_env(toolchain.secrets ++ Map.get(command.entry, "secrets", []), Keyword.get(opts, :secrets)),
+      with :ok <- refuse_shell_operator(command),
+           {:ok, secrets} <- ProjectFiles.secrets_env(toolchain.secrets ++ Map.get(command.entry, "secrets", []), Keyword.get(opts, :secrets)),
            env = toolchain.env |> Map.merge(Map.get(command.entry, "env", %{})) |> Map.merge(secrets),
            {:ok, dir} <- ProjectFiles.command_dir(command.entry),
            project_dir = workspace |> Path.join(dir) |> Path.expand(),
@@ -691,6 +693,9 @@ defmodule SymphonyElixir.TestRunner do
         {:error, reason} ->
           unrun(command, reason, "")
 
+        {:not_started, reason} ->
+          not_started(command, reason)
+
         {:failed_before, before, reason, output, :no_result} ->
           command |> unrun(reason, output) |> keep_failed_output(before, output)
 
@@ -700,6 +705,12 @@ defmodule SymphonyElixir.TestRunner do
 
     report_path |> Path.rootname() |> Kernel.<>("*") |> Path.wildcard() |> Enum.each(&File.rm/1)
     outcome
+  end
+
+  defp refuse_shell_operator(%{template: template, entry: entry}) do
+    field = if template == entry["related"], do: "related", else: "run"
+    problem = ShellOperators.explain(template, field, takes_before?: true)
+    if problem, do: {:not_started, problem}, else: :ok
   end
 
   defp keep_failed_output(outcome, command_line, output) do
@@ -950,6 +961,12 @@ defmodule SymphonyElixir.TestRunner do
     without_result = command.tests -- command.maybe_not_built
     error = runner_error(command, reason, output, :no_result)
     %{ended(command, nil) | ran: [], files_without_result: without_result, errors: [error]}
+  end
+
+  # The manifest's command is at fault, not the host: one failed test, as a command that failed as a whole.
+  defp not_started(command, reason) do
+    error = runner_error(command, reason, "", :failed)
+    %{ended(command, {%{@no_tests | failed: 1}, [], 0}) | broken: command.tests, errors: [error]}
   end
 
   # A command that failed as a whole is one failed test, beside the `counts` it reached.

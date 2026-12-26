@@ -134,7 +134,21 @@ export function serve({ input, output, identity, driver, closeGraceMs = CLOSE_GR
   // The abort controller of each request not yet answered, by its id.
   const cancels = new Map();
 
-  const send = (frame) => output.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n");
+  // Symphony's end of the output may close before a call answers (it gave up on the session: EPIPE). Nobody reads an
+  // answer then, so none is written after it, the failure is said once, and the adapter still stops what it drives
+  // when input ends: unhandled, the stream's error would end the process with the app and its servers left running.
+  let outputFailure = null;
+  output.on("error", (error) => {
+    if (outputFailure === null) {
+      outputFailure = error?.code ?? String(error?.message ?? error);
+      log(`output failed: ${outputFailure}`);
+      stderr(`the adapter's output failed (${outputFailure}): no answer is read any more`);
+    }
+  });
+
+  const send = (frame) => {
+    if (outputFailure === null) output.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n");
+  };
 
   lines.on("line", (line) => {
     const request = parse(line);

@@ -1,7 +1,7 @@
 // The protocol's methods on Chromium, through the Playwright library. One driver drives one app:
 // `start` launches a headless Chromium on the target's base URL, `stop` closes it.
 //
-// A find is Playwright's own query (locators.mjs): getByRole, getByText and getByTestId, from the
+// A find is Playwright's own query (locators.mjs): getByRole, getByTestId and a text engine (text_engine.mjs), from the
 // page or chained from the element it is found within. Only look reads the whole page, since
 // reporting the whole page is its job.
 //
@@ -944,8 +944,8 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       return answer;
     },
 
-    async find({ role, name, test_id: testId, text, within }) {
-      const wanted = { role, name, test_id: testId, text };
+    async find({ role, name, test_id: testId, text, whole_text_only: isWholeTextOnly, within }) {
+      const wanted = { role, name, test_id: testId, text, whole_text_only: isWholeTextOnly };
       const found = await describeElements(locatorOf(await scopeOf(within), wanted, { testIdAttribute: attribute }));
       // The window's name is the page's title, which no query reads.
       const { elements, matched } = role === "window" && name !== undefined && found.elements[0]?.name !== name ? { elements: [], matched: 0 } : found;

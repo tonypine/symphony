@@ -24,6 +24,8 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
 
   # The files a sentence names; the rest are counted.
   @files_named 3
+  # The characters of a runner's name a sentence keeps, so why it failed is not cut off.
+  @runner_max 80
   @coverage_line ~r/cover\.changed: (\S+) ([\d.]+)%, uncovered/
 
   @doc "The sentence for a test tier's `outcome` (`t:SymphonyElixir.TestRunner.outcome/0`)."
@@ -37,9 +39,12 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
   def tests(%{errors: errors}) do
     case Enum.find(errors, &(&1.ended == :failed)) || List.first(errors) do
       nil -> nil
-      error -> coverage(error) || StepAnswer.reason("#{error.runner}: #{error.reason}")
+      error -> coverage(error) || StepAnswer.reason("#{shortened(error.runner)}: #{error.reason}")
     end
   end
+
+  # A runner with no name goes by its whole command, which may be longer than the sentence the event takes.
+  defp shortened(runner), do: if(String.length(runner) > @runner_max, do: String.slice(runner, 0, @runner_max - 1) <> "…", else: runner)
 
   defp place(%{place_shared: true, test: test}), do: test
   defp place(failure), do: failure.location || failure.test
@@ -119,7 +124,7 @@ defmodule SymphonyElixir.PhaseSteps.StepSentence do
   # A command that failed and named nothing is told in its own words, not counted as what its box finds.
   defp box_sentence(%{box: box, findings: findings} = outcome) do
     counts_files? = box in [:format, :generated]
-    named_none? = &(is_map_key(&1, :silent) or is_map_key(&1, :unread))
+    named_none? = &(is_map_key(&1, :silent) or is_map_key(&1, :unread) or is_map_key(&1, :not_started))
     names_no_file? = &(counts_files? and &1.file == nil and not is_map_key(&1, :not_printed))
     {failed, found} = Enum.split_with(findings, &(named_none?.(&1) or names_no_file?.(&1)))
     found_sentence(%{outcome | findings: found}) ++ Enum.map(failed, &failed_command/1)

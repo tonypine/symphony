@@ -1,7 +1,8 @@
 defmodule SymphonyElixir.RemoteRuns.GalleryBasePictures do
   @moduledoc """
   The pictures QA passes drew of a base's Gallery, and of a change's, whose tree is the next base once it is merged, kept by
-  Symphony so that no later pass of any ticket, on any host, draws the same base again. One tar per key under
+  Symphony so that no later pass of any ticket, on any host, draws the same base again. One tar per key, a set of the
+  pictures of one width, under
   `gallery-bases/<repo_key>/` of the state folder, named `<key>.<sha256 of its bytes>.tar`.
 
   The runner sends the tar as saved work is sent (`SymphonyElixir.RemoteRuns.SavedWork`): in pieces, each with its
@@ -25,10 +26,11 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePictures do
   alias SymphonyElixir.Paths
   alias SymphonyElixir.RemoteRuns.RunSpec
 
-  # The bounds of the store: by age, and by how many a repository has. A pass keeps two at most, its base's and its
-  # change's, and only the ones of the latest passes are asked for again. mayor-profile's take 99 MB each (2026-12-25).
+  # The bounds of the store: by age, and by how many a repository has. A pass keeps two at most for each width it
+  # draws at, its base's and its change's, and only the ones of the latest passes are asked for again: ten trees at two
+  # widths. mayor-profile's take 47 MB each (2026-12-26), 1 GB in all.
   @kept_days 2
-  @most_kept 10
+  @most_kept 20
   # The bound of an entry: ten times the largest Gallery measured (mayor-profile's, 2026-12-25: 506 pictures, a tar of
   # 46 MB), and still what a runner can hold in memory, as it does to compare a base's pictures with the change's.
   @max_bytes 500_000_000
@@ -41,7 +43,7 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePictures do
   @spec root() :: Path.t()
   def root, do: Application.get_env(:symphony_elixir, :gallery_base_pictures_root) || Path.join(Paths.state_root(), "gallery-bases")
 
-  @doc "The most the pictures of one base may take, as one tar; a test sets less."
+  @doc "The most the pictures of one base at one width may take, as one tar; a test sets less."
   @spec max_bytes() :: pos_integer()
   def max_bytes, do: Application.get_env(:symphony_elixir, :gallery_base_pictures_max_bytes, @max_bytes)
 

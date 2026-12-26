@@ -11,7 +11,8 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
     * `check` (the default): `accepted`, and for a manifest Symphony refuses its `errors`, each the
       place in the document (the map's against the workspace's files too, as a push checks it: every
       file the workspace's git tracks or would add has one owner, every CI workflow is listed) (`at`, a JSON pointer such as `#/toolchain/lint/0`) and the `problem`
-      there and the `rule`, what the format says of that place (`SymphonyElixir.RepoManifest.Schema.rule/2`). For one it takes, `derived`: the `toolchain` (its host, runtimes, what it requires, its
+      there and the `rule`, what the format says of that place (`SymphonyElixir.RepoManifest.Schema.rule/2`). A command with a
+      shell operator that runs without a shell is an error too (`SymphonyElixir.RepoManifest.ShellOperators`), though the loader takes it. For one it takes, `derived`: the `toolchain` (its host, runtimes, what it requires, its
       secrets' names and network), the `steps` of a coding run's step list that the manifest gives
       commands (`SymphonyElixir.StepList`), each with its entries or why it is `empty`, what
       `run_checks` and `run_tests` pick from (`run_checks`: the fast `format`, `lint` and `types`
@@ -36,7 +37,7 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
 
   alias SymphonyElixir.AgentTools.CodeStep
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.{Part, Product, Reference, Scenario, Schema, Toolchain}
+  alias SymphonyElixir.RepoManifest.{Part, Product, Reference, Scenario, Schema, ShellOperators, Toolchain}
   alias SymphonyElixir.StepList
 
   @manifest_path ".symphony/manifest.yml"
@@ -150,6 +151,15 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
   end
 
   defp checked({:ok, %RepoManifest{} = manifest}, context) do
+    case ShellOperators.list_findings(manifest.raw) do
+      [] -> accepted(manifest, context)
+      findings -> rejected(Enum.map(findings, &error_json(&1.problem)))
+    end
+  end
+
+  defp checked({:error, {:invalid, problems}}, _context), do: rejected(Enum.map(problems, &error_json/1))
+
+  defp accepted(manifest, context) do
     %{
       "accepted" => true,
       "path" => @manifest_path,
@@ -161,8 +171,6 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
     }
     |> put_next(manifest.raw["upgraded_from"])
   end
-
-  defp checked({:error, {:invalid, problems}}, _context), do: rejected(Enum.map(problems, &error_json/1))
 
   defp put_next(answer, nil), do: answer
 

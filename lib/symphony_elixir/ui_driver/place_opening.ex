@@ -120,8 +120,11 @@ defmodule SymphonyElixir.UiDriver.PlaceOpening do
     end
   end
 
+  # A place's texts are whole: "Not saved" never proves the place that shows "Saved".
   defp find_visible(locator, session, state) do
-    case session.request.("find", locator, state) do
+    params = if is_map_key(locator, "text"), do: Map.put(locator, "whole_text_only", true), else: locator
+
+    case session.request.("find", params, state) do
       {{:ok, %{"elements" => elements}}, state} -> {{:ok, Enum.find(elements, &("visible" in &1["states"]))}, state}
       {{:error, code, _detail}, state} when code in ["not_found", "timeout"] -> {{:ok, nil}, state}
       failed -> failed

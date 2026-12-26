@@ -281,7 +281,14 @@ folders to projects. v5 has one toolchain for the whole repository:
   steps when they do not run yet, and gives both their variables (`DATABASE_URL`). Left out, it needs every
   service `required_by` the stage `tests` (one that names `parts` only for test files of theirs); `[]` is none.
   Added to v7 with no new version: a manifest without it reads as before.
-- `toolchain.wider`: a larger run the repository asks for when certain paths change.
+- `toolchain.wider`: a larger run the repository asks for when certain paths change. Commands to run
+  first (building what the tests import) go in its `before`, with the shape and meaning of a runner's; an
+  entry has no `dir`, `env` or `services`. Added to v7 with no new version.
+- One command per `check`, `fix`, `run` and `related` of the boxes `format`, `lint`, `types`, `generated`,
+  `tests` and `wider`, and per `run` of a scenario that needs the desktop: Symphony splits it into words and
+  runs it without a shell, so `&&`, `||`, `;`, `|`, `&`, `>`, `>>`, `<`, `2>` and `2>&1` as a word of their own would
+  be passed to the program as arguments. `manifest_check` refuses one, and so does a push that adds it; a step
+  that meets one fails and says so. Inside quotes (`sh -c 'a && b'`) they are the argument's own text.
 
 ## 2. Validators
 

@@ -29,7 +29,8 @@ defmodule SymphonyElixir.RepoManifest do
   callers need not change when a repository gains more than one. A toolchain's `host`
   is its default host class; a single check can narrow it with `hosts`. A runtime, or an `install` or
   `prepare` command, that exists only on some platforms names them in `platforms`; a run is given
-  the manifest without those of the other platforms (`for_platform/2`).
+  the manifest without those of the other platforms (`for_platform/2`). A test runner and a `wider`
+  entry take `before` steps, run each time before their `run`.
   """
 
   alias SymphonyElixir.{Config, GitConfigCommands, RunKind}

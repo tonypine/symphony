@@ -1,7 +1,7 @@
 // The XPath 1.0 that source_model.mjs xpathOf writes, evaluated over a parsed page source as
 // UiAutomator2 evaluates it on the device: `//*[condition]` from the root or `.//*[condition]` from
 // an element, the condition made of or, and, not(), parentheses, @attribute, string literals, =,
-// contains(), concat() and `.//*[condition]` (whether any node under it matches), and
+// contains(), concat(), translate(), normalize-space() and `.//*[condition]` (whether any node under it matches), and
 // `ancestor::*[condition]` from an element. A node's package is its window's, as UiAutomator2 gives every node one.
 import { flatten } from "../lib/source_model.mjs";
 
@@ -39,7 +39,7 @@ function parse(tokens) {
     at += 1;
     if (token.literal !== undefined) return () => token.literal;
     if (token.attribute !== undefined) return (node) => node.attributes[token.attribute];
-    if (token.call === "concat" || token.call === "contains") {
+    if (["concat", "contains", "translate", "normalize-space"].includes(token.call)) {
       const parts = [value()];
       while (peek()?.punctuation === ",") {
         take(",");
@@ -47,6 +47,13 @@ function parse(tokens) {
       }
       take(")");
       if (token.call === "concat") return (node) => parts.map((part) => part(node) ?? "").join("");
+      if (token.call === "normalize-space") return (node) => (parts[0](node) ?? "").replace(/[ \t\r\n]+/g, " ").replace(/^ | $/g, "");
+      if (token.call === "translate") {
+        return (node) => {
+          const [from, to] = [Array.from(parts[1](node)), Array.from(parts[2](node))];
+          return Array.from(parts[0](node) ?? "", (letter) => (from.includes(letter) ? (to[from.indexOf(letter)] ?? "") : letter)).join("");
+        };
+      }
       return (node) => (parts[0](node) ?? "").includes(parts[1](node) ?? "");
     }
     throw new Error(`unexpected ${JSON.stringify(token)}`);

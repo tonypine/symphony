@@ -141,6 +141,7 @@ send you findings: fix each, in the same session.
      under `services` with stage `tests`; a runner that needs only some of them names them in its own
      `services` (`[]` for none). `secrets`: values CI takes from its secrets.
    - `toolchain.wider` only when the repository says which changes call for a larger run.
+     Its `run` is one command; what must run first (a build) goes in its `before`.
    - Tests that need the whole app running (Playwright, Cypress, XCUITest, Espresso, Maestro,
      Detox) are never a test runner: they are a scenario (step 7), and in
      `ci` as `box: e2e`. Others that need the app running and are no scenario (contract

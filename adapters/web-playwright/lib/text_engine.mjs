@@ -1,5 +1,6 @@
-// Finding by text: the elements whose whole text, as look gives it (page_model.mjs, textOf), is the one
-// asked for, and those with a line of their own that says it: "Ad" written over a box that says its size is
+// Finding by text: the elements whose text, as look gives it (page_model.mjs, textOf), contains the one asked
+// for, case ignored, or, for a whole text, is it, case-sensitive. The whole ones come first, then the shorter text
+// before the longer. A line of an element's own that says it is as good as its whole text: "Ad" written over a box that says its size is
 // a word a reader sees alone. Playwright's own text query joins what an element's blocks and lines say with
 // nothing between, so it knows "Ad" over "300 x 250" as "Ad300 x 250", which no reader sees.
 export const TEXT_ENGINE_NAME = "symphony-text";
@@ -42,24 +43,43 @@ export function textEngine() {
     return [...node.childNodes].filter(alone).map((child) => squeeze(child.textContent)).filter(Boolean);
   }
 
-  // `selector` is the text and, when only the innermost of the elements that say it is wanted, `innermost`.
+  // `selector` is the text; `containing`, when a part of an element's text is enough; and `innermost`, when only
+  // the innermost of the elements that say it are wanted: one whose child says it as well or better is left out.
   function find(root, selector) {
-    const { text, innermost } = JSON.parse(decodeURIComponent(selector));
+    const { text, innermost, containing } = JSON.parse(decodeURIComponent(selector));
     const wanted = squeeze(text);
+    if (wanted === "") return [];
     const known = new Map();
-    const says = (node) => !["HTML", "HEAD", "SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TITLE"].includes(node.tagName) && textOf(node, known).length >= wanted.length && (ownLines(node).includes(wanted) || squeeze(textOf(node, known)) === wanted);
+    const wantedInAnyCase = wanted.toLowerCase();
+    // How a node says the text: 0 whole, 1 whole in another case, 2 as a part; null when it does not.
+    const rankOf = (node, said) => {
+      const saidInAnyCase = said.toLowerCase();
+      if (!saidInAnyCase.includes(wantedInAnyCase)) return null;
+      if (said === wanted || ownLines(node).includes(wanted)) return 0;
+      if (!containing) return null;
+      return saidInAnyCase === wantedInAnyCase ? 1 : 2;
+    };
     const under = (node) => childrenOf(node).flatMap((child) => [child, ...under(child)]);
-    const saying = under(root).filter(says);
-    if (!innermost) return saying;
-    const all = new Set(saying);
-    return saying.filter((node) => !childrenOf(node).some((child) => all.has(child)));
+    const found = new Map();
+    for (const node of under(root)) {
+      if (["HTML", "HEAD", "SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "TITLE"].includes(node.tagName)) continue;
+      const said = squeeze(textOf(node, known));
+      const rank = rankOf(node, said);
+      if (rank !== null) found.set(node, { rank, length: said.length });
+    }
+    const isInnermost = ([node, { rank }]) => !childrenOf(node).some((child) => found.has(child) && found.get(child).rank <= rank);
+    return [...found]
+      .filter((each) => !innermost || isInnermost(each))
+      .sort(([, one], [, other]) => one.rank - other.rank || one.length - other.length)
+      .map(([node]) => node);
   }
 
   return { query: (root, selector) => find(root, selector)[0] ?? null, queryAll: find };
 }
 
-// The locator, under scope, of the elements whose whole text is `text`.
-export function textLocator(scope, text, { innermost = false } = {}) {
+// The locator, under scope, of the elements whose whole text is `text`, or, `containing`, that have it in their text.
+// Playwright keeps the engine's order when this is the last locator of an `and`.
+export function textLocator(scope, text, { innermost = false, containing = false } = {}) {
   // Percent-encoded, a quote too: Playwright splits a selector at a ">>" outside quotes.
-  return scope.locator(`${TEXT_ENGINE_NAME}=${encodeURIComponent(JSON.stringify({ text, innermost })).replaceAll("'", "%27")}`);
+  return scope.locator(`${TEXT_ENGINE_NAME}=${encodeURIComponent(JSON.stringify({ text, innermost, containing })).replaceAll("'", "%27")}`);
 }

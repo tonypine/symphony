@@ -65,6 +65,16 @@ defmodule SymphonyElixir.AgentTools.PushContentsTest do
     assert BranchManifest.verify(git(root), "work", "later") == :ok
   end
 
+  test "a command with a shell operator is refused at the push that adds it; one the base already had is not the branch's to fix", %{root: root} do
+    wider = fn runs -> @manifest <> "toolchain:\n  wider:\n" <> Enum.map_join(runs, &"    - {run: #{&1}, when: ['*.md'], source: src}\n") end
+    commit!(root, ".symphony/manifest.yml", wider.(["a && b"]))
+    assert {:error, {:manifest_invalid, ["#/toolchain/wider/0/run: `&&` in this `run` would be passed to `a`" <> _why]}} = verify(root)
+
+    git!(root, ["checkout", "-q", "-b", "later"])
+    commit!(root, ".symphony/manifest.yml", wider.(["c", "a && b"]))
+    assert BranchManifest.verify(git(root), "work", "later") == :ok
+  end
+
   test "a branch git cannot compare is git's own answer", %{root: root} do
     assert {:error, _git_words} = PushContents.verify(git(root), %{base: "no-such-branch", head: "work", pushed: nil, unlocked_paths: []})
 
@@ -88,7 +98,7 @@ defmodule SymphonyElixir.AgentTools.PushContentsTest do
     assert PushContents.refusal(secret) == PushContents.reason(secret)
 
     manifest = {:manifest_invalid, ["#/a: one", "#/b: two"]}
-    assert PushContents.reason(manifest) == "Symphony does not take its .symphony/manifest.yml, and would start no run of the repository once it merged: #/a: one; #/b: two"
+    assert PushContents.reason(manifest) == "Symphony does not take its .symphony/manifest.yml, and runs of the repository would be held or fail once it merged: #/a: one; #/b: two"
     assert PushContents.refusal(manifest) == PushContents.reason(manifest) <> ". Fix each, check the file with your manifest check tool, and commit"
   end
 

@@ -52,7 +52,7 @@ defmodule SymphonyElixir.AgentTools.PushContents do
 
   def reason({:manifest_invalid, problems}),
     do:
-      "Symphony does not take its .symphony/manifest.yml, and would start no run of the repository once it merged: " <>
+      "Symphony does not take its .symphony/manifest.yml, and runs of the repository would be held or fail once it merged: " <>
         Enum.join(problems, "; ")
 
   @doc "Why the push is refused, as the run's agent is told, with what settles it."

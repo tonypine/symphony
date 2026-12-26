@@ -922,6 +922,20 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert [{"mise install", _env}] = box_runs()
     end
 
+    test "a wider run with a shell operator is not started: the step says why whole, however long the command, and goes back to the code", ctx do
+      run = "pnpm --filter core build && pnpm --filter site exec vitest run " <> Enum.map_join(1..20, " ", &"test/page-#{&1}.test.ts")
+      [toolchain] = @box_manifest.toolchains
+      manifest = %{@box_manifest | toolchains: [%{toolchain | wider: [%{"run" => run, "when" => ["lib/**"], "source" => "s"}]}]}
+      context = box_context(ctx, fn _command -> {:ok, {"", 0}} end, %{manifest: manifest, steps: box_steps(manifest)})
+      sentence = "`&&` in this `run` would be passed to `pnpm` as an argument: Symphony runs it without a shell. Write one command per `run`; a command to run first goes in `before`."
+
+      assert {:failed, output} = run_box(context, "tests_wider")
+      assert output =~ sentence
+      assert [%{payload: %{outcome: "failed", returns_to: "code", reason: reason}}] = events("step.completed")
+      assert String.ends_with?(reason, "…: " <> sentence)
+      assert box_runs() == []
+    end
+
     test "a box the manifest leaves empty ends as empty, never passed or skipped; one with nothing for the changed files is skipped saying so", ctx do
       context = box_context(ctx, fn _command -> {:ok, {"", 0}} end)
 

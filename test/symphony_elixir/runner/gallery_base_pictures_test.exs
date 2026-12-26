@@ -22,7 +22,7 @@ defmodule SymphonyElixir.Runner.GalleryBasePicturesTest do
     def handle_call(:gave_up, _from, connection), do: {:reply, :ok, connection}
   end
 
-  @drawing %{tree: "tree-1", product: "site", sizes: [{"desktop", 1440, 900}], appearances: ["light", "dark"], started_with: nil}
+  @drawing %{tree: "tree-1", product: "site", width: 1440, appearances: ["light", "dark"], started_with: nil}
 
   setup do
     root = Path.join(System.tmp_dir!(), "gallery-base-#{System.unique_integer([:positive])}")
@@ -82,9 +82,7 @@ defmodule SymphonyElixir.Runner.GalleryBasePicturesTest do
       drawings = [
         %{@drawing | tree: "tree-2"},
         %{@drawing | product: "admin"},
-        %{@drawing | sizes: [{"desktop", 1280, 900}]},
-        %{@drawing | sizes: [{"desktop", 1440, 800}]},
-        %{@drawing | sizes: [{"wide", 1440, 900}]},
+        %{@drawing | width: 390},
         %{@drawing | appearances: ["dark"]},
         %{@drawing | started_with: %{"settings" => %{"page" => "home"}}}
       ]
@@ -179,7 +177,7 @@ defmodule SymphonyElixir.Runner.GalleryBasePicturesTest do
 
     test "none kept, damaged ones and a Symphony that does not answer are each said, never raised", ctx do
       answers = fn status, body -> store(ctx, &Plug.Conn.send_resp(&1, status, body)).fetch.("key-1") end
-      assert answers.(404, "{}") == {:error, "none are kept of this base drawn the same way today"}
+      assert answers.(404, "{}") == {:error, "none are kept drawn the same way today"}
       assert answers.(410, "{}") == {:error, "the ones kept were damaged, and are removed"}
       assert answers.(200, "no tar") == {:error, "the ones kept came back damaged"}
 

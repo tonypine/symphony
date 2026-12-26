@@ -1828,7 +1828,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   # A target given as a locator (find's fields: role, name, test_id, text, within) is the element
   # it finds: the one match, else the one visible match. More is ambiguous and answers
   # invalid_params with how many matched; none answers find's not_found. With them, the whole names of
-  # those named by a part (`found_by_part_of_name/3`).
+  # those named by a part (`found_by_part_of_name/3`) or by a part of their text (`found_by_text/3`).
   defp located_targets(state, entry, arguments) do
     Enum.reduce_while(@target_params, {:ok, arguments, %{}, state}, &locate_param(&1, &2, entry))
   end
@@ -1844,14 +1844,30 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp located_target(state, entry, locator) do
-    case state |> request(entry, "find", locator) |> found_by_part_of_name(entry, locator) do
+    case state |> found_by_text(entry, locator) |> found_by_part_of_name(entry, locator) do
       {{:ok, %{"elements" => elements} = found}, state} ->
-        with {:ok, handle, state} <- the_one(elements, found["more"] == true, locator, state), do: {:ok, handle, Map.get(found, "matched_names", %{}), state}
+        with {:ok, handle, state} <- the_one(elements, found["more"] == true, locator, state),
+             do: {:ok, handle, matched_names(found, handle), state}
 
       {failed, state} ->
         {:answer, failed, state}
     end
   end
+
+  # The element whose whole text is the one asked for is the target, whatever others contain it. When none is, the one
+  # that contains it is, and `matched_names` then says its text.
+  defp found_by_text(state, entry, %{"text" => text} = locator) do
+    with {{:error, "not_found", _detail}, state} <- request(state, entry, "find", Map.put(locator, "whole_text_only", true)),
+         {{:ok, found}, state} <- request(state, entry, "find", locator),
+         do: {{:ok, Map.put(found, :part_of_text, text)}, state}
+  end
+
+  defp found_by_text(state, entry, locator), do: request(state, entry, "find", locator)
+
+  defp matched_names(%{"elements" => elements, part_of_text: text}, handle),
+    do: %{text => elements |> Enum.find(&(&1["handle"] == handle)) |> NearestNames.text_told()}
+
+  defp matched_names(found, _handle), do: Map.get(found, "matched_names", %{})
 
   defp the_one([element], false, _locator, state), do: {:ok, element["handle"], state}
 
@@ -3327,7 +3343,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     "text" => %{
       "type" => "string",
       "description" =>
-        "The whole visible text, case-sensitive, never a part of it: of role text, heading, listitem, cell, button, link, menuitem and tab; no other role has one. Give it with no role to find the words whatever shows them: role text is plain text only, never a heading or a button."
+        "Words the element's visible text contains, in any case; elements whose whole text it is come first, then the shortest. Only these roles have a text: text, heading, listitem, cell, button, link, menuitem and tab. Give it with no role to find the words whatever shows them: role text is plain text only, never a heading or a button."
     },
     "within" => @handle
   }

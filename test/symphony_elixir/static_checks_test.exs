@@ -64,6 +64,27 @@ defmodule SymphonyElixir.StaticChecksTest do
     assert StaticChecks.entries(toolchain(lint: unreadable_dir), :lint, ["lib/app.ex"], host: :linux) == unreadable_dir
   end
 
+  test "a command with a shell operator is not started: it is a finding that says why, never a check that did not run", ctx do
+    opts = [host: :linux, workspace: ctx.workspace, command_runner: recording(fn _command -> {:ok, {"", 0}} end)]
+    lint = [%{"name" => "eslint", "check" => "eslint {files} | tee out", "fix" => "eslint --fix {files} ; true", "cost" => "fast", "tool" => "other", "source" => "s"}]
+
+    assert %{findings: [finding], unrun: []} = StaticChecks.run(toolchain(lint: lint), :lint, ["lib/app.ex"], opts)
+
+    assert finding == %{
+             check: "eslint",
+             file: nil,
+             line: nil,
+             message: "`|` in this `check` would be passed to `eslint` as an argument: Symphony runs it without a shell. Write one command per `check`.",
+             not_started: true
+           }
+
+    assert %{findings: [%{message: "`;` in this `fix`" <> _why}]} = StaticChecks.run(toolchain(lint: lint), :lint, ["lib/app.ex"], [fix?: true] ++ opts)
+
+    generated = [%{"run" => "gen > api.json", "paths" => ["api.json"], "source" => "s"}]
+    assert %{findings: [%{message: "`>` in this `run`" <> _why}], unrun: []} = StaticChecks.run(toolchain(generated: generated), :generated, ["lib/app.ex"], opts)
+    refute Enum.any?(ran(), fn {command, _dir, _env} -> command =~ ~r/eslint|gen / end)
+  end
+
   test "an entry runs its check in its dir on its files, the tool's report flags added, its findings named from the workspace", ctx do
     lint = [
       %{

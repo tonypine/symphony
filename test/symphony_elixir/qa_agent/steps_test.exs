@@ -178,7 +178,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
           "same" => ["home-1-dark.png"],
           "files" => ["gallery/button-1-dark.png"],
           "change_seconds" => 130,
-          "base_pictures" => %{"from" => "store", "seconds" => 3}
+          "base_pictures" => %{"read" => %{"pictures" => 1, "seconds" => 3}}
         },
         extra
       )
@@ -634,18 +634,27 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
         {List.last(turns()).prompt, completed.payload.reason}
       end
 
-      {output, on_end} = said.(%{"from" => "store", "seconds" => 3}, %{})
+      read = %{"pictures" => 3, "seconds" => 3}
+      {output, on_end} = said.(%{"read" => read}, %{})
       kept = "The change's pictures were drawn in 240 s and kept for the passes after it is merged."
-      assert output =~ kept <> " The base's pictures came from Symphony's store in 3 s: an earlier QA pass drew the same."
+      assert output =~ kept <> " The base's pictures came from Symphony's store in 3 s: an earlier QA pass drew the same.\n"
       assert on_end == "Change: 2 pictures drawn in 240 s. Base: 3 read from Symphony's store in 3 s. 1 changed, 0 new, 1 removed."
 
-      {output, on_end} = said.(%{"from" => "drawn", "seconds" => 260, "why" => "none are kept"}, %{"change_not_kept" => "too large"})
+      missed = "base a7a8474b9200 at 390 px wide: none are kept drawn the same way today"
+      drawn = %{"pictures" => 3, "seconds" => 260, "missed" => missed}
+      {output, on_end} = said.(%{"drawn" => drawn}, %{"change_not_kept" => "too large"})
       assert output =~ "The change's pictures were drawn in 240 s and not kept for the passes after it is merged: too large."
-      assert output =~ "The base's pictures were drawn in 260 s (none are kept) and kept for the next pass."
-      assert on_end == "Change: 2 pictures drawn in 240 s. Base: 3 drawn in 260 s. 1 changed, 0 new, 1 removed."
+      assert output =~ "The base's pictures were drawn in 260 s (Symphony's store was asked for #{missed}) and kept for the next pass."
+      assert on_end == "Change: 2 pictures drawn in 240 s. Base: 3 drawn in 260 s. 1 changed, 0 new, 1 removed. Symphony's store was asked for #{missed}."
 
-      {output, _on_end} = said.(%{"from" => "drawn", "seconds" => 260, "why" => "none are kept", "not_kept" => "too large"}, %{})
-      assert output =~ "The base's pictures were drawn in 260 s and not kept for the next pass: too large."
+      {output, on_end} = said.(%{"read" => %{read | "pictures" => 2}, "drawn" => %{drawn | "pictures" => 1}}, %{})
+      assert output =~ kept <> " 2 of the base's pictures came from Symphony's store in 3 s: an earlier QA pass drew the same. 1 of the base's pictures were drawn in 260 s (Symphony's"
+      assert on_end =~ "Base: 2 read from Symphony's store in 3 s, 1 drawn in 260 s. 1 changed, 0 new, 1 removed. Symphony's store was asked for #{missed}."
+
+      # With no key, nothing was asked for.
+      {output, on_end} = said.(%{"drawn" => %{"pictures" => 3, "seconds" => 260, "not_kept" => "no version"}}, %{})
+      assert output =~ "The base's pictures were drawn in 260 s and not kept for the next pass: no version."
+      assert on_end =~ ~r/1 removed\.\z/
     end
 
     test "drawn at several sizes, the step and the design check name each, and the pictures say which they are of", ctx do

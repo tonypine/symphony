@@ -16,6 +16,8 @@
 // same path with its window named by package and bounds instead of position. A resource-id is the
 // test id without its package: com.example:id/save is save.
 
+import { squeezed } from "./text_match.mjs";
+
 // View classes onto the protocol's closed list of roles; any other is "other".
 const ROLES = {
   "android.widget.Button": "button",
@@ -235,6 +237,18 @@ function roleCondition(role) {
 const TEXTBOX = roleCondition("textbox");
 const WITH_TEXT = either(...[...TEXT_ROLES].map(roleCondition).filter(Boolean));
 
+// A node's text is its text, else its content description.
+const textCondition = (compare) => either(compare("text"), both(isBlank("text"), compare("content-desc")));
+
+// Whether an attribute contains the text, white space collapsed and case ignored. XPath 1.0 has no lower-case(): the
+// letters the text has are translated to their lower case, and no others.
+function containsInAnyCase(attribute, text) {
+  const wanted = squeezed(text).toLowerCase();
+  const letters = [...new Set(wanted)].filter((letter) => letter.toUpperCase() !== letter && letter.toUpperCase().length === letter.length);
+  const [from, to] = [`\u00a0${letters.map((letter) => letter.toUpperCase()).join("")}`, ` ${letters.join("")}`];
+  return `contains(normalize-space(translate(@${attribute}, ${xpathString(from)}, ${xpathString(to)})), ${xpathString(wanted)})`;
+}
+
 // A find's fields as one XPath UiAutomator2 evaluates on the device over the app's hierarchy, from
 // the root or from the `within` element: each field as describe reads it, so a find agrees with
 // look. A role is the view classes mapped onto it (a scrollable group is a list, a menu's title a
@@ -242,9 +256,10 @@ const WITH_TEXT = either(...[...TEXT_ROLES].map(roleCondition).filter(Boolean));
 // description, else a text box's hint or another element's text (a text box's text is what was
 // typed into it, its value); a text is the text, else the content description, of the roles with
 // a text. Every node is the app's package's: the system bars and the keyboard are not the app's.
-// Every comparison is exact and case-sensitive. With a limit, the XPath keeps the first `limit`
+// Every comparison is exact and case-sensitive, but with `partOfText` the text is one the node's own contains and is not
+// (text_match.mjs): a find by text asks for the whole ones first, then for these. With a limit, the XPath keeps the first `limit`
 // nodes in document order, so the device sends no more. A role no node has finds nothing: null.
-export function xpathOf({ role, name, test_id: testId, text }, appPackage, { within = false, limit = null } = {}) {
+export function xpathOf({ role, name, test_id: testId, text }, appPackage, { within = false, limit = null, partOfText = false } = {}) {
   const conditions = [`@package=${xpathString(appPackage)}`];
   if (role !== undefined) {
     const ofRole = roleCondition(role);
@@ -257,7 +272,12 @@ export function xpathOf({ role, name, test_id: testId, text }, appPackage, { wit
     const named = either(both(TEXTBOX, `@hint=${xpathString(name)}`), both(`not(${TEXTBOX})`, `@text=${xpathString(name)}`));
     conditions.push(either(`@content-desc=${xpathString(name)}`, both(isBlank("content-desc"), named)));
   }
-  if (text !== undefined) conditions.push(both(WITH_TEXT, either(`@text=${xpathString(text)}`, both(isBlank("text"), `@content-desc=${xpathString(text)}`))));
+  if (text !== undefined) {
+    const isWhole = textCondition((attribute) => `@${attribute}=${xpathString(text)}`);
+    conditions.push(WITH_TEXT);
+    if (partOfText) conditions.push(textCondition((attribute) => containsInAnyCase(attribute, text)), `not(${isWhole})`);
+    else conditions.push(isWhole);
+  }
   const all = `${within ? "." : ""}//*[${both(...conditions)}]`;
   return limit === null ? all : `(${all})[position() <= ${limit}]`;
 }

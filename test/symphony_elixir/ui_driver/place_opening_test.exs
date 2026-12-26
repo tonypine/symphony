@@ -80,6 +80,26 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
            ]
   end
 
+  test "a place's proof and steps ask for a text whole, so one that only contains it never proves the place" do
+    steps = [%{"click" => %{"text" => "Save"}}]
+    proof = %{"test_id" => "status", "text" => "Saved"}
+    saved = Places.from_document("saved", %{"description" => "Saved", "open" => %{"steps" => steps}, "proof" => proof})
+
+    contained = fn "find", params, _calls ->
+      if params["whole_text_only"], do: {:error, "not_found", "none"}, else: {:ok, %{"elements" => [element("status")]}}
+    end
+
+    shown = fn method, _params, _calls -> if method == "find", do: {:ok, %{"elements" => [element("status")]}} end
+
+    assert {{:ok, []}, _calls} = PlaceOpening.showing(session(contained, %{places: %{"saved" => saved}}), [])
+    assert {{:ok, %{"place" => "saved"}}, calls} = PlaceOpening.open(%{Places.example(saved) | name: "saved"}, session(shown, %{places: %{"saved" => saved}}), [])
+
+    assert for({"find", params} <- Enum.reverse(calls), do: params) == [
+             %{"text" => "Save", "whole_text_only" => true},
+             %{"test_id" => "status", "text" => "Saved", "whole_text_only" => true}
+           ]
+  end
+
   test "a recorded key that is no key fails its step, and is never sent" do
     [home, _click, _type, key, _wait] = @places["sheet"].open["steps"]
     places = put_in(@places["sheet"].open["steps"], [home, put_in(key["key"]["key"], "entre")])
@@ -301,6 +321,7 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
     end
 
     test "with none alike, say what the screen has of the role asked for" do
+      assert NearestNames.describe(%{"role" => "link", "text" => "settings  PAGE"}, @tree, %{}) =~ "It is there as role text: ask for it with that role"
       assert NearestNames.describe(%{"role" => "button", "name" => "Housing"}, @tree, %{}) == ~s(No name on the screen is like it. The screen's button elements: "Save", "Quit".)
       assert NearestNames.describe(%{"role" => "link", "name" => "Housing"}, @tree, %{}) == "No name on the screen is like it."
       assert NearestNames.describe(%{"name" => "Housing"}, @tree, %{}) == "No name on the screen is like it."

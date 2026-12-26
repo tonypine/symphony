@@ -197,10 +197,50 @@ test("what an element's blocks and lines say is apart in its text, and that text
     assert.deepEqual(await idsOf({ text: line }), [testId], line);
     assert.deepEqual(await idsOf({ role: "text", text: line }), [testId], `${line} as text`);
   }
-  // Never a part of a line, another case, words beside others in their line, or what is left out of the layout.
-  for (const part of ["row 1", "How it was", "Save", "drafts", "300 × 250 300", "Publicity 970 × 250 300 × 250"]) assert.deepEqual(await idsOf({ text: part }), [], part);
+  // A whole text is never a part of a line, another case or words beside others in their line; no text holds what is left out of the layout.
+  for (const part of ["row 1", "How it was", "Save", "drafts", "300 × 250 300"]) assert.deepEqual(await idsOf({ text: part, whole_text_only: true }), [], part);
+  for (const part of ["300 × 250 300", "Publicity 970 × 250 300 × 250"]) assert.deepEqual(await idsOf({ text: part }), [], part);
   assert.deepEqual(await idsOf({ text: "In the shadow" }), [null]);
   assert.deepEqual(await idsOf({ text: "Send" }), ["send"]);
+});
+
+test("a text finds the elements that contain it, in any case: the whole ones first, then the shortest, and only the innermost", async (t) => {
+  const many = Array.from({ length: 25 }, (_none, index) => `<li>Lote ${index + 1}</li>`).join("");
+  const driver = await startedOn(
+    t,
+    `<!doctype html><html><head><meta charset="utf-8"><title>Runs</title></head><body><main>
+<p data-cy="intro">The runs of a ticket, with every step each of them took.</p>
+<p data-cy="short">Past runs</p>
+<div role="tablist"><button role="tab" data-cy="tab">Runs</button><a href="/runs" data-cy="link"><span>RUNS</span></a></div>
+<p data-cy="limits">Limites das áreas:
+  <a href="/geo">GeoSampa</a>, Prefeitura de São Paulo</p>
+<p data-cy="districts">A cidade se divide em distritos de tamanhos <b>muito</b> diferentes.</p>
+<a href="/why" data-cy="why">Por que o gasto <b>caiu</b> em 2025? −32%</a>
+<p data-cy="status">Not <b>saved</b></p>
+<ul>${many}</ul>
+</main></body></html>`,
+  );
+  const find = async (locator) => (await driver.find(locator).catch((error) => (assert.equal(error.code, "not_found"), { elements: [] }))).elements.map((each) => each.test_id);
+  // What a tab and a link say is a text as any other: whole, whole in another case, then the shorter before the longer.
+  assert.deepEqual(await find({ text: "Runs" }), ["tab", null, "short", "intro"]);
+  assert.deepEqual(await find({ role: "tab", text: "Runs" }), ["tab"]);
+  assert.deepEqual(await find({ role: "link", text: "runs" }), ["link"]);
+  assert.deepEqual(await find({ text: "Limites das áreas:" }), ["limits"]);
+  assert.deepEqual(await find({ role: "text", text: "limites  das áreas: geosampa," }), ["limits"], "words over an element's children, their white space collapsed");
+  assert.deepEqual(await find({ text: "Distritos" }), ["districts"]);
+  assert.deepEqual(await find({ role: "link", text: "gasto caiu" }), ["why"]);
+  assert.deepEqual(await find({ role: "button", text: "gasto caiu" }), []);
+  assert.deepEqual(await find({ test_id: "status", text: "saved" }), ["status"], "beside another field, any element that contains it");
+  assert.deepEqual(await find({ test_id: "status", text: "saved", whole_text_only: true }), []);
+  assert.deepEqual(await find({ text: "runs", whole_text_only: true }), []);
+  assert.deepEqual(await find({ text: " " }), [], "a blank text is in no element");
+  // The answer stays bounded, the whole text first.
+  const { elements, more } = await driver.find({ text: "lote 2" });
+  assert.deepEqual([elements.length, more, elements[0].text], [7, undefined, "Lote 2"]);
+  const broad = await driver.find({ text: "lote" });
+  assert.deepEqual([broad.elements.length, broad.more, broad.elements[0].text], [20, true, "Lote 1"]);
+  // A name is still the whole one.
+  assert.deepEqual(await find({ name: "runs" }), []);
 });
 
 test("a link says where it goes and whether that is a new tab, an image its file and a field its placeholder", async (t) => {

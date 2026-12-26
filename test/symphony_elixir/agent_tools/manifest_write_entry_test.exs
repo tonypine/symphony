@@ -55,6 +55,16 @@ defmodule SymphonyElixir.AgentTools.ManifestWriteEntryTest do
     assert %{"success" => false} = DynamicTool.execute("manifest_write_entry", %{}, tool_scope: :qa)
   end
 
+  test "an entry whose command has a shell operator is not written; another's, there before, does not hold it", ctx do
+    with_operator = %{@gallery | "run" => "pnpm build && playwright test {files}"}
+    assert {false, %{"error" => %{"reason" => "not_accepted", "errors" => [error]}}} = write(ctx, "toolchain.tests", "gallery", with_operator)
+    assert %{"at" => "#/toolchain/tests/1/run", "problem" => "`&&` in this `run` would be passed to `pnpm`" <> _why} = error
+    assert File.read!(ctx.manifest_file) == @manifest
+
+    File.write!(ctx.manifest_file, String.replace(@manifest, "run: vitest run {files}", "run: vitest run {files} && true"))
+    assert {true, %{"written" => true}} = write(ctx, "toolchain.tests", "gallery", @gallery)
+  end
+
   test "a new test runner is added after the last, and the answer has it as written", ctx do
     assert {true, answer} = write(ctx, "toolchain.tests", "gallery", @gallery)
     entry = "- name: gallery\n  test_files: [\"gallery/**/*.spec.ts\"]\n  run: pnpm exec playwright test {files}\n  tool: playwright\n  source: package.json"

@@ -369,6 +369,51 @@ defmodule SymphonyElixir.TestRunnerTest do
     assert ran() == []
   end
 
+  test "a wider entry's before steps run in order, each from its own dir, before its run; one that fails stops it and is named", ctx do
+    before = [%{"run" => "build core", "source" => "s"}, %{"run" => "build api", "dir" => "scripts", "source" => "s"}]
+    wider = [%{"run" => "site-tests", "before" => before, "when" => ["lib/**"], "source" => "s"}]
+
+    run = fn answer ->
+      TestRunner.run(toolchain(wider: wider), :wider, ["lib/app.ex"], host: :linux, workspace: ctx.workspace, command_runner: recording(answer))
+    end
+
+    assert {:ok, %{counts: %{passed: 1}, errors: []}} = run.(fn _command -> {:ok, {"", 0}} end)
+
+    assert Enum.map(ran(), &{elem(&1, 0), elem(&1, 1)}) == [
+             {"build core", ctx.workspace},
+             {"build api", Path.join(ctx.workspace, "scripts")},
+             {"site-tests", ctx.workspace}
+           ]
+
+    assert {:ok, %{counts: %{passed: 0, failed: 1}, errors: [%{runner: "site-tests", reason: "`build api` failed before the tests (exit status 2)", lines: ["no core"], ended: :failed}]}} =
+             run.(fn command -> if command == "build api", do: {:ok, {"no core\n", 2}}, else: {:ok, {"", 0}} end)
+
+    assert Enum.map(ran(), &elem(&1, 0)) == ["build core", "build api"]
+  end
+
+  test "a command with a shell operator is not started, nor its before steps, and fails with the sentence that says why", ctx do
+    runner = recording(fn _command -> {:ok, {"", 0}} end)
+    opts = [host: :linux, workspace: ctx.workspace, command_runner: runner]
+    before = [%{"run" => "migrate", "source" => "s"}]
+    wider = [%{"run" => "pnpm build && pnpm test", "before" => before, "when" => ["lib/**"], "source" => "s"}]
+
+    assert {:ok, %{counts: %{passed: 0, failed: 1}, errors: [error]}} = TestRunner.run(toolchain(wider: wider), :wider, ["lib/app.ex"], opts)
+
+    assert error == %{
+             runner: "pnpm build && pnpm test",
+             reason: "`&&` in this `run` would be passed to `pnpm` as an argument: Symphony runs it without a shell. Write one command per `run`; a command to run first goes in `before`.",
+             lines: [],
+             ended: :failed
+           }
+
+    related = %{@exunit | "related" => "mix test --stale {sources} | tee log"}
+    assert {:ok, %{errors: [%{reason: "`|` in this `related` would be passed to `mix`" <> _why}]}} = TestRunner.run(toolchain(tests: [related]), :related, ["lib/app.ex"], opts)
+
+    changed = %{@exunit | "run" => "mix test {files} && true"}
+    assert {:ok, %{broken: ["test/app_test.exs"], errors: [%{ended: :failed}]}} = TestRunner.run(toolchain(tests: [changed]), :changed, ["test/app_test.exs"], opts)
+    assert ran() == []
+  end
+
   describe "a runner's services" do
     @site %{
       "name" => "site",
