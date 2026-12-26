@@ -76,6 +76,9 @@ const DRAWN_ENTRY_HEIGHT = 900;
 // A picture's pixels to a CSS px each way, a Retina screen's: small text and hairlines stay sharp to who
 // judges them. Every size and frame stays in CSS px.
 const PIXEL_DENSITY = 2;
+// What the browser lets every page do unasked, since headless it refuses what it would ask a person: a page's
+// copy and paste buttons work. Its clipboard is the browser's own, never the host's.
+const GRANTED_PERMISSIONS = ["clipboard-read", "clipboard-write"];
 // The longest side, in pixels, of a picture a model is shown as it is: a longer one is shown scaled down.
 const SHOWN_WHOLE_SIDE = 1568;
 
@@ -304,7 +307,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     playwright.selectors.setTestIdAttribute(attribute);
     await registerElementEngine(playwright);
     viewport ??= await browserWindowSize();
-    context = await browser.newContext({ baseURL: target.base_url, viewport, deviceScaleFactor: PIXEL_DENSITY, ...media, ...storageOption() });
+    context = await browser.newContext({ baseURL: target.base_url, viewport, deviceScaleFactor: PIXEL_DENSITY, permissions: GRANTED_PERMISSIONS, ...media, ...storageOption() });
     context.setDefaultTimeout(ACTION_TIMEOUT_MS);
     crashed = false;
     requests = [];
@@ -665,7 +668,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   async function drawEntries(entries, width, signal) {
     const { catalog, base_url: baseUrl } = target;
     const listed = catalog?.kind === "storybook" ? await listEntries(catalog, baseUrl, fetchPage) : null;
-    const drawing = { drawer: browser, catalog, listed, page: { baseURL: baseUrl, viewport: { width, height: DRAWN_ENTRY_HEIGHT }, deviceScaleFactor: PIXEL_DENSITY, ...media } };
+    const drawing = { drawer: browser, catalog, listed, page: { baseURL: baseUrl, viewport: { width, height: DRAWN_ENTRY_HEIGHT }, deviceScaleFactor: PIXEL_DENSITY, permissions: GRANTED_PERMISSIONS, ...media } };
     const drawn = new Array(entries.length);
     const waiting = [...entries.entries()];
     const drawInTurn = async () => {

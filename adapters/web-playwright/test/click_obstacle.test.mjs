@@ -152,6 +152,18 @@ test("an element a click reaches is clicked: below the window, in a shadow root,
   assert.equal(tabs[0].title, "below shadowed plain late");
 });
 
+test("a click on a page's copy button copies: the button says so, and the page reads back the text it wrote", async (t) => {
+  const driver = await started(t, `<!doctype html><title>Copy</title><button data-cy="copy">Copy</button><button data-cy="paste">Paste</button><script>
+const on = (testId, act) => document.querySelector("[data-cy=" + testId + "]").addEventListener("click", ({ target }) => act(target).catch((error) => { target.textContent = error.name; }));
+on("copy", async (button) => { await navigator.clipboard.writeText("the page's text"); button.textContent = "Copied"; });
+on("paste", async (button) => { button.textContent = await navigator.clipboard.readText(); });
+</script>`);
+  for (const [testId, name] of [["copy", "Copied"], ["paste", "the page's text"]]) {
+    assert.deepEqual(await driver.click({ target: { handle: await handleOf(driver, testId) } }), { changed: true });
+    assert.equal((await driver.find({ test_id: testId })).elements[0].name, name);
+  }
+});
+
 const isChecked = async (driver, testId) => (await driver.find({ test_id: testId })).elements[0].states.includes("checked");
 
 test("a click on a switch its own label takes the mouse for toggles it at once, and says that the screen changed", async (t) => {
