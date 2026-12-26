@@ -4,14 +4,14 @@ defmodule SymphonyElixirWeb.UsageReadingsReadTest do
 
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2, post: 2]
 
+  alias SymphonyElixir.UsageReadingFiles
+
   @endpoint SymphonyElixirWeb.Endpoint
   @t0 ~U[2026-12-01 10:00:00.000000Z]
   @run %{id: "run-1", ticket_id: "issue-1", ticket: "TP-1", kind: "work", model: "claude-opus-5-5", effort: "high"}
 
   setup do
     write_workflow_file!(Workflow.workflow_file_path())
-    :ok = RunStore.clear()
-    on_exit(fn -> RunStore.clear() end)
 
     endpoint_config =
       :symphony_elixir
@@ -24,7 +24,7 @@ defmodule SymphonyElixirWeb.UsageReadingsReadTest do
     # Appended out of time order: the read answers oldest first all the same.
     for {offset, provider, window, run} <- [{120, "anthropic", "seven_day", @run}, {0, "anthropic", "five_hour", @run}, {60, "opencode-go", "five_hour", nil}] do
       :ok =
-        RunStore.append_usage_reading(%{
+        UsageReadingFiles.append(%{
           received_at: DateTime.add(@t0, offset, :second),
           provider: provider,
           window: window,
