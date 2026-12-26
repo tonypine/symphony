@@ -382,10 +382,36 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertEqual(rows.map { $0.cpu?.highestText }, ["14%", "9%", "8%", "6%", "1%"])
         XCTAssertEqual(rows.map { $0.memory?.nowText }, ["53 of 512 MB", "28 of 512 MB", "37 of 512 MB", "55 of 1 GB", "16 of 384 MB"])
         XCTAssertEqual(rows.map { $0.memory?.highestText }, ["88 MB", "44 MB", "61 MB", "62 MB", "17 MB"])
-        XCTAssertEqual(rows.map(\.storage), [nil, nil, nil, "48 MB", "9 MB"])
+        XCTAssertEqual(rows.map(\.storage), [nil, nil, nil, "48 MB stored", "9 MB stored"])
         XCTAssertEqual(rows.map(\.status), Array(repeating: .done, count: 5))
         XCTAssertEqual(rows[0].cpu?.peakHelp.hasPrefix("Highest 14%, at "), true)
         XCTAssertEqual(rows[0].cpu?.top, 16, "a light day doesn't fill the line")
+    }
+
+    func testFileStorageSaysWhatItStoresOfItsLimit() throws {
+        let (section, production) = try environment("file-storage", "production")
+        let services = try detail("file-storage").services
+        let fileStorage = try XCTUnwrap(services.last)
+        XCTAssertEqual(fileStorage.kind, .fileStorage)
+        XCTAssertEqual(fileStorage.storageLimitMB, 5120)
+        XCTAssertEqual(section.serviceRows(services, of: production).map(\.storage), [nil, nil, "48 MB stored", "1.2 GB of 5 GB"])
+        XCTAssertEqual(MemoryText.stored(300, of: 5120), "300 MB of 5 GB")
+        XCTAssertEqual(MemoryText.stored(102_300, of: 102_400), "99.9 GB of 100 GB")
+    }
+
+    func testDataIsWhatADatabaseACacheAndFileStorageKeep() {
+        XCTAssertEqual(["web", "worker", "service", "database", "cache", "file_storage"].filter { EnvironmentServiceKind($0).keepsData }, ["database", "cache", "file_storage"])
+        XCTAssertEqual(EnvironmentServiceKind("queue"), .service, "a kind Symphony names later")
+        XCTAssertEqual(EnvironmentServiceKind(nil), .service)
+    }
+
+    /// Only a live version has applied a limit.
+    func testAStorageLimitIsAppliedOnceItsVersionIsLive() throws {
+        var (_, production) = try environment("file-storage", "production")
+        XCTAssertEqual(production.appliedStorageLimitsMB, ["file-storage": 5120])
+        production.live = nil
+        XCTAssertEqual(production.appliedStorageLimitsMB, [:])
+        XCTAssertEqual(try environment("one", "production").1.appliedStorageLimitsMB, [:])
     }
 
     func testALineRunsOverTheDayUpToItsTop() throws {
