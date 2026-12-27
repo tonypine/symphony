@@ -1041,7 +1041,7 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
       empty = [%{"view" => nil}, %{"ticket" => nil}, %{"view" => nil, "ticket" => nil}]
       outside = [%{"view" => "board"}, %{"view" => 3}, %{"ticket" => "SHOP 410"}, %{"ticket" => 410}, %{"ticket" => "SHOP-410", "tab" => "runs"}]
 
-      for page <- ["Ticket page", "SHOP-410's page", " ", nil, %{}] ++ outside ++ empty do
+      for page <- ["Ticket page", "SHOP-410's page", " ", "/articles/first", %{}] ++ outside ++ empty do
         assert {:error, refused} = placed_plan(in_setting(%{"page" => page}))
         assert String.starts_with?(refused, ~s(`plan.checks[2].setting.page` must name where the walk starts, as data: {"view": )), "#{inspect(page)}: #{refused}"
         assert refused =~ ~s[`tickets` (Tickets)]
@@ -1049,10 +1049,22 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
       end
     end
 
+    test "a QA check of an app with no named places names no start: its walk starts on the app's first page" do
+      setting = @qa["setting"] |> Map.drop(["page", "place"])
+
+      for unplaced <- [setting, Map.put(setting, "page", nil)] do
+        assert {:ok, %{plan: %{checks: checks}}} = placed_plan(Map.put(@qa, "setting", unplaced))
+        assert %{setting: read} = Enum.find(checks, &Map.has_key?(&1, :setting))
+        refute Map.has_key?(read, :page)
+        refute Map.has_key?(read, :place)
+      end
+    end
+
     test "Grooming's QA check with no setting, or a malformed one, is refused with the field it misses" do
       for {qa, why} <- [
-            {Map.delete(@qa, "setting"), "`plan.checks[2].setting` is missing: a `qa_step` check says where it is walked: its `source`, its `place` or `page`, its `window` and `appearance`"},
-            {Map.put(@qa, "setting", "the tickets page"), "`plan.checks[2].setting` must be an object: its `source`, its `place` or `page`, its `window` and `appearance`"},
+            {Map.delete(@qa, "setting"),
+             "`plan.checks[2].setting` is missing: a `qa_step` check says where it is walked: its `source`, its `place` (of a client that lists `places`), its `window` and `appearance`"},
+            {Map.put(@qa, "setting", "the tickets page"), "`plan.checks[2].setting` must be an object: its `source`, its `place` (of a client that lists `places`), its `window` and `appearance`"},
             {in_setting(%{"source" => "staging"}), "`plan.checks[2].setting.source` must be one of fixture, live"},
             {in_setting(%{"fixture" => nil}), "`plan.checks[2].setting.fixture` must be the repo-relative path of the fixture directory"},
             {in_setting(%{"fixture" => "/Users/me/fixtures"}), "`plan.checks[2].setting.fixture` must be the repo-relative path"},
@@ -1197,7 +1209,7 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
       [ticket_check, _rest] = String.split(ticket_example, "\n\n", parts: 2)
       plan = %{"shape" => "single", "summary" => "s", "text" => "t", "checks" => [@outcome, Jason.decode!(ticket_check)], "size" => %{"tokens" => 1, "runs" => 1}}
       assert {:ok, %{plan: %{checks: [_outcome, %{setting: %{place: %{name: "ticket", params: %{"id" => "SHOP-410"}}}}]}}} = Answer.parse(json(%{"plan" => plan}), plan: true, qa_setting: true)
-      assert rules =~ "Only for a client whose part lists no `places`, give `page` in its stead"
+      assert rules =~ "For a client whose part lists no `places`, leave `place` out"
 
       for words <- [~s("setting": {"source": "fixture" or "live"), ~s("walked_on": [{"path"), ~s("holds": "present" or "added"), "each of them the repository has, in the same pull request"] do
         assert rules =~ words

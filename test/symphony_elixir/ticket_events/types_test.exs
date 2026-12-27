@@ -696,13 +696,18 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       assert {:ok, %{checks: [%{setting: text}]}} = Types.validate("plan.written", %{@plan | checks: [placed]}, :machine, nil)
       assert text.page == "Tickets"
 
+      # An app with no named places names no start: the walk starts on its first page.
+      unplaced = Map.update!(placed, "setting", &Map.delete(&1, "page"))
+      plan = %{@plan | checks: [unplaced]}
+      assert {:ok, %{checks: [%{setting: first_page}]}} = Types.validate("plan.written", plan, :machine, nil)
+      refute Map.has_key?(first_page, :page)
+
       assert {:ok, %{checks: [old]}} = Types.validate("plan.written", %{@plan | checks: [qa]}, :machine, nil)
       refute Map.has_key?(old, :setting) or Map.has_key?(old, :walked_on)
 
       for bad <- [
             put_in(placed, ["setting", "source"], "staging"),
             put_in(placed, ["setting", "appearance"], "sepia"),
-            Map.update!(placed, "setting", &Map.delete(&1, "page")),
             put_in(placed, ["setting", "page"], %{"tab" => "runs"}),
             Map.put(placed, "walked_on", [%{"path" => "priv/qa_seed", "holds" => "maybe"}])
           ] do

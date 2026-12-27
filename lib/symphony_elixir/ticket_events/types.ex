@@ -595,7 +595,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   # are required by `SymphonyElixir.TicketPlan.write/4`, of a client that has them. Its `page` is
   # where the walk starts, as data (`SymphonyElixir.QaPages.start/1`); a plan written before
   # that holds free text, which still reads. Its `place` is a place its client declares
-  # (`SymphonyElixir.RepoManifest.Places`), in place of a page.
+  # (`SymphonyElixir.RepoManifest.Places`), in place of a page. With neither, the walk starts on
+  # the app's first page.
   @check_place {:map, [name: {:string, 100}, params: {:optional, :map}]}
   @check_start {:map, [view: {:optional, {:string, 40}}, ticket: {:optional, {:string, 40}}]}
   # Its `name` is the one the app declares the size by (`SymphonyElixir.TicketPlan.Opening`).
@@ -608,7 +609,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   ]
   @check_setting {:any_of,
                   [
-                    {:map, [{:page, {:any_of, [@check_start, {:string, 200}]}} | @check_opening]},
+                    {:map, [{:page, {:optional, {:any_of, [@check_start, {:string, 200}]}}} | @check_opening]},
                     {:map, [{:place, @check_place} | @check_opening]}
                   ]}
   @walked_on {:map, [path: {:string, 300}, holds: {:enum, ~w(present added)}]}

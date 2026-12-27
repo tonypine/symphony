@@ -1415,6 +1415,35 @@ defmodule SymphonyElixir.ConductorTest do
       assert [%{statement: "It builds."}] = SymphonyElixir.TicketPlan.current(ctx.issue_id).checks
     end
 
+    test "a question the person could not read is given back once with why, and the one written again is asked", ctx do
+      test = self()
+      [_accept, rework | rest] = acting_question()["options"]
+      asked = %{acting_question() | "options" => [Map.put(rework, "recommended", true) | rest]}
+      in_code = Map.put(asked, "why", "The tests in describe.skipIf need a server.")
+      {:ok, answers} = Agent.start_link(fn -> [in_code, asked] end)
+
+      turn = fn _plan, _issue, _run_id, prompt ->
+        send(test, {:asked, prompt})
+        {:ok, [answer(%{"ask_person" => Agent.get_and_update(answers, &{hd(&1), tl(&1)})})], 10}
+      end
+
+      capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: turn) == :held end)
+      assert_received {:asked, _first}
+      assert_received {:asked, given_back}
+      assert given_back =~ "`ask_person` was refused: " and given_back =~ ~s(`why` has the file name "describe.skipIf")
+      assert [_question] = Questions.open({:ticket, "default", ctx.issue_id})
+
+      # Refused again, or with no second answer: it is not asked, and the ticket says why.
+      for second <- [{:ok, [answer(%{"ask_person" => in_code})], 10}, {:error, :timeout, 10}] do
+        fresh = fresh_ticket!("Code Review")
+        {:ok, replies} = Agent.start_link(fn -> [{:ok, [answer(%{"ask_person" => in_code})], 10}, second] end)
+        turn = fn _plan, _issue, _run_id, _prompt -> Agent.get_and_update(replies, &{hd(&1), tl(&1)}) end
+        capture_log(fn -> assert Conductor.run(plan(fresh), fresh.issue, turn: turn, facts: %{}) == :ok end)
+        assert Questions.open({:ticket, "default", fresh.issue_id}) == []
+        assert Enum.any?(events(fresh.issue_id, "note"), &(&1.payload.text =~ ~s(the question to the person was not asked: ) and &1.payload.text =~ "describe.skipIf"))
+      end
+    end
+
     test "a waiver of an outcome in a later answer is given back too, and left out of the one after", ctx do
       c1 = %{id: "c1", kind: "outcome", statement: "The gate builds the images.", proof: "test"}
       outcome = [c1, %{id: "c2", kind: "evidence", statement: "It signs in.", proof: "test"}]

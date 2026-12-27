@@ -182,8 +182,8 @@ How to groom, in order:
      holds (with a fixture, something the fixture serves). The walk starts with the app on it, so the
      `action` starts from that place and says no way to it. A screen this change itself
      adds has no place yet: name the place it is reached from, and let the `action` say the way.
-     Only for a client whose part lists no `places`, give `page` in its stead: `{"view": "<a page of
-     the window>"}`, `{"ticket": "<identifier>"}`, or both. `window` is the size
+     For a client whose part lists no `places`, leave `place` out: the walk starts on the app's
+     first page, and the `action` says the way from there. `window` is the size
      the app opens at, its `width` and `height` in whole px, from 320 to 8192, and `appearance` is
      `light` or `dark`. Neither has a default: name both. The client's part on the `map` lists the
      sizes its app is made for (`window_sizes`) and the `appearances` it declares: take the one the
@@ -288,7 +288,7 @@ Write your answer as one JSON object and nothing else:
        "setting": <optional: as a qa_step's, the window and the appearance the screen is judged in>},
       {"kind": "outcome" or "evidence", "statement": "<what is checked>", "type": "qa_step", "needs": "<the app state it needs>",
        "action": "<what the person does>", "expect": "<what they see>", "size": "normal" or "wide",
-       "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "place": {"name": "<one of the client's `places`>", "params": {"<param>": "<value>"}}, or, only for a client with no `places`, "page": {"view": "<a page of the window>"} or {"ticket": "<the identifier of the ticket whose page it is about>"} or both,
+       "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "place": {"name": "<one of the client's `places`>", "params": {"<param>": "<value>"}} (left out for a client with no `places`),
                    "window": {"width": <whole px, 320 to 8192>, "height": <whole px, 320 to 8192>}, "appearance": "light" or "dark"},
        "walked_on": [{"path": "<repo-relative path of a seed or fixture file or directory>", "holds": "present" or "added"}],
        "part": "<the client of the map it drives>", "platform": "<one of that client's platforms>"}

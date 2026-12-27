@@ -1786,7 +1786,7 @@ defmodule SymphonyElixir.Conductor do
   # The refusals of an answer that go back to the Conductor in the same turn, each as often as it is
   # listed. One for its shape goes back twice: a model cannot count characters, so the answer it
   # shortened may still be over a limit.
-  @given_back [:unreadable_answer, :unreadable_answer, :plan_refused, :waiver_refused, :waiver_unanswered]
+  @given_back ~w(unreadable_answer unreadable_answer plan_refused waiver_refused waiver_unanswered question_refused)a
   @refused_answer """
 
 
@@ -1826,6 +1826,8 @@ defmodule SymphonyElixir.Conductor do
     # A waiver refused again is left out, and the rest of the answer is carried out (`waive/4`).
     asked = if :waiver_refused in kinds, do: person_waivers(asked, plan), else: asked
     asked = if :waiver_unanswered in kinds, do: every_request_answered(asked, plan), else: asked
+    # A question refused again is not asked, and the ticket says why (`ask_person/4`).
+    asked = if :question_refused in kinds, do: askable_question(asked, plan, issue, run_id), else: asked
 
     case with_plan(asked, plan, issue, run_id, opts) do
       {:error, refusal, tokens} = refused when elem(refusal, 0) in @given_back ->
@@ -1896,8 +1898,11 @@ defmodule SymphonyElixir.Conductor do
   defp within(plan, deadline), do: %{plan | timeout_ms: max(deadline - System.monotonic_time(:millisecond), 1)}
 
   defp next_answer({:ok, answer, more}, _refused, tokens), do: {:ok, answer, tokens + more}
-  # The next try failed: an answer refused only for its waivers is carried out without them (`waive/4`).
-  defp next_answer({:error, _reason, more}, {:error, {kind, _why, first}, tokens}, _tokens) when kind in [:waiver_refused, :waiver_unanswered], do: {:ok, first, tokens + more}
+  # The next try failed: an answer refused only for its waivers or its question is carried out
+  # without them (`waive/4`, `ask_person/4`).
+  defp next_answer({:error, _reason, more}, {:error, {kind, _why, first}, tokens}, _tokens) when kind in [:waiver_refused, :waiver_unanswered, :question_refused],
+    do: {:ok, first, tokens + more}
+
   # Refused again, the turn ends on why the newest answer was refused, the one it can still act on.
   defp next_answer({:error, refusal, more}, _refused, tokens) when elem(refusal, 0) in @given_back, do: {:error, refusal, tokens + more}
   defp next_answer({:error, _reason, more}, {:error, reason, tokens}, _tokens), do: {:error, reason, tokens + more}
@@ -1937,6 +1942,19 @@ defmodule SymphonyElixir.Conductor do
   end
 
   defp every_request_answered(outcome, _plan), do: outcome
+
+  # A question to the person that Symphony would not ask is refused before anything of the answer is
+  # carried out, while the Conductor can still write it again.
+  defp askable_question({:ok, %{ask_person: %{} = request} = answer, tokens} = outcome, plan, issue, run_id) do
+    with nil <- Questions.open_stage_question({:ticket, plan.repo_key, plan.issue_id}, issue.state),
+         {:error, why} <- person_request(request, plan, issue, run_id) do
+      {:error, {:question_refused, "`ask_person` was refused: #{why}", answer}, tokens}
+    else
+      _askable -> outcome
+    end
+  end
+
+  defp askable_question(outcome, _plan, _issue, _run_id), do: outcome
 
   # A final check's answer that is not done, changes nothing (no sub-ticket to add or change, no
   # plan written again, no move) and asks nothing: read from the answer, never from its update.
@@ -2780,16 +2798,26 @@ defmodule SymphonyElixir.Conductor do
     ticket = %{id: plan.issue_id, state: issue.state, repo_key: Map.get(plan, :repo_key)}
 
     with nil <- Questions.open_stage_question({:ticket, plan.repo_key, plan.issue_id}, issue.state),
-         {:ok, options} <- options_with_moves(request.options, plan, issue, run_id) do
-      # The person reads what an option's `unlocks` allows in plain words, never the path.
-      ask_request(ticket, PathUnlock.describe_unlocks(%{request | options: options}), plan, issue, run_id)
+         {:ok, request} <- person_request(request, plan, issue, run_id) do
+      ask_request(ticket, request, plan, issue, run_id)
     else
       %{title: title} ->
         tap(:held, fn _held -> Logger.info("Conductor's question was not asked #{context(issue, plan)} run_id=#{run_id}: the ticket already waits on #{inspect(title)}") end)
 
       {:error, why} ->
-        tap(:ok, fn _ok -> Logger.warning("Conductor's question was not asked #{context(issue, plan)} run_id=#{run_id}: #{why}") end)
+        Logger.warning("Conductor's question was not asked #{context(issue, plan)} run_id=#{run_id}: #{why}")
+        not_carried(plan, run_id, "the question to the person was not asked: #{String.trim_trailing(why, ".")}")
+        :ok
     end
+  end
+
+  # The question as the person is asked it: each option with the move its action makes, and what its
+  # `unlocks` allows in plain words, never the path. Else why Symphony does not ask it.
+  defp person_request(request, plan, issue, run_id) do
+    with {:ok, options} <- options_with_moves(request.options, plan, issue, run_id),
+         request = PathUnlock.describe_unlocks(%{request | options: options}),
+         :ok <- DecisionRequest.check(request),
+         do: {:ok, request}
   end
 
   defp ask_request(ticket, request, plan, issue, run_id) do

@@ -35,7 +35,7 @@ defmodule SymphonyElixir.TicketPlan do
   @machine_fields [:signal, :signal_details]
   # Where a `qa` check is walked and the state it is walked on.
   @placed_fields [:setting, :walked_on]
-  @placed_why %{setting: " (its `source`, its `place` or `page`, its `window` and `appearance`)", walked_on: " (each seed or fixture `path` and what it `holds`)"}
+  @placed_why %{setting: " (its `source`, its `place` (of a client that lists `places`), its `window` and `appearance`)", walked_on: " (each seed or fixture `path` and what it `holds`)"}
   # What a check kept by its id keeps across versions, its statement reworded or not (`carried/2`).
   @surrounding_fields @placed_fields ++ [:kind, :state, :size, :story]
   # What a version keeps of the one before it when it leaves them out: the parts of the map it
