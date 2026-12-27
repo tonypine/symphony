@@ -111,6 +111,17 @@ defmodule SymphonyElixir.TestRunner.JavaScriptRunnersTest do
     end
   end
 
+  test "a test is named by its title, or by the title after its describes, as the runner prints it" do
+    tests = JavaScriptTests.read(~s|describe("totals", () => { it("adds", () => {}); it("a > adds", () => {}) })|)
+    assert [adds, nested] = tests
+
+    for adapter <- [Vitest, Jest] do
+      for name <- ["adds", "totals > adds", "sum › totals › adds"], do: assert(adapter.named_test(name, tests) == adds, name)
+      for name <- ["a > adds", "totals > a > adds"], do: assert(adapter.named_test(name, tests) == nested, name)
+      for name <- ["totals > subtracts", "readds", "totals"], do: assert(adapter.named_test(name, tests) == nil, name)
+    end
+  end
+
   test "Vitest writes a JUnit report", %{workspace: workspace} do
     report = Path.join(workspace, "r.xml")
     assert Vitest.name() == "vitest"

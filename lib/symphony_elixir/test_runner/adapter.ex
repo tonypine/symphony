@@ -146,7 +146,7 @@ defmodule SymphonyElixir.TestRunner.Adapter do
 
   @doc """
   The test that `name` names, of the ones its file declares (`tests`), when a framework's results give names the
-  file does not write out (`c:reported_name/1`); nil when none of them can have it. Without it, a name is one of
+  file does not write out (`c:reported_name/1`, a title after the describes it is in); nil when none of them can have it. Without it, a name is one of
   the file's own.
   """
   @callback named_test(name :: String.t(), [test()]) :: test() | nil
