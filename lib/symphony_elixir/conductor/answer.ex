@@ -57,7 +57,7 @@ defmodule SymphonyElixir.Conductor.Answer do
       walked, `setting`: `{"source": "fixture" | "live", "fixture": <the repo-relative path of the
       fixture directory, only with "fixture">, "place": <where the walk starts: `{"name": <a place the
       check's client declares on the map>, "params": {<its params, texts by name>}}`; whether the client
-      has it is `SymphonyElixir.TicketPlan.write/4`'s to check>, or, of a client that declares none, "page": <where the walk starts: `{"view": <a page of
+      has it is `SymphonyElixir.TicketPlan.write/4`'s to check>, or, of a client that declares none, optionally "page": <where the walk starts: `{"view": <a page of
       the window, by the name or title `SymphonyElixir.QaPages.named/1` reads, stored as
       its name>}`, `{"ticket": <a ticket's identifier, stored upper case>}`, or both, a ticket's
       page over a page; free text is refused>, "window":
@@ -246,7 +246,7 @@ defmodule SymphonyElixir.Conductor.Answer do
   @path_max 300
   @path_rule ~s[ (not absolute, and no "~", "./" or ".." in it)]
   @placed_why %{
-    "setting" => "where it is walked: its `source`, its `place` or `page`, its `window` and `appearance`",
+    "setting" => "where it is walked: its `source`, its `place` (of a client that lists `places`), its `window` and `appearance`",
     "walked_on" => "the state it is walked on: each seed or fixture path and what it `holds`"
   }
   # Far over what a real sub-ticket is asked: the whole ask is what its runs build from.
@@ -933,7 +933,7 @@ defmodule SymphonyElixir.Conductor.Answer do
     )
   end
 
-  defp setting(_setting, where), do: {:error, "`#{where}` must be an object: its `source`, its `place` or `page`, its `window` and `appearance`"}
+  defp setting(_setting, where), do: {:error, "`#{where}` must be an object: its `source`, its `place` (of a client that lists `places`), its `window` and `appearance`"}
 
   # Where the walk starts: a place the client declares, by name, with its params, else a page. Only
   # the shape is read here; the map says which places there are.
@@ -954,7 +954,9 @@ defmodule SymphonyElixir.Conductor.Answer do
   defp place_shape(where), do: ~s[`#{where}.place` must be {"name": <a place of the check's client>, "params": {<its params, each a text, by name>}}]
 
   defp page(%{"place" => place}, _where) when not is_nil(place), do: {:ok, nil}
-  defp page(setting, where), do: start(setting["page"], "#{where}.page")
+  # With neither, the walk starts on the app's first page.
+  defp page(%{"page" => page}, where) when not is_nil(page), do: start(page, "#{where}.page")
+  defp page(_setting, _where), do: {:ok, nil}
 
   # Where the walk starts, as data: a page of the window (`view`), a ticket's page (`ticket`), or
   # a ticket's page over a page (both). Free text is not read here: a stored plan's is
@@ -973,7 +975,8 @@ defmodule SymphonyElixir.Conductor.Answer do
   defp start(_page, where) do
     {:error,
      ~s[`#{where}` must name where the walk starts, as data: {"view": <a page of the window: #{QaPages.listing()}>}, ] <>
-       ~s[{"ticket": <the identifier of the ticket whose page the check is about, such as "SHOP-410">}, or both for a ticket's page over a page]}
+       ~s[{"ticket": <the identifier of the ticket whose page the check is about, such as "SHOP-410">}, or both for a ticket's page over a page. ] <>
+       "An app that has no such page takes no `page`: the walk starts on its first page, and the `action` says the way"}
   end
 
   defp start_view(nil), do: {:ok, nil}

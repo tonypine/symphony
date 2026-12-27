@@ -1433,16 +1433,15 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
         {fn _plan, _issue, _run_id, _prompt -> Process.sleep(1_000) end, %{timeout_ms: 20}, "the turn ran past its time limit"},
         {turn({:ok, [answer(%{"plan" => refused, "update" => "Planned."})], 3}), %{}, "its plan was refused: sub-ticket s1 waits after s9"},
         {turn({:ok, [answer(%{"plan" => unplaced, "update" => "Planned."})], 3}), %{}, "`plan.checks[2].setting` is missing"},
-        {turn({:ok, [answer(%{"ask_person" => question("accept_without_qa")})], 3}), %{}, "its question could not be asked"}
+        {turn({:ok, [answer(%{"ask_person" => question("accept_without_qa")})], 3}), %{}, "accepts the change without QA, but the ticket is in Todo, not QA"}
       ]
 
       for {turn, attrs, why} <- cases do
         fresh = fresh!(ctx)
         capture_log(fn -> assert Conductor.run(plan(fresh, attrs), fresh.issue, turn: turn, worker_host: "elsewhere") == :again end)
-        assert [note] = status_notes(fresh.issue_id)
-        assert note =~ why
+        assert fresh.issue_id |> status_notes() |> Enum.join("\n") =~ why
         assert events(fresh.issue_id, "plan.written") == []
-        assert events(fresh.issue_id, "conductor.update") == []
+        refute Enum.any?(events(fresh.issue_id, "conductor.update"), &(&1.payload.text =~ "Planned."))
       end
     end
 

@@ -320,7 +320,7 @@ defmodule SymphonyElixir.TicketPlanTest do
       fresh = %{kept | checks: [@check, Map.put(@qa, :id, "c2"), Map.put(@qa, :walked_on, @walked_on)]}
 
       assert TicketPlan.write(@repo_key, @issue_id, fresh, at: at(2), qa_setting: true) ==
-               {:error, {:invalid_plan, ["QA check c3 has no setting (its `source`, its `place` or `page`, its `window` and `appearance`)"]}}
+               {:error, {:invalid_plan, ["QA check c3 has no setting (its `source`, its `place` (of a client that lists `places`), its `window` and `appearance`)"]}}
 
       assert length(TicketPlan.versions(@issue_id)) == 2
     end
@@ -606,7 +606,7 @@ defmodule SymphonyElixir.TicketPlanTest do
       assert {:error, {:invalid_plan, reasons}} = TicketPlan.write(@repo_key, @issue_id, plan, change_outcomes: true, qa_setting: true)
 
       assert reasons == [
-               "QA check c1 has no setting (its `source`, its `place` or `page`, its `window` and `appearance`)",
+               "QA check c1 has no setting (its `source`, its `place` (of a client that lists `places`), its `window` and `appearance`)",
                "QA check c1 has no walked_on (each seed or fixture `path` and what it `holds`)"
              ]
     end

@@ -17,7 +17,7 @@ The form of a plan:
      "setting": <optional: as a qa_step's, the window and the appearance the screen is judged in>},
     {"kind": "outcome" or "evidence", "statement": "<what is checked>", "type": "qa_step",
      "needs": "<the app state it needs>", "action": "<what the person does>", "expect": "<what they see>", "size": "normal" or "wide",
-     "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "place": {"name": "<one of the client's `places`>", "params": {"<param>": "<value>"}}, or, only for a client with no `places`, "page": {"view": "<a page of the window>"} or {"ticket": "<the identifier of the ticket whose page it is about>"} or both,
+     "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "place": {"name": "<one of the client's `places`>", "params": {"<param>": "<value>"}} (left out for a client with no `places`),
                  "window": {"width": <whole px, 320 to 8192>, "height": <whole px, 320 to 8192>}, "appearance": "light" or "dark"},
      "walked_on": [{"path": "<repo-relative path of a seed or fixture file or directory>", "holds": "present" or "added"}],
      "part": "<the client of the repository's map it drives>", "platform": "<one of that client's platforms>"}
@@ -46,4 +46,5 @@ drives (`part`) and the `platform`, or Symphony refuses the plan. Its `place` is
 starts: one of the `places` its client's part lists on the `map`, with its `params`
 (`{"name": "ticket", "params": {"id": "SHOP-410"}}`). The walk starts with the app on it,
 so the `action` says no way to it. A screen the change itself adds has no place yet: name the place
-it is reached from. Only a client that lists no `places` takes a `page` in its stead.
+it is reached from. For a client that lists no `places`, leave `place` out: the walk starts on the
+app's first page, and the `action` says the way from there.

@@ -186,16 +186,27 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
   defp told_of_names(locator, tree, where, whose) do
     case nearest(locator, tree) do
       [] -> ["No name #{where} is like it." | told_of_role(locator, tree, whose)]
-      near -> ["Nearest #{where}: #{Enum.map_join(near, ", ", &Jason.encode!/1)}." | told_of_other_roles(other_roles(locator, tree))]
+      near -> ["Nearest #{where}: #{Enum.map_join(near, ", ", &Jason.encode!/1)}." | told_of_likeliest(locator, tree)]
     end
   end
+
+  # The one element of the role asked for whose name holds the one asked is likelier meant than the same words
+  # under another role, which can be a part of it: a button "Search" and its shortcut, shown as "Search" and "Ctrl K".
+  defp told_of_likeliest(%{"role" => role} = locator, tree) when is_binary(role) do
+    case names_with(locator, tree) do
+      [name] -> ["The one #{role} whose name holds #{Jason.encode!(locator["name"])} is #{Jason.encode!(shortened(name))}: ask for it by that name."]
+      _none_or_several -> told_of_other_roles(other_roles(locator, tree))
+    end
+  end
+
+  defp told_of_likeliest(_locator, _tree), do: []
 
   defp told_of_other_roles([]), do: []
   defp told_of_other_roles(roles), do: ["It is there as role #{Enum.join(roles, ", ")}: ask for it with that role, or with none."]
 
   # The roles of the elements that are the one asked for in all but the role, as a find matches them: a text no
   # element has is a name's, in part.
-  defp other_roles(%{"role" => role} = locator, tree) when is_binary(role) do
+  defp other_roles(%{"role" => role} = locator, tree) do
     asked = Map.take(locator, @named_fields)
 
     case {roles_of(asked, role, tree), asked} do
@@ -203,8 +214,6 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
       {roles, _asked} -> roles
     end
   end
-
-  defp other_roles(_locator, _tree), do: []
 
   defp roles_of(asked, role, tree) do
     same? = fn element -> Enum.all?(asked, &has_field?(element, &1)) end
