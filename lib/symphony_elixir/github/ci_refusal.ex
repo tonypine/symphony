@@ -33,6 +33,7 @@ defmodule SymphonyElixir.GitHub.CiRefusal do
   def sentence({:git_unavailable, said}), do: "Symphony could not run git: #{said}"
   def sentence({:ci_log_unavailable, job_id, reason}), do: "The log of job #{job_id} could not be read. #{sentence(reason)}"
   def sentence({:no_failed_jobs, target}), do: "No failed GitHub Actions job to read in #{target}."
+  def sentence(:job_not_ended), do: "The job has not ended, and GitHub gives a job's log once it has."
   def sentence(reason), do: "GitHub's answer could not be read: #{ErrorSentence.name(reason)}."
 
   @doc """

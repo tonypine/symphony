@@ -2,6 +2,7 @@ defmodule SymphonyElixir.GitHub.CiLogTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.GitHub.CiLog
+  alias SymphonyElixir.GitHub.CiRefusal
   alias SymphonyElixir.GitHub.StepLog
   alias SymphonyElixir.TestSupport.{JobLogs, RerunRun}
 
@@ -324,6 +325,12 @@ defmodule SymphonyElixir.GitHub.CiLogTest do
       assert {:ok, %{jobs: [unread, %{job_id: "201", total_lines: 5}]}} = read({:run, "101"}, [], overrides)
       assert %{job_id: "202", log: "", notice: notice} = unread
       assert notice == ~s|This job's log could not be read. GitHub answered: {"message":"Not Found"}gh: Not Found (HTTP 404) (gh ended with status 1).|
+    end
+
+    test "a job that has not ended has no log yet, and says so" do
+      running = %{["api", "repos/acme/app/actions/jobs/201"] => json(test_job(%{"conclusion" => nil})), @log => {"<Error><Code>BlobNotFound</Code></Error>gh: HTTP 404", 1}}
+      assert {:error, {:ci_log_unavailable, "201", :job_not_ended} = reason} = read({:job, "201"}, [failed_only: false], running)
+      assert CiRefusal.sentence(reason) == "The log of job 201 could not be read. The job has not ended, and GitHub gives a job's log once it has."
     end
 
     test "annotations that cannot be read are left out" do
