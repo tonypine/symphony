@@ -21,7 +21,8 @@ defmodule SymphonyElixir.Pauses.Backfill do
       options from the hold's decision), with its `:question` reason.
     * Each stored decision becomes an answered question (answered by the Director, scope
       `:ticket`, on the day it was stored), keeping the id of its `decision.recorded` event as
-      `legacy_event`. They go first, in the order they were recorded.
+      `legacy_event`. They go first, in the order they were recorded. The decision an answer to a
+      question asked live stored writes nothing: that question is on the record already.
 
   Every write goes through `Pauses` and `Questions` with `backfilled: true`: one event per created
   pause reason and question, with `source: "backfill"` and keys that never record it twice. A hold
@@ -270,7 +271,7 @@ defmodule SymphonyElixir.Pauses.Backfill do
   defp log({:error, reason}), do: Logger.warning("Failed to backfill pauses and questions: #{inspect(reason)}")
 
   # Each mapping returns its writes and what it skipped: a stored decision is an answered question,
-  # on the day it was stored.
+  # on the day it was stored. The answer to a question asked live has that question already.
   defp decision(record, decision) do
     title = one_line(decision.title) || one_line(decision.question)
 
@@ -281,6 +282,9 @@ defmodule SymphonyElixir.Pauses.Backfill do
       is_nil(one_line(decision.answer)) ->
         {[], ["decision #{decision.key} has no answer"]}
 
+      Enum.any?(record.questions, &answered_live?(&1, record, decision)) ->
+        {[], []}
+
       true ->
         at = decision_at(decision.date)
         request = request(title, one_line(decision.question) || title)
@@ -289,6 +293,13 @@ defmodule SymphonyElixir.Pauses.Backfill do
         {[{:question, request, with_at(opts, at)}], []}
     end
   end
+
+  defp answered_live?(%{state: :answered} = question, record, decision) do
+    question.id != id(record, {:decision, decision.key}) and
+      one_line(question.question) == one_line(decision.question) and one_line(question.answer.text) == one_line(decision.answer)
+  end
+
+  defp answered_live?(_question, _record, _decision), do: false
 
   # A hold set beside a question asked live already has that question and its `:question` reason.
   defp hold(_record, %{kind: :blocked, waits_on: %{question_id: id}}) when is_binary(id), do: {[], []}
