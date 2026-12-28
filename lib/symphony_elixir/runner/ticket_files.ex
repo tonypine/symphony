@@ -4,7 +4,8 @@ defmodule SymphonyElixir.Runner.TicketFiles do
   `ticket_files`, fetched from Symphony (`GET /run-api/:run_id/ticket_files/:sha256`) and put in one
   folder beside the clone, never in it, so no run commits one by accident
   (`SymphonyElixir.Runner.Prepare.beside_workspace/2`). Each attachment is a folder there, its files at
-  their paths, all read-only.
+  their paths, all read-only, a page that embeds its pictures or fonts with its readable copy
+  (`SymphonyElixir.TicketFiles.ReadableCopy`).
 
   A sandbox is kept across the ticket's runs, so `sync/3` makes the folder what this run's spec says:
   a file the sandbox already holds is taken from there, a newer version takes the old one's place, and
@@ -15,6 +16,7 @@ defmodule SymphonyElixir.Runner.TicketFiles do
 
   alias SymphonyElixir.FailureCause
   alias SymphonyElixir.Runner.Prepare
+  alias SymphonyElixir.TicketFiles.ReadableCopy
 
   @tries 3
   @retry_ms 1_000
@@ -39,6 +41,8 @@ defmodule SymphonyElixir.Runner.TicketFiles do
 
     with :ok <- remove(new),
          :ok <- put_all(attachments, new, held(folder), {download, retry_ms}),
+         # Once every attached file is there, so none of them loses its name to a copy.
+         :ok <- Enum.each(files(new), &ReadableCopy.write_beside/1),
          :ok <- lock(new),
          :ok <- remove(folder),
          :ok <- renamed(File.rename(new, folder), folder) do
