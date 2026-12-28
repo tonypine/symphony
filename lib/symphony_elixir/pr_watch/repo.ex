@@ -138,7 +138,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
   alias SymphonyElixir.Linear.{Client, Issue, Usage}
   alias SymphonyElixir.PrDecision.{Action, Apply, Facts}
   alias SymphonyElixir.PrWatch.{Attempts, Competitors, Fetch, Health, Ingest, Release}
-  alias SymphonyElixir.PrWatch.{RunnerFailures, SilentWait, StalledRun, TestResults}
+  alias SymphonyElixir.PrWatch.{RunnerFailures, SilentWait, Snapshot, StalledRun, TestResults}
   alias SymphonyElixir.RemoteRuns.FinishedRun
   alias SymphonyElixir.Situation.Recorder, as: SituationRecorder
   alias SymphonyElixirWeb.ObservabilityPubSub
@@ -311,12 +311,13 @@ defmodule SymphonyElixir.PrWatch.Repo do
         _delivery -> {behind_moved_base(base, records, named), named}
       end
 
+    unread = for {issue_id, _identifier, watch} <- confirmed, Ingest.confirms?(delivery, watch), do: issue_id
     confirmed = Enum.map(confirmed, &patch!(&1, delivery, now, state))
     pushed = Enum.map(pushed, &patch!(&1, {:push, base}, now, state))
     # A delivery makes the read the watcher holds stale: a re-decision before the confirm read reads
     # the PR again.
     state = %{state | held: Map.drop(state.held, confirmed ++ pushed)}
-    {:noreply, state |> confirm(confirmed, confirm_delay_ms(delivery)) |> reread(pushed)}
+    {:noreply, state |> confirm(unread, confirm_delay_ms(delivery)) |> reread(pushed)}
   end
 
   def handle_cast({:read_ticket, issue_id}, state), do: {:noreply, read_followed(state, issue_id)}
@@ -399,9 +400,12 @@ defmodule SymphonyElixir.PrWatch.Repo do
     %{state | redecide: MapSet.put(state.redecide, issue_id)}
   end
 
-  # The watched records a delivery names, as `{issue_id, issue_identifier, watch}`.
+  # The watched records a delivery names, as `{issue_id, issue_identifier, watch}`, the watch with the
+  # pull request the ticket's record keeps.
   defp named(delivery, records) do
-    for {issue_id, %{pr_watch: %{} = watch} = record} <- records, Ingest.names?(delivery, watch), do: {issue_id, record.issue_identifier, watch}
+    for {issue_id, %{pr_watch: %{} = watch} = record} <- records,
+        Ingest.names?(delivery, watch),
+        do: {issue_id, record.issue_identifier, Map.put(watch, :pull_request, Map.get(record, :pull_request))}
   end
 
   # The other open PRs on the base a merged PR moved, when its delivery stands for that push.
@@ -1034,13 +1038,21 @@ defmodule SymphonyElixir.PrWatch.Repo do
     watch =
       case read do
         {:ok, read} ->
-          entry
-          |> decided(ticket, read, previous, now, state, settings)
-          |> Map.merge(%{pr_url: entry.pr_url, head_sha: read.head_sha, read_at: read_at, github: :ok, rate_limit: read.rate_limit, pull_request: snapshot(read, read_at)})
+          {rerun_ids, watch} = entry |> decided(ticket, read, previous, now, state, settings) |> Map.pop!(:rerun_ids)
+
+          Map.merge(watch, %{
+            pr_url: entry.pr_url,
+            head_sha: read.head_sha,
+            read_at: read_at,
+            github: :ok,
+            rate_limit: read.rate_limit,
+            pull_request: snapshot(read, read_at, rerun_ids, entry)
+          })
 
         nil ->
           entry
           |> decided(ticket, nil, previous, now, state, settings)
+          |> Map.delete(:rerun_ids)
           |> Map.merge(%{pr_url: nil, head_sha: nil, read_at: read_at, github: :ok, rate_limit: nil})
 
         {:rate_limited, _reset_at} = limited ->
@@ -1091,10 +1103,18 @@ defmodule SymphonyElixir.PrWatch.Repo do
     withdraw_moot_questions(entry, previous, watch, state)
   end
 
-  # What the ticket read serves of the PR, stamped with when it was read. The record keeps it past
-  # this watch (`TicketState.put_pr_watch/3`); a read without one leaves the one it holds.
-  defp snapshot(%{pull_request: %{} = pull_request}, read_at), do: Map.put(pull_request, :read_at, read_at)
-  defp snapshot(_read, _read_at), do: nil
+  # What the ticket read serves of the PR, stamped with when it was read, with the checks that wait
+  # for a rerun: those this read had run again (`rerun_ids`), and those an earlier one did that haven't
+  # reported. The record keeps it past this watch (`TicketState.put_pr_watch/3`); a read without one
+  # leaves the one it holds.
+  defp snapshot(%{pull_request: %{} = pull_request}, read_at, rerun_ids, entry) do
+    pull_request
+    |> Snapshot.keep_unreported(Map.get(entry.record || %{}, :pull_request))
+    |> Snapshot.rerun(rerun_ids)
+    |> Map.put(:read_at, read_at)
+  end
+
+  defp snapshot(_read, _read_at, _rerun_ids, _entry), do: nil
 
   # GitHub still reads a check of this head as running after it finished: past a short grace, in
   # which GitHub normally closes it, the ticket's history names the check, once per head and check.
@@ -1336,7 +1356,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
     }
 
     qa_head_failure = qa_head_failure(Map.merge(ctx, %{attempts: attempts, applied: applied}), entry, known_failure)
-    {upkept, upkeep_failure, attempts, applied} = upkeep(ctx, attempts, applied, entry, state)
+    {upkept, upkeep_failure, attempts, applied, rerun_ids} = upkeep(ctx, attempts, applied, entry, state)
 
     case decide(facts, entry) do
       {:ok, action} ->
@@ -1358,7 +1378,8 @@ defmodule SymphonyElixir.PrWatch.Repo do
           fix: result.fix,
           links: result.links,
           protected_files: protected_files,
-          qa_head_failure: qa_head_failure
+          qa_head_failure: qa_head_failure,
+          rerun_ids: rerun_ids ++ result.rerun_ids
         }
 
       :none ->
@@ -1373,7 +1394,8 @@ defmodule SymphonyElixir.PrWatch.Repo do
           fix: fix,
           links: entry.links,
           protected_files: protected_files,
-          qa_head_failure: qa_head_failure
+          qa_head_failure: qa_head_failure,
+          rerun_ids: rerun_ids
         }
     end
   end
@@ -1415,16 +1437,18 @@ defmodule SymphonyElixir.PrWatch.Repo do
   # decision on the same read, which it never changes: each action's attempts and ledger carry into
   # the next and into the flow decision's. Returns what was applied, as `actions` keeps it, and the
   # last action GitHub refused on this read, which the record keeps until a read has none
-  # (`upkeep_failure`): the silent-wait detector lists a ticket whose upkeep keeps failing.
-  defp upkeep(_ctx, attempts, applied, %{slot: false}, _state), do: {[], nil, attempts, applied}
+  # (`upkeep_failure`): the silent-wait detector lists a ticket whose upkeep keeps failing; and last the
+  # workflow runs it ran again.
+  defp upkeep(_ctx, attempts, applied, %{slot: false}, _state), do: {[], nil, attempts, applied, []}
 
   defp upkeep(ctx, attempts, applied, entry, state) do
     ctx.facts
     |> PrDecision.upkeep()
-    |> Enum.reduce({[], nil, attempts, applied}, fn action, {upkept, failure, attempts, applied} ->
+    |> Enum.reduce({[], nil, attempts, applied, []}, fn action, {upkept, failure, attempts, applied, rerun_ids} ->
       result = Apply.apply(action, Map.merge(ctx, %{attempts: attempts, applied: applied}))
       log_upkeep(result, ctx, entry, state)
-      {upkept ++ upkept(result, ctx), upkeep_failure(result, ctx) || failure, result.attempts, result.applied}
+      failure = upkeep_failure(result, ctx) || failure
+      {upkept ++ upkept(result, ctx), failure, result.attempts, result.applied, rerun_ids ++ result.rerun_ids}
     end)
   end
 

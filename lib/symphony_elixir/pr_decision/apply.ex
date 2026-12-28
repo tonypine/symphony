@@ -191,7 +191,8 @@ defmodule SymphonyElixir.PrDecision.Apply do
   attempts, the ledger and the fix context to keep, and the outcome: `:applied`, `:recorded` (nothing
   to do, already done, or a row this ticket doesn't apply), or `{:error, reason}`, which keeps the
   attempts, ledger, fix context and links the tick began with. `moved_to` is the phase a move put the ticket
-  in, which starts a new stay even when the next read already finds it back where it was.
+  in, which starts a new stay even when the next read already finds it back where it was. `rerun_ids`
+  are the workflow runs whose failed jobs GitHub was asked to run again.
   """
   @type result :: %{
           action: Action.t(),
@@ -200,6 +201,7 @@ defmodule SymphonyElixir.PrDecision.Apply do
           fix: fix(),
           links: [Competitors.link()],
           moved_to: Facts.phase() | nil,
+          rerun_ids: [String.t()],
           outcome: :applied | :recorded | {:error, term()}
         }
 
@@ -289,7 +291,7 @@ defmodule SymphonyElixir.PrDecision.Apply do
   defp no_op?(action, _ctx), do: action.kind in @no_op
 
   defp recorded(action, ctx) do
-    %{action: action, attempts: ctx.attempts, applied: ctx.applied, fix: ctx.fix, links: links(ctx), moved_to: nil, outcome: :recorded}
+    %{action: action, attempts: ctx.attempts, applied: ctx.applied, fix: ctx.fix, links: links(ctx), moved_to: nil, rerun_ids: [], outcome: :recorded}
   end
 
   defp finish({:ok, changes}, action, ctx) do
@@ -304,6 +306,7 @@ defmodule SymphonyElixir.PrDecision.Apply do
       fix: Map.get(changes, :fix, ctx.fix),
       links: Map.get(changes, :links, links(ctx)),
       moved_to: Map.get(changes, :moved_to),
+      rerun_ids: Map.get(changes, :rerun_ids, []),
       outcome: :applied
     }
   end
@@ -344,7 +347,7 @@ defmodule SymphonyElixir.PrDecision.Apply do
 
     with :ok <- rerun(run_ids, ctx) do
       Logger.info("PR watch reran the cancelled checks of #{label(ctx)} rule=#{action.rule} pr_url=#{pr_url(ctx)} head_sha=#{head(ctx)} run_ids=#{Enum.join(run_ids, ",")}")
-      {:ok, %{attempts: Attempts.cancel_rerun(ctx.attempts, head(ctx), due)}}
+      {:ok, %{attempts: Attempts.cancel_rerun(ctx.attempts, head(ctx), due), rerun_ids: run_ids}}
     end
   end
 
@@ -354,7 +357,7 @@ defmodule SymphonyElixir.PrDecision.Apply do
     with :ok <- rerun(run_ids, ctx) do
       checks = ctx |> failed_checks() |> Enum.map(& &1.name)
       Logger.info("PR watch reran the failed checks of #{label(ctx)} rule=#{action.rule} pr_url=#{pr_url(ctx)} head_sha=#{head(ctx)} run_ids=#{Enum.join(run_ids, ",")}")
-      {:ok, %{attempts: Attempts.rerun(ctx.attempts, head(ctx), checks)}}
+      {:ok, %{attempts: Attempts.rerun(ctx.attempts, head(ctx), checks), rerun_ids: run_ids}}
     end
   end
 

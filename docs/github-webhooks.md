@@ -85,10 +85,12 @@ checks for that release, by its tag, on its next status poll instead of waiting 
 `workflow_run` that finished on a commit a held ticket waits on checks that commit's release build at
 once (`docs/pr-ci-decisions.md`, "Release builds"), as the poll otherwise does on its next cycle.
 
-A `workflow_job` is the moment a job asks for a runner: one that names `symphony-linux` gets a runner on a Linux VM that takes GitHub
+A `workflow_job` says that a job was queued, started or ended, on any runner: its check on the pull request it runs for reads so
+at once (`SymphonyElixir.PrWatch.Snapshot`), with no read of GitHub unless it may change more than that check. It is also the moment
+a job asks for a runner: one that names `symphony-linux` gets a runner on a Linux VM that takes GitHub
 jobs, and one that names `symphony-macos` a runner in a Mac's job VM (`lib/symphony_elixir/infrastructure/README.md`, "GitHub jobs"). Symphony always listens to it, whatever `events` says;
 a hook Symphony made is given it at the next start, and one made by hand needs "Workflow jobs" ticked. Without it a job waits for the
-read of GitHub's jobs every five minutes.
+read of GitHub's jobs every five minutes, and a pull request's checks change only when it is read.
 
 A push to a configured repository's base branch (or a pull request merged into it) also fetches
 that base into Symphony's clone of the repository, the one runs on hosts start from, and runs a

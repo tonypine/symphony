@@ -60,9 +60,14 @@ defmodule SymphonyElixir.GitHubRunnersTest do
     end
 
     test "a delivery of one that asks for none, or does not read, is no job of Symphony's" do
-      assert parsed(job(1, "queued", %{"labels" => ["ubuntu-latest"]})) == {:ok, :ignored}
-      assert parsed(job(1, "queued", %{"labels" => ["self-hosted", "gpu"]})) == {:ok, :ignored}
-      assert parsed(job(1, "queued", %{"labels" => []})) == {:ok, :ignored}
+      for labels <- [["ubuntu-latest"], ["self-hosted", "gpu"], []] do
+        assert {:ok, {:job, %{job: nil, check: %{name: "test 1"}}} = delivery} = parsed(job(1, "queued", %{"labels" => labels}))
+        assert GitHubRunners.delivered(delivery, self(), [@repository]) == :ignored
+      end
+
+      refute_received {:"$gen_cast", :wake}
+      assert Jobs.list() == []
+
       # One a runner of Symphony's would take though it asks for none, as a fork's may, is kept.
       assert {:ok, {:job, %{job: %{labels: ["self-hosted"]}}}} = parsed(job(1, "queued", %{"labels" => ["self-hosted"]}))
       assert parsed(%{"id" => "one"}) == {:ok, :ignored}

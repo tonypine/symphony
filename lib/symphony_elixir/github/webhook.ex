@@ -10,6 +10,7 @@ defmodule SymphonyElixir.GitHub.Webhook do
 
   alias SymphonyElixir.{Config, Paths, Secret}
   alias SymphonyElixir.Config.Schema.GitHub.Webhooks
+  alias SymphonyElixir.GitHub.PullRequest
   alias SymphonyElixir.GitHubRunners.Jobs
 
   @signature_prefix "sha256="
@@ -35,8 +36,12 @@ defmodule SymphonyElixir.GitHub.Webhook do
   @typedoc "A release published on `repo` (`owner/name`): its tag and when it was published."
   @type release :: %{repo: String.t(), tag: String.t(), published_at: DateTime.t() | nil, prerelease: boolean()}
 
-  @typedoc "A job that asks for one of Symphony's runners, in the repository `repo` (`owner/name`)."
-  @type job :: %{repo: String.t(), job: Jobs.job()}
+  @typedoc """
+  A job of the repository `repo` (`owner/name`) that was queued, started or ended: `check`, the check it
+  reports on the commit `head_sha`, and `job`, what a runner of Symphony's needs to know of it, nil for
+  one that GitHub gives none of them.
+  """
+  @type job :: %{repo: String.t(), job: Jobs.job() | nil, head_sha: String.t() | nil, check: PullRequest.ci_check() | nil}
 
   @typedoc "A workflow run that is under way, with a `workflow_run` CI event's fields: `requested` or `in_progress`."
   @type workflow_run :: ci_event()
@@ -102,7 +107,7 @@ defmodule SymphonyElixir.GitHub.Webhook do
   merging, which moves its base branch, `base_ref`),
   `{:workflow_run, event}` when a workflow run was asked for or began, again too,
   `{:push, push}` when a branch moved, `{:release, release}` when a release was published, `{:job, job}`
-  when a job that asks for one of Symphony's runners was queued, started or ended, `:ping`
+  when a job was queued, started or ended, `:ping`
   when GitHub (re)connected the hook, and `:ignored` for anything else, including event types left
   out of `github.webhooks.events`.
   """
@@ -171,14 +176,35 @@ defmodule SymphonyElixir.GitHub.Webhook do
     end
   end
 
-  defp parse_event("workflow_job", %{"workflow_job" => said, "repository" => %{"full_name" => repo}}) when is_binary(repo) do
-    case Jobs.read(said) do
-      nil -> :ignored
-      job -> {:job, %{repo: repo, job: job}}
+  defp parse_event("workflow_job", %{"workflow_job" => %{} = said, "repository" => %{"full_name" => repo}}) when is_binary(repo) do
+    case {Jobs.read(said), job_check(said)} do
+      {nil, nil} -> :ignored
+      {job, check} -> {:job, %{repo: repo, job: job, head_sha: string(said["head_sha"]), check: check}}
     end
   end
 
   defp parse_event(_event, _payload), do: :ignored
+
+  # The check a job reports, as a pull request's list of checks has it. GitHub gives a job that only
+  # waits the time it was queued as its start.
+  defp job_check(%{"name" => "" <> name, "status" => "" <> status, "html_url" => "" <> url} = said) do
+    [check] =
+      PullRequest.normalize_checks([
+        %{
+          "name" => name,
+          "workflowName" => said["workflow_name"],
+          "status" => String.upcase(status),
+          "conclusion" => said["conclusion"] && String.upcase(said["conclusion"]),
+          "detailsUrl" => url,
+          "startedAt" => if(status in ["in_progress", "completed"], do: said["started_at"]),
+          "completedAt" => said["completed_at"]
+        }
+      ])
+
+    check
+  end
+
+  defp job_check(_said), do: nil
 
   defp ci_event(_event, _action, head_sha, _conclusion, _completed_at, []) when not is_binary(head_sha), do: :ignored
 

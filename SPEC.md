@@ -1870,7 +1870,8 @@ Fields:
     `<state-root>/github_webhook_secret`. A delivery whose `X-Hub-Signature-256` does not verify
     gets `401` and is logged without its payload.
   - `events` (list, default `[check_suite, check_run, workflow_run, pull_request, push, release, workflow_job]`):
-    the event types acted on. `workflow_job` is acted on whatever the list says: a queued job that asks for
+    the event types acted on. `workflow_job` is acted on whatever the list says: the check of a job that was
+    queued, started or ended reads so at once on the pull request the watcher follows, and a queued job that asks for
     `symphony-linux` gets a runner on a Linux VM that takes GitHub jobs, in a container of its own beside
     the VM's tickets. One that asks for `symphony-macos` gets a runner on a Mac, in the job VM of its
     repository that the Mac's own agent makes (`SymphonyElixir.Infrastructure.JobVmSettings`); a Mac

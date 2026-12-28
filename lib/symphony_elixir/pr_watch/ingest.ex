@@ -10,6 +10,11 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   delivery changes how soon the watcher acts, never what it does. A patch never says a head is
   green: one passing check doesn't make the head green, only a full read of its rollup does.
 
+  A job's message says all there is to say of its check, so the pull request's list of checks
+  (`SymphonyElixir.PrWatch.Snapshot`) follows it at once. The confirm read follows it only where it may
+  change more than that row (`confirms?/2`): on a head the record doesn't read as running, as when a
+  person runs a failed job again, and for a check the list doesn't have yet.
+
   | Delivery | Records it names | Patch |
   | --- | --- | --- |
   | `check_suite`, `check_run`, `workflow_run` completed | the PR it lists, or its head | a failure on the record's head: `ci: :red`; else none |
@@ -24,7 +29,8 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   | `push` to a configured repository's base branch, or a PR merged into it | none | Symphony's clone of the repository fetches the base, its `WORKFLOW.md` is read from it, and the repository gets a dispatch cycle at once, so a ticket held for its manifest or a workflow that did not render moves (`SymphonyElixir.RemoteRuns.BasePush`), whether or not a watcher runs |
   | `workflow_run`, `check_suite` completed | none | a ticket paused waiting for CI on that commit is lifted at once and dispatched (`SymphonyElixir.CiWait.finished/2`), and whether its images are published is asked again (`SymphonyElixir.Infrastructure.PublishedImages`) |
   | `workflow_run` requested, in progress or completed on the base branch of a repository that has an environment | none | the build of that version (`SymphonyElixir.Infrastructure.VersionBuilds`), whether or not a watcher runs |
-  | `workflow_job` queued, started or ended, of a job that asks for one of Symphony's runners | none | kept, and the runners that are missing start (`SymphonyElixir.GitHubRunners.delivered/2`), whether or not a watcher runs |
+  | `workflow_job` queued, started or ended | its head | its check in the pull request's list |
+  | `workflow_job` of a job that asks for one of Symphony's runners | none | kept, and the runners that are missing start (`SymphonyElixir.GitHubRunners.delivered/2`), whether or not a watcher runs |
   | `ping` | none | none: every watched PR is read now, and the versions of each repository that has an environment, catching up on what the relay missed |
 
   Each delivery also counts for its repository's health (`SymphonyElixir.PrWatch.Health`), and a
@@ -39,7 +45,7 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   alias SymphonyElixir.GitHub.Webhook
   alias SymphonyElixir.{GitHubRunners, MainWorkflows, ReleaseBuild, RunStore, TicketPullRequest}
   alias SymphonyElixir.Infrastructure.{PublishedImages, VersionBuilds}
-  alias SymphonyElixir.PrWatch.{Health, Release, Repo}
+  alias SymphonyElixir.PrWatch.{Health, Release, Repo, Snapshot}
   alias SymphonyElixir.RemoteRuns.{BasePush, FinishedRun}
 
   @registry SymphonyElixir.Repo.Registry
@@ -194,11 +200,25 @@ defmodule SymphonyElixir.PrWatch.Ingest do
     within?(watch.pr_url, repo_url) and Map.get(watch, :base_ref) in [nil, ref] and watch.facts.pr in [:open, :draft]
   end
 
+  def names?({:job, %{head_sha: head, check: %{}}}, watch), do: is_binary(head) and head == watch.head_sha
+
   def names?(_delivery, _watch), do: false
 
   @doc """
+  Whether the watcher reads the PR of a record a delivery names once more, `watch` as it was before the
+  delivery: always, but for the message of a job whose check the record already lists on a head that
+  runs.
+  """
+  @spec confirms?(Webhook.delivery(), map()) :: boolean()
+  def confirms?({:job, %{head_sha: head, check: check}}, %{facts: %{ci: :pending}, pull_request: %{head_sha: head} = pull_request}),
+    do: not Snapshot.lists?(pull_request, check)
+
+  def confirms?(_delivery, _watch), do: true
+
+  @doc """
   The record a delivery that names it leaves, per the table in the moduledoc, or the record as it
-  was when the delivery carries no fact of its own.
+  was when the delivery carries no fact of its own. `watch` carries the ticket's `pull_request`, the
+  list of checks a job's message changes.
   """
   @spec patch(Webhook.delivery(), map()) :: map()
   def patch({:ci, %{event: "pull_request", action: "synchronize", head_sha: head}}, watch) when is_binary(head) and head != watch.head_sha do
@@ -215,6 +235,10 @@ defmodule SymphonyElixir.PrWatch.Ingest do
 
   def patch({:ci, %{action: "completed", head_sha: head, conclusion: conclusion}}, %{head_sha: head} = watch) when is_binary(head) do
     if failure?(conclusion), do: %{watch | facts: %{watch.facts | ci: :red}}, else: watch
+  end
+
+  def patch({:job, %{head_sha: head, check: check}}, %{pull_request: %{head_sha: head} = pull_request} = watch) do
+    %{watch | pull_request: Snapshot.put_check(pull_request, check)}
   end
 
   def patch({:push, _push}, watch), do: %{watch | facts: %{watch.facts | mergeable: :unknown}}
