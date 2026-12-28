@@ -960,7 +960,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp run("ui_write_workspace_file", arguments, state), do: write_workspace_file(state, arguments)
 
-  # Files to a target (a file input, a drop zone), else into the device's Downloads.
+  # Files to a target (a file input, a button that opens the file picker, a drop zone), else into the device's Downloads.
   defp run("ui_upload", %{"from" => [_ | _] = paths} = arguments, state) when length(paths) <= @max_upload_files do
     destination = if is_map(arguments["target"]), do: %{"target" => arguments["target"]}, else: %{"to" => "downloads"}
 
@@ -3703,9 +3703,9 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_upload",
-        "Give the app files you wrote in {{evidence_folder}}/: to a file input, as a person picks them, or dropped onto an element that takes dropped files (target); with no target, into the device's shared Downloads, where the system file picker lists them, so an import step picks them there (they stay until the pass ends). Each a regular file of at most 1 MB; its type comes from its extension.",
+        "Give the app files you wrote in {{evidence_folder}}/: to a file input or the button that opens the file picker, as a person picks them, or dropped onto an element that takes dropped files (target); with no target, into the device's shared Downloads, where the system file picker lists them, so an import step picks them there (they stay until the pass ends). Each a regular file of at most 1 MB; its type comes from its extension.",
         %{
-          "target" => Map.put(@target, "description", "The file input or the drop zone: a handle or a locator."),
+          "target" => Map.put(@target, "description", "The file input, the button that opens the file picker or the drop zone: a handle or a locator."),
           "from" => %{"type" => "array", "minItems" => 1, "maxItems" => @max_upload_files, "items" => %{"type" => "string"}, "description" => "The files' paths."}
         },
         ["from"]

@@ -38,7 +38,7 @@
     "update_feed": { "tool": "ui_update_feed", "group": "lifecycle", "description": "The update feed install serves: its mode, switched when asked, and the requests it answered." },
     "menu_bar": { "tool": "ui_menu_bar", "group": "system", "description": "The app's status-bar or menu-bar items." },
     "sample": { "tool": "ui_sample", "group": "perf", "description": "A CPU and hang sample of the app's process, written as a report file." },
-    "upload": { "tool": "ui_upload", "group": "files", "description": "Give the app files: to a file input, or dropped onto an element that takes dropped files (target), as a person picking or dragging them in; or into the device's shared Downloads, where the system file picker lists them (to: downloads)." },
+    "upload": { "tool": "ui_upload", "group": "files", "description": "Give the app files: to a file input, in the file picker an element's click opens, or dropped onto an element that takes dropped files (target), as a person picking or dragging them in; or into the device's shared Downloads, where the system file picker lists them (to: downloads)." },
     "dialog": { "tool": "ui_dialog", "group": "dialogs", "description": "The dialog the page opened (alert, confirm, prompt, beforeunload), accepted or dismissed when asked." },
     "select": { "tool": "ui_select", "group": "forms", "description": "Choose options in a select, by their value or label." },
     "tabs": { "tool": "ui_tabs", "group": "tabs", "description": "The browser's tabs, and a tab selected, opened or closed when asked." }

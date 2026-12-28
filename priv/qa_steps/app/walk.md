@@ -44,8 +44,8 @@ How to drive the app:
 {{end}}
 {{for:web}}
 - Choose in a select with `{{tool:ui_select}}`, answer a dialog the page opens with `{{tool:ui_dialog}}` (every other
-  tool is refused while it is open), reach a tab a link opened with `{{tool:ui_tabs}}`, give a file input or a
-  drop zone files with `{{tool:ui_upload}}`, and go back with `{{tool:ui_open}}` and `back: true`. Judge where a
+  tool is refused while it is open), reach a tab a link opened with `{{tool:ui_tabs}}`, give a file input,
+  a button that opens the file picker or a drop zone files with `{{tool:ui_upload}}`, and go back with `{{tool:ui_open}}` and `back: true`. Judge where a
   link goes by its `url`, which `{{tool:ui_find}}` answers, without a click. A click that left the app answers the
   `page` it led to; go back before the next step.
 {{end}}

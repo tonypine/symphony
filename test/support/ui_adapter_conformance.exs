@@ -785,6 +785,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
       {files, _status} ->
         upload_shown!(session, files, files["input"], "picked.txt")
+        if files["picker"], do: upload_shown!(session, files, files["picker"], "replaced.txt")
         if files["drop"], do: upload_shown!(session, files, files["drop"], "dropped.txt")
     end
   end

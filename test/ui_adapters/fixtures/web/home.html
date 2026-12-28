@@ -36,10 +36,13 @@
          prove a page that never yields again still stops. -->
     <button type="button" data-cy="forever" id="forever">Forever</button>
 
-    <!-- The files group: Attach takes picked files, the drop zone files dragged in; Attached names
-         the last ones given, with their sizes. -->
+    <!-- The files group: Attach takes picked files, Replace opens the picker of a file input the page
+         does not show, the drop zone takes files dragged in; Attached names the last ones given, with
+         their sizes. -->
     <label for="attach">Attach</label>
     <input id="attach" data-cy="attach" type="file" multiple />
+    <button type="button" data-cy="replace" id="replace">Replace</button>
+    <input id="replacement" type="file" multiple hidden />
     <div id="drop" data-cy="drop" role="group" aria-label="Drop files">Drop files here</div>
     <p data-cy="attached" id="attached">Attached: none</p>
 
@@ -164,6 +167,9 @@
         attached.textContent = `Attached: ${Array.from(files, (file) => `${file.name} (${file.size} bytes)`).join(", ")}`;
       };
       document.getElementById("attach").addEventListener("change", (event) => showAttached(event.target.files));
+      const replacement = document.getElementById("replacement");
+      replacement.addEventListener("change", (event) => showAttached(event.target.files));
+      document.getElementById("replace").addEventListener("click", () => replacement.click());
       const drop = document.getElementById("drop");
       drop.addEventListener("dragover", (event) => event.preventDefault());
       drop.addEventListener("drop", (event) => {

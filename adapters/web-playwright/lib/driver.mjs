@@ -51,6 +51,11 @@ const MAX_REQUESTS = 500;
 // A file upload gives: its name (protocol.schema.json, file_name) and its most bytes.
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MAX_FILE_BYTES = 1024 * 1024;
+// What a person clicks to be asked for a file: a page may take a drop anywhere (to keep the browser from
+// opening the file), so what is dropped onto one of these says nothing of where the file went.
+const CLICKED_FOR_FILES = "button, a, label, summary, input, [role=button], [role=link], [role=menuitem]";
+// How long a click has to open the browser's file picker.
+const FILE_PICKER_WITHIN_MS = 2_000;
 // How long a wheel's scroll has to stop.
 const SCROLL_STOP_MS = 2_000;
 // How long a scroll area stays at its edge before the edge is its last: a page of rows it loads there
@@ -539,6 +544,37 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     throw new AdapterError("invalid_params", `${handle} takes no keyboard focus, so nothing was typed: ${next}`);
   }
 
+  // Files dropped onto an element, and whether it takes them: a page takes a drag by cancelling its
+  // dragover. One that does not is told that the drag left it, and is dropped nothing.
+  async function dropFiles(node, payloads) {
+    const given = payloads.map(({ name, mimeType, buffer }) => ({ name, mimeType, content: buffer.toString("base64") }));
+    const dropping = node.evaluate((zone, files) => {
+      const transfer = new DataTransfer();
+      for (const file of files) {
+        const bytes = Uint8Array.from(atob(file.content), (character) => character.charCodeAt(0));
+        transfer.items.add(new File([bytes], file.name, { type: file.mimeType }));
+      }
+      const isCancelled = (type) => !zone.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer }));
+      isCancelled("dragenter");
+      const isTaken = isCancelled("dragover");
+      isCancelled(isTaken ? "drop" : "dragleave");
+      return isTaken;
+    }, given);
+    await acting(dropping);
+    // A dialog the drop opened holds the page, which took the files to open it.
+    return openDialog !== null || dropping;
+  }
+
+  // Files picked in the browser's file picker, which a click on the element opens.
+  async function pickFiles(node, handle, payloads) {
+    const taker = await takerOf(node, handle, "click", { undone: "clicked", enabled: true });
+    const opened = running().waitForEvent("filechooser", { timeout: ACTION_TIMEOUT_MS }).catch(() => null);
+    await acting(taker.node.click(taker.at));
+    const picker = await Promise.race([opened, pause(FILE_PICKER_WITHIN_MS).then(() => null)]);
+    if (!picker) throw new AdapterError("not_shown", `${handle} was clicked and opened no file picker, and it takes no dropped files, so the app got no file: name the file input, the button that opens the picker or the drop zone`);
+    await acting(picker.setFiles(payloads));
+  }
+
   async function bringIntoView(node, handle, undone) {
     await withinReach(node, handle, { undone, enabled: false }, async (bound) => {
       await node.waitForElementState("visible", bound);
@@ -821,10 +857,11 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       return { page: await navigation.describe(target.base_url) };
     },
 
-    // Files given to a file input, as a person picks them, or dropped onto an element that takes
-    // dropped files (a drop zone), as a person drags them in from outside the page.
+    // Files given to a file input, as a person picks them; dropped onto an element that takes dropped
+    // files (a drop zone), as a person drags them in from outside the page; or picked in the file picker
+    // the element's click opens, as a button in front of a hidden file input does.
     async upload({ target: uploadTarget, files }) {
-      if (!uploadTarget.handle) throw new AdapterError("invalid_params", "upload takes the handle of a file input or a drop zone, not a point");
+      if (!uploadTarget.handle) throw new AdapterError("invalid_params", "upload takes the handle of a file input, a button that opens the file picker or a drop zone, not a point");
       const payloads = files.map(({ name, content_base64: content, mime_type: mimeType }) => {
         if (!FILE_NAME.test(name ?? "")) throw new AdapterError("invalid_params", `${name} is not a file name: 1 to 128 letters, digits, ".", "_" or "-", starting with a letter or digit`);
         const buffer = Buffer.from(content ?? "", "base64");
@@ -832,22 +869,14 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
         return { name, mimeType: mimeType ?? "application/octet-stream", buffer };
       });
       const node = await element(uploadTarget.handle);
-      const fileInput = await answered(node.evaluate((input) => input instanceof HTMLInputElement && input.type === "file"));
-      if (fileInput) {
-        await acting(node.setInputFiles(payloads));
-      } else {
-        const dropped = payloads.map(({ name, mimeType, buffer }) => ({ name, mimeType, content: buffer.toString("base64") }));
-        await acting(
-          node.evaluate((zone, given) => {
-            const transfer = new DataTransfer();
-            for (const file of given) {
-              const bytes = Uint8Array.from(atob(file.content), (character) => character.charCodeAt(0));
-              transfer.items.add(new File([bytes], file.name, { type: file.mimeType }));
-            }
-            for (const type of ["dragenter", "dragover", "drop"]) zone.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer }));
-          }, dropped),
-        );
-      }
+      const kind = await answered(
+        node.evaluate((dom, clicked) => {
+          if (dom instanceof HTMLInputElement && dom.type === "file") return "file_input";
+          return dom.closest(clicked) ? "clicked" : "other";
+        }, CLICKED_FOR_FILES),
+      );
+      if (kind === "file_input") await acting(node.setInputFiles(payloads));
+      else if (kind === "clicked" || !(await dropFiles(node, payloads))) await pickFiles(node, uploadTarget.handle, payloads);
       return { uploaded: payloads.map(({ name, buffer }) => ({ name, size: buffer.length })) };
     },
 
