@@ -166,6 +166,8 @@ How to groom, in order:
    - for a fact another check of this plan already proves with a test: one fact, one check;
    - for behaviour of the engine (a hold lifted, a slot count, a run started): a test proves it,
      even when the app would show it;
+   - that needs a condition none of QA's tools makes, such as a slow or failing network: a test that
+     makes the condition proves it. The `map`'s `qa_tools` lists QA's tools on each platform;
    - for a change to Symphony's own QA machinery (the QA driver, the QA steps and playbooks): the
      installed Symphony runs the pass, so the pass cannot show the change.
 

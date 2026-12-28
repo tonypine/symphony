@@ -74,6 +74,22 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
   end
 
   @doc """
+  The UI tools a QA session has on `platform`: the runner's, less those the platform's own adapter declares
+  `unsupported`. Empty for a platform no adapter drives.
+  """
+  @spec tools_on(atom()) :: [String.t()]
+  def tools_on(platform) do
+    case Registry.default_for(Atom.to_string(platform)) do
+      {:ok, %{name: adapter}} ->
+        unsupported = for %{tool: tool, status: :unsupported} <- gaps(adapter), do: tool
+        UiTools.tool_names() -- unsupported
+
+      {:error, :unknown_adapter} ->
+        []
+    end
+  end
+
+  @doc """
   The prompt's section on the products of `manifest` a QA run drives: one entry per product with an
   app environment that is no catalog (a catalog is reached through the app that shows its
   components, never driven itself), naming its adapter, the adapter's gaps and its catalog. Empty

@@ -121,7 +121,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   alias SymphonyElixir.MainWorkflows.RunNote
   alias SymphonyElixir.{Messages, RunStore, SubIssueWait, TicketBrief, TicketChecks, TicketEvents, TicketItems}
   alias SymphonyElixir.{PathUnlock, QaPages, RepoManifest}
-  alias SymphonyElixir.RemoteRuns.ReachableHosts
+  alias SymphonyElixir.RemoteRuns.{QaProducts, ReachableHosts}
   alias SymphonyElixir.RepoManifest.Slice
   alias SymphonyElixir.TicketEvents.{Event, StepWord}
   alias SymphonyElixir.{TicketFiles, TicketJourney, TicketPlan, TicketState, Walkthrough, Workspace}
@@ -694,13 +694,19 @@ defmodule SymphonyElixir.Conductor.Facts do
           |> Map.merge(Opening.declared(map, part))
         end
 
-      Map.put(facts, :map, %{parts: parts})
+      Map.put(facts, :map, %{parts: parts, qa_tools: qa_tools(map)})
     else
       _none -> facts
     end
   end
 
   defp map(record, opts), do: Keyword.get_lazy(opts, :map, fn -> RepoManifest.read_at_base(record.repo_key) end)
+
+  # The tools QA has on each platform the map's clients run on, by which a plan knows what a QA check may ask.
+  defp qa_tools(%RepoManifest{parts: parts}) do
+    platforms = for %{kind: :client, platforms: platforms} <- parts, platform <- platforms, uniq: true, do: platform
+    for platform <- platforms, (tools = QaProducts.tools_on(platform)) != [], into: %{}, do: {platform, tools}
+  end
 
   defp map_facts(%RepoManifest{} = map) do
     %{
@@ -718,6 +724,7 @@ defmodule SymphonyElixir.Conductor.Facts do
           })
           |> Map.merge(Opening.declared(map, part))
         end,
+      qa_tools: qa_tools(map),
       connections: for(connection <- map.connections, do: Map.put(connection, :id, "#{connection.from}>#{connection.to}")),
       scenarios: for(scenario <- map.scenarios, do: drop_nil(%{id: scenario.id, covers: scenario.covers, run: scenario.run, workflow: scenario.workflow}))
     }

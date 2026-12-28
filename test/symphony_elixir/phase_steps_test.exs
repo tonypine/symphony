@@ -1814,6 +1814,106 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert_received {:ran, "mix format lib/symphony_elixir/foo.ex"}
     end
 
+    test "the related tests that passed run again only for what changed since, in any run, until the base branch or an input of every step changed", ctx do
+      exunit = %{"name" => "exunit", "test_files" => ["test/**/*_test.exs"], "run" => "mix test {files}", "related" => "mix related {sources}", "tool" => "exunit", "source" => "mix.exs"}
+      manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [exunit]}]}
+      steps = StepList.steps(:implementation, manifest)
+      for file <- ~w(lib/a.ex lib/b.ex lib/c.ex), do: write_file!(ctx, file)
+      parent = self()
+
+      # What git answers of the files changed since the pass: nil once the base branch was merged in.
+      related = fn run_id, head, changed_since, exit_status ->
+        runner = fn
+          "base=$(git merge-base" <> _rest, env, _timeout ->
+            send(parent, {:since, env})
+            if changed_since, do: {:ok, {Enum.map_join(changed_since, &(&1 <> <<0>>)), 0}}, else: {:ok, {"", 1}}
+
+          "git diff --name-only" <> _rest, _env, _timeout ->
+            {:ok, {Enum.map_join(changed_since || [], &(&1 <> <<0>>)), 0}}
+
+          command, _env, _timeout ->
+            send(parent, {:ran, command})
+            {:ok, {Enum.at(["1 test, 0 failures\n", "it broke\n"], exit_status), exit_status}}
+        end
+
+        files = ~w(lib/a.ex lib/b.ex)
+        changes = %{changed: files, existing: files, tests: [], head: head, clean: true}
+        on_branch = %{manifest: manifest, steps: steps, base_branch: "dev"}
+        extra = Map.merge(on_branch, %{run_id: run_id, changes: changes, command_runner: runner})
+        PhaseSteps.run_machine_step(step(steps, "tests_related"), context(ctx, %{}, extra))
+      end
+
+      assert related.("run-1", "1111111122222222", nil, 0) == :passed
+      assert_received {:ran, "mix related lib/a.ex lib/b.ex" <> _report}
+      refute_received {:since, _env}
+
+      # The next round changed one file: only what relates to it runs, a failure too.
+      assert {:failed, _output} = related.("run-1", "3333333344444444", ["lib/b.ex"], 1)
+      assert_received {:ran, "mix related lib/b.ex" <> _report}
+      assert_received {:since, %{"SYMPHONY_PASSED_HEAD" => "1111111122222222", "SYMPHONY_BASE_BRANCH" => "dev"}}
+
+      # A later run of the ticket too, from the last pass, and it says so.
+      assert related.("run-2", "5555555566666666", ["lib/b.ex", "lib/c.ex"], 0) == :passed
+      assert_received {:ran, "mix related lib/b.ex lib/c.ex" <> _report}
+      assert_received {:since, %{"SYMPHONY_PASSED_HEAD" => "1111111122222222"}}
+      assert %{outcome: "passed", reason: "what changed since 11111111, where the rest passed"} = last_step()
+
+      # Run again on that head, it passed there; with no source among the changes, there is nothing to run.
+      assert related.("run-2", "5555555566666666", ["lib/b.ex", "lib/c.ex"], 0) == :skipped
+      assert %{outcome: "skipped", reason: "passed on 55555555 at " <> _time} = last_step()
+      assert related.("run-3", "7777777788888888", ["test/a_test.exs"], 0) == :skipped
+      assert %{outcome: "skipped", reason: "passed on 55555555; no test relates to what changed since"} = last_step()
+      refute_received {:ran, _command}
+
+      # The base branch merged in, or a lockfile: every changed file's again.
+      for changed_since <- [nil, ["lib/b.ex", "mix.lock"]] do
+        assert related.("run-4", "9999999900000000", changed_since, 1) |> elem(0) == :failed
+        assert_received {:ran, "mix related lib/a.ex lib/b.ex" <> _report}
+      end
+    end
+
+    test "in a real repository, the related tests that passed run for the file committed since, and for every changed file once the base branch was merged in", ctx do
+      git = fn args -> {_output, 0} = System.cmd("git", ["-C", ctx.workspace, "-c", "user.email=test@example.com", "-c", "user.name=Test" | args], stderr_to_stdout: true) end
+
+      commit = fn file, text ->
+        write_file!(ctx, file, text)
+        git.(["add", "."])
+        git.(["commit", "-q", "-m", file])
+      end
+
+      git.(["init", "-q", "-b", "main"])
+      commit.("lib/a.ex", "base")
+      git.(["update-ref", "refs/remotes/origin/main", "HEAD"])
+      git.(["checkout", "-q", "-b", "work"])
+      commit.("lib/a.ex", "changed")
+      commit.("lib/b.ex", "new")
+
+      # The command writes the sources it was given into the repository's own folder, which git does not track.
+      ran = Path.join(ctx.workspace, ".git/ran")
+      related = "sh -c 'echo \"$@\" >#{ran}; echo 1 test, 0 failures' sh {sources}"
+      exunit = %{"name" => "exunit", "test_files" => ["test/**/*_test.exs"], "run" => "mix test {files}", "related" => related, "tool" => "exunit", "source" => "s"}
+      manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [exunit]}]}
+      steps = StepList.steps(:implementation, manifest)
+
+      sources = fn ->
+        context = ctx |> context(%{}, %{manifest: manifest, steps: steps}) |> Map.drop([:on_step, :command_runner])
+        context = Map.put(context, :changes, PhaseSteps.changes(context))
+        assert PhaseSteps.run_machine_step(step(steps, "tests_related"), context) == :passed
+        ran |> File.read!() |> String.split()
+      end
+
+      assert sources.() == ["lib/a.ex", "lib/b.ex"]
+      commit.("lib/b.ex", "fixed")
+      assert sources.() == ["lib/b.ex"]
+
+      git.(["checkout", "-q", "-B", "moved", "origin/main"])
+      commit.("lib/base.ex", "the base moved")
+      git.(["update-ref", "refs/remotes/origin/main", "HEAD"])
+      git.(["checkout", "-q", "work"])
+      git.(["merge", "-q", "origin/main", "-m", "merge"])
+      assert sources.() == ["lib/a.ex", "lib/b.ex"]
+    end
+
     test "a step of phases is never reused on another head: what it reads is not stated", ctx do
       steps = steps()
       context = context(ctx, passing(), %{run_id: "run-same", changes: @clean})

@@ -2372,6 +2372,8 @@ of its own, the Mac app's `app.needs` starts it first, and the Mac app's `ui.lau
 the choice (`environment: fixture` or `live`, with the fixture set, appearance and start page),
 which the agent passes to `ui_start_app`. The Conductor reads which folders of fixtures a client takes on the
 map (`fixture_folders`, from its launch settings); a check of a client that lists none is set to `live`, its own server.
+The map it reads also lists the tools QA has on each platform (`qa_tools`), so that a plan gives what none of them can do, such
+as slowing the network, to a test and not to a QA check.
 
 A pass is live when the ticket's plan has a QA check that QA still walks (not waived, and no
 recorded test proves it) whose `setting` names the live server (`source: live`). No word in a step
@@ -4067,7 +4069,10 @@ code (**Send it back to the code**, or the person's own words) gives the agent t
 run in the same run, of the same commands, passed on an earlier head (from a clean workspace, as
 it is now) is `skipped` when none of the files changed since that head is one it reads, with the
 reason "passed on these inputs at <head>; nothing it reads changed since": the same inputs never pay
-twice. What a step reads comes from the manifest, never from its command text
+twice. The **related tests** that passed on a clean head of the ticket's branch, in this run or an earlier one, run again
+only for the files changed since that head ("what changed since <head>, where the rest passed"), and are `skipped`
+when no test relates to those. They run for every changed file again once the base branch was merged in, or when a file every step
+reads changed. What a step reads comes from the manifest, never from its command text
 (`SymphonyElixir.StepList.Inputs`): every step reads `.symphony/manifest.yml`, any lockfile and any
 tool versions file (`mise.toml`, `.tool-versions`, `.xcode-version`, ...); a box step reads what its
 entries name (`files`, `test_files`, `when`), every file directly in an entry's `dir` (not in a folder
