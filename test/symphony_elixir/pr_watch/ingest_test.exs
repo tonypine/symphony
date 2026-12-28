@@ -563,7 +563,10 @@ defmodule SymphonyElixir.PrWatch.IngestTest do
 
     test "a confirm read that finds a conflict or a competitor wait reads every watched PR and the open PRs, as a poll does" do
       Parity.tickets!(%{
-        tickets: [{"1", "QA", []}, {"2", "Merging", ci: :pending, mergeable: :blocked, auto_merge: :armed}],
+        tickets: [
+          {"1", "Merging", ci: :pending, mergeable: :blocked},
+          {"2", "Merging", ci: :pending, mergeable: :blocked, auto_merge: :armed}
+        ],
         files: %{"1" => ["SPEC.md"], "2" => ["SPEC.md", "lib/b.ex"]}
       })
 

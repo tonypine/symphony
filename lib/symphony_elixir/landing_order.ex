@@ -10,11 +10,12 @@ defmodule SymphonyElixir.LandingOrder do
   fails. Two tracked PRs overlap when they share a file; the weight of the overlap is the number of
   files they share.
 
-  Tracked PRs land in this order: a PR that conflicts with the base branch after the ones that
-  don't (it can't land before a fix run, and that run would only conflict again once the others
-  land), then the one furthest along first (`Merging`, then the QA state, then
-  the Code Review state, then `Rework`, then any other state), then the one longest in its state
-  (for `Merging` and QA, the oldest approval), then the lower PR number. A PR waits for the first
+  Tracked PRs land in this order: the one furthest along first (`Merging`, then the QA state, then
+  the Code Review state, then `Rework`, then any other state), then, of those equally far, a PR that
+  conflicts with the base branch after the ones that don't (it can't land before a fix run), then the
+  one longest in its state (for `Merging` and QA, the oldest approval), then the lower PR number. A
+  conflict never puts a PR behind one less far along: its fix run takes minutes, the other's review
+  and QA take much longer. A PR waits for the first
   PR in that order, above it, that shares a file with it (the fact `ahead`): the watcher sends it
   no conflict fix (rule R14a) and doesn't update its branch (R28) until that PR lands or stops
   sharing files with it. The next one then merges the base branch once, with all of the leader's
@@ -153,7 +154,7 @@ defmodule SymphonyElixir.LandingOrder do
   def leads?(member, %DateTime{} = now), do: Map.get(member, :held) != true and DateTime.diff(now, member.progress_at, :millisecond) < @idle_ms
 
   defp order_key(member) do
-    {if(Map.get(member, :conflicting) == true, do: 1, else: 0), -member.rank, DateTime.to_unix(member.state_since, :microsecond), Map.get(member, :pr_number) || :infinity,
+    {-member.rank, if(Map.get(member, :conflicting) == true, do: 1, else: 0), DateTime.to_unix(member.state_since, :microsecond), Map.get(member, :pr_number) || :infinity,
      Map.get(member, :issue_identifier) || member.issue_id}
   end
 
