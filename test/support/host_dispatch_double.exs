@@ -66,16 +66,10 @@ defmodule SymphonyElixir.HostDispatchDouble do
   def dispatch(ticket, kind, opts) do
     %{recipient: recipient, host_id: host_id, answer: answer} = Application.fetch_env!(:symphony_elixir, @key)
     run_id = Keyword.fetch!(opts, :run_id)
+    # The spec first: a test told of its run may end it at once.
+    if answer == :placed and host_id, do: :ok = RunStore.put_run_spec(run_id, %{host_id: host_id, ticket: ticket})
     send(recipient, {:host_dispatched, run_id, ticket, kind, opts})
-
-    case answer do
-      :placed ->
-        if host_id, do: :ok = RunStore.put_run_spec(run_id, %{host_id: host_id, ticket: ticket})
-        {:ok, run_id}
-
-      answer ->
-        answer
-    end
+    if answer == :placed, do: {:ok, run_id}, else: answer
   end
 
   @doc """
