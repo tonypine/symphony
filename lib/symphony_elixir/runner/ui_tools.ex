@@ -1013,8 +1013,8 @@ defmodule SymphonyElixir.Runner.UiTools do
     if problem, do: "#{problem} #{locator_usage(tool)}"
   end
 
-  # A plain text has no name but its words, so the name asked of one is the text to find: as a name it would match nothing,
-  # and a wait for it to go would end at once.
+  # A plain text has no name but its words, so the name asked of one is the text to find: as a name it would
+  # match nothing, and a wait for it to go would end at once.
   defp plain_text_by_text(%{"role" => "text", "name" => name} = locator) when is_binary(name) and name != "" and not is_map_key(locator, "text"),
     do: locator |> Map.delete("name") |> Map.put("text", name)
 
