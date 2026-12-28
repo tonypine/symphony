@@ -2813,6 +2813,18 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "invalid_params"}}, false, _state} = call!(state, "ui_find", %{"text" => "line 17", "whole_text_only" => true})
   end
 
+  test "a plain text asked for by name is the one with that text, to a click, a find and a wait, and is not gone while it shows", context do
+    {fake, state} = started(context)
+    plain_text = %{"role" => "text", "name" => "Line 5"}
+
+    {%{}, true, state} = call!(state, "ui_click", %{"target" => plain_text})
+    assert {"click", %{"target" => %{"handle" => "1:line-5"}}} = fake |> FakeAdapter.calls() |> List.last()
+
+    {%{"elements" => [%{"test_id" => "line-5"} | _longer]}, true, state} = call!(state, "ui_find", plain_text)
+    {%{"element" => %{"test_id" => "line-5"}}, true, state} = call!(state, "ui_wait_for", plain_text)
+    {%{"error" => %{"code" => "timeout"}}, false, _state} = call!(state, "ui_wait_for", Map.merge(plain_text, %{"absent" => true, "timeout_ms" => 50}))
+  end
+
   test "a handle is told how it is written when it is given as a number, and taken as the target it is when given alone", context do
     {fake, state} = started(context)
     before = methods(fake)

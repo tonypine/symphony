@@ -771,7 +771,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp run("ui_find", arguments, state) do
     case locator_problem("ui_find", arguments, []) do
-      nil -> on_current(state, "ui_find", [], &find_told(&2, &1, arguments))
+      nil -> on_current(state, "ui_find", [], &find_told(&2, &1, plain_text_by_text(arguments)))
       detail -> {{:error, "invalid_params", detail}, state}
     end
   end
@@ -947,7 +947,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp run("ui_wait_for", arguments, state) do
     case locator_problem("ui_wait_for", arguments, @wait_fields) do
-      nil -> wait_for_element(arguments, state)
+      nil -> arguments |> plain_text_by_text() |> wait_for_element(state)
       detail -> {{:error, "invalid_params", detail}, state}
     end
   end
@@ -1012,6 +1012,13 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     if problem, do: "#{problem} #{locator_usage(tool)}"
   end
+
+  # A plain text has no name but its words, so the name asked of one is the text to find: as a name it would
+  # match nothing, and a wait for it to go would end at once.
+  defp plain_text_by_text(%{"role" => "text", "name" => name} = locator) when is_binary(name) and name != "" and not is_map_key(locator, "text"),
+    do: locator |> Map.delete("name") |> Map.put("text", name)
+
+  defp plain_text_by_text(locator), do: locator
 
   # A distance of 0 says nothing of how to scroll: it is as if it was not given.
   defp without_zero_distances(arguments) do
@@ -1872,7 +1879,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp locate_param(param, {:ok, params, matched, state}, entry) do
     with %{} = target when not is_map_key(target, "handle") and not is_map_key(target, "point") <- params[param],
-         {:ok, handle, named, state} <- located_target(state, entry, Map.take(target, @locator_fields)) do
+         {:ok, handle, named, state} <- located_target(state, entry, target |> Map.take(@locator_fields) |> plain_text_by_text()) do
       {:cont, {:ok, Map.put(params, param, %{"handle" => handle}), Map.merge(matched, named), state}}
     else
       {:answer, _body, _state} = answered -> {:halt, answered}

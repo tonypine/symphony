@@ -1,7 +1,9 @@
 defmodule SymphonyElixir.GitHubRunners.Reruns do
   @moduledoc """
   A job whose runner broke, or whose VM did, or that filled a disk of its runner's (`SymphonyElixir.GitHubRunners.Disks`), runs
-  again: once, when GitHub has called it failed and its workflow run is over, since GitHub reruns no job before. The disk it filled
+  again: once, when GitHub has called it failed and its workflow run is over, since GitHub reruns no job before. Several of one
+  workflow run, as when a VM went down with them, are run again by one request: a rerun starts a new attempt of the run, and GitHub
+  reruns no job of an earlier one. So a job whose run has a later attempt is not run again either. The disk it filled
   went with its runner, so it starts on an empty one. A job that had been run again already is left failed, and
   `infrastructure.github_job_not_rerun` says so on the infrastructure stream, with why it failed. The same event says that GitHub
   refused to run a job again, once while GitHub says the same, with its HTTP status and its words; the next look asks again.
@@ -43,12 +45,24 @@ defmodule SymphonyElixir.GitHubRunners.Reruns do
 
     # A job whose workflow is not read yet may be a release's: it waits for the next look.
     # What a person asked for waits for nothing.
-    for {job, github} <- list_failed_jobs(reasons, githubs), job.workflow_path != nil or job.rerun == "wanted" do
-      rerun_or_ask(job, reasons[job.runner_name], github, opts)
+    due =
+      for {job, github} <- list_failed_jobs(reasons, githubs),
+          job.workflow_path != nil or job.rerun == "wanted",
+          decide(job, reasons[job.runner_name], github, opts) == :rerun,
+          do: {job, github}
+
+    going_on = for %{state: state} = job <- Jobs.list(), state != "completed", into: MapSet.new(), do: run(job)
+
+    due_by_run = Enum.group_by(due, fn {job, _github} -> run(job) end)
+
+    for {run, [{_job, github} | _others] = broken} <- due_by_run, run not in going_on do
+      broken |> Enum.map(&elem(&1, 0)) |> rerun(github, opts)
     end
 
     :ok
   end
+
+  defp run(job), do: {job.repository_id, job.run_id}
 
   @doc "Has the next look rerun the jobs `github_job_ids`, which GitHub knows by these ids: a person asked for it."
   @spec request([pos_integer()]) :: :ok
@@ -66,22 +80,28 @@ defmodule SymphonyElixir.GitHubRunners.Reruns do
     :ok
   end
 
-  # The jobs a person asked for, and those that failed for a runner of `reasons` and were not rerun yet,
-  # each with its repository's GitHub name.
+  # The jobs a person asked for, and those of a run's last attempt that failed for a runner of `reasons` and were not
+  # rerun yet, each with its repository's GitHub name.
   defp list_failed_jobs(reasons, githubs) do
-    for %{state: "completed", conclusion: "failure", runner_name: name, rerun: rerun} = job <- Jobs.list(),
-        rerun == "wanted" or (rerun in [nil, "question"] and is_map_key(reasons, name)),
+    jobs = Jobs.list()
+    last_attempts = jobs |> Enum.group_by(&run/1, &attempt/1) |> Map.new(fn {run, attempts} -> {run, Enum.max(attempts)} end)
+
+    for %{state: "completed", conclusion: "failure", runner_name: name, rerun: rerun} = job <- jobs,
+        rerun == "wanted" or (rerun in [nil, "question"] and is_map_key(reasons, name) and attempt(job) == last_attempts[run(job)]),
         github = githubs[job.repository_id],
         do: {job, github}
   end
 
-  defp rerun_or_ask(job, reason, github, opts) do
+  defp attempt(job), do: job.run_attempt || 1
+
+  # `:rerun` when the job is to be run again now; else what keeps it from it is said, or asked of a person.
+  defp decide(job, reason, github, opts) do
     cond do
-      job.rerun == "wanted" -> rerun(job, github, opts)
-      (job.run_attempt || 1) > 1 -> tell_failed_again(job, reason, github)
-      not Demand.release?(job) -> rerun(job, github, opts)
+      job.rerun == "wanted" -> :rerun
+      attempt(job) > 1 -> tell_failed_again(job, reason, github)
+      not Demand.release?(job) -> :rerun
       own?(github, opts) -> :ok
-      true -> ask(job, reason, github, opts)
+      true -> ask(job, reason, github)
     end
   end
 
@@ -132,17 +152,27 @@ defmodule SymphonyElixir.GitHubRunners.Reruns do
     GitHubRepo.same?(own, github)
   end
 
-  # GitHub refuses while the job's run goes on: it is asked again at the next look.
-  defp rerun(job, github, opts) do
-    case Api.call(github, "actions/jobs/#{job.github_job_id}/rerun", ["--method", "POST"], opts) do
-      {:ok, _empty} ->
-        Logger.info("Reran a GitHub job whose runner broke github_job_id=#{job.github_job_id} repository=#{github}")
-        mark(job, "asked")
+  # `jobs` are of one workflow run. GitHub refuses while the run goes on: it is asked again at the next look.
+  defp rerun(jobs, github, opts) do
+    answer = Api.call(github, rerun_path(jobs), ["--method", "POST"], opts)
 
-      {:error, reason} ->
-        judge_refusal(job, reason, "github_job_id=#{job.github_job_id} repository=#{github} reason=#{Api.sentence(reason)}")
+    for job <- jobs do
+      fields = "github_job_id=#{job.github_job_id} repository=#{github}"
+
+      case answer do
+        {:ok, _empty} ->
+          Logger.info("Reran a GitHub job whose runner broke #{fields}")
+          mark(job, "asked")
+
+        {:error, reason} ->
+          judge_refusal(job, reason, "#{fields} reason=#{Api.sentence(reason)}")
+      end
     end
   end
+
+  # A job of the run that failed by itself is run again with several that broke: GitHub has no request for some of them.
+  defp rerun_path([job]), do: "actions/jobs/#{job.github_job_id}/rerun"
+  defp rerun_path([job | _others]), do: "actions/runs/#{job.run_id}/rerun-failed-jobs"
 
   # While the run goes on, and when GitHub could not answer, the next look asks again. A refusal stays until a person
   # changes something: it is kept on the job, and said once while GitHub says the same.
@@ -182,16 +212,16 @@ defmodule SymphonyElixir.GitHubRunners.Reruns do
     update(job, %{rerun_refusal: refusal}, [build_not_rerun_event(job, %{cause: refusal, http_status: http_status})])
   end
 
-  defp ask(%{rerun: nil} = job, reason, github, _opts) do
+  defp ask(%{rerun: nil} = job, reason, github) do
     case Questions.ask(:symphony, request(job, reason, github), asked_by: @asker, step: step(job)) do
       {:ok, _question} -> mark(job, "question")
       {:error, error} -> Logger.warning("Could not ask about the release job github_job_id=#{job.github_job_id} reason=#{inspect(error)}")
     end
   end
 
-  defp ask(job, _reason, github, opts) do
+  defp ask(job, _reason, _github) do
     case Enum.find(Questions.answered(:symphony), &(&1.step == step(job))) do
-      %{answer: %{option: 1}} -> rerun(job, github, opts)
+      %{answer: %{option: 1}} -> :rerun
       _open_or_left -> :ok
     end
   end

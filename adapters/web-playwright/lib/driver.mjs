@@ -69,6 +69,8 @@ const TAB_OPENS_WITHIN_MS = 500;
 const CHANGES_WITHIN_MS = 500;
 const SHOWN_WITHIN_MS = 1_000;
 const CHANGES_POLL_MS = 25;
+// How long the images in the window have to load before a picture of them is taken.
+const IMAGES_LOAD_WITHIN_MS = 3_000;
 // How long a context menu has to show its items after the right click.
 const MENU_WAIT_MS = 1_000;
 // How long Playwright waits for an element to be one it can act on: a sheet over it that fades out, a panel
@@ -643,6 +645,23 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
   const metrics = ({ width, height }) => ({ width, height, deviceScaleFactor: PIXEL_DENSITY });
 
+  // The images in the window drawn, as a visitor soon sees them: a page loads one marked lazy only once it is scrolled near,
+  // and until then its place is empty. One that does not load in time is pictured as it is.
+  const imagesDrawn = () =>
+    answered(
+      running().evaluate(async (withinMs) => {
+        const isInWindow = (image) => {
+          const box = image.getBoundingClientRect();
+          return box.width > 0 && box.height > 0 && box.right > 0 && box.bottom > 0 && box.left < innerWidth && box.top < innerHeight;
+        };
+        const until = Date.now() + withinMs;
+        const inWindow = () => [...document.images].filter(isInWindow);
+        while (inWindow().some((image) => !image.complete) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 25));
+        const decoded = Promise.allSettled(inWindow().filter((image) => image.complete).map((image) => image.decode()));
+        await Promise.race([decoded, new Promise((resolve) => setTimeout(resolve, Math.max(0, until - Date.now())))]);
+      }, IMAGES_LOAD_WITHIN_MS),
+    );
+
   // The part of a region the page has, counted from the window's corner as every frame is, and Playwright's shot
   // of it. One not whole in the window is taken of the whole page, which Playwright counts from the page's
   // corner and draws where it is: nothing is scrolled.
@@ -964,6 +983,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     // window is the page as its visitor sees it, the viewport; there is no screen around it
     // (capabilities.json). crop is cut to the page, so the frame is what the picture shows.
     async look({ target: pictured, within, depth, crop, preview, least_pixel_density: leastDensity = 0 }) {
+      await imagesDrawn();
       const tree = await pageModel({ mode: "tree", within: within ? checkHandle(within) : null, depth: depth ?? null });
       if (!tree) throw new AdapterError("stale", `${within} is no longer in the view; find the element again`);
       const taken = pictured === "crop" ? await shotOf(crop) : { frame: { x: 0, y: 0, ...viewport }, shot: {} };

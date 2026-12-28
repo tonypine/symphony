@@ -106,7 +106,8 @@ to `registry.yml`.
   `frame` is the region of the screen it shows, and `not_shown` lists what the app has open that a
   window's picture leaves out. A platform that cannot tell the window from the screen declares
   `ui_look.window` `limited`, and one with no screen around it `ui_look.screen` `unsupported`: never
-  answer another picture than the one asked for without saying so.
+  answer another picture than the one asked for without saying so. The web waits up to 3 seconds for the
+  images in the window to load before its picture: a page loads one marked lazy only once it is scrolled near.
 - An element's states say whether it is in view (`visible`) or shown and scrolled out of it (`out_of_view`), where the
   platform tells that from hidden: web and macOS by what cuts it off, a scroll area or something that does not scroll;
   Android only says it is not displayed, so an element says neither. A wait takes both as shown.

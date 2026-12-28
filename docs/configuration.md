@@ -1994,7 +1994,8 @@ a hand-off it is still `fail`, and a criterion a change elsewhere could meet (un
 paths, since it tests the merged result.
 
 Every pass rewrites one `## Symphony QA Report` comment on the issue and records a run with `kind: "qa"`, its tokens and wall time in the
-run store, which the dashboard's run history shows. The `QA` state applies the verdict; see
+run store, which the dashboard's run history shows. The comment and its pictures are published beside the
+ticket's move, which does not wait for them. The `QA` state applies the verdict; see
 [`design/state-machine.md`](design/state-machine.md):
 
 | Verdict | What it means | What happens |
