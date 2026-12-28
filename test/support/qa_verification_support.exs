@@ -174,6 +174,9 @@ defmodule SymphonyElixir.QaVerificationSupport do
     )
   end
 
+  @doc "QA's report published where the test runs (`opts[:start_task]`), not in a task beside it."
+  def publish_at_once(publish), do: {:ok, publish.()}
+
   @doc """
   One QA pass of the ticket in `state`, with Symphony's clone at the pull request's head in
   `workspace`: the guards (`QaVerification.run_on_host/2`), and when they dispatch it, the end the
@@ -195,7 +198,8 @@ defmodule SymphonyElixir.QaVerificationSupport do
     {agent, opts} = Keyword.pop(opts, :qa_agent, FakeQaAgent)
     settings = Keyword.get(opts, :settings, settings!())
     shared = [settings: settings, fixer: Keyword.get(opts, :fixer, FakeFixer), symphony_repo_key: @symphony_repo_key]
-    guard_opts = opts ++ shared ++ [repo_key: @repo_key, qa_policy: RunPolicy, run_profile: @profile, qa_steps: []]
+    defaults = [repo_key: @repo_key, qa_policy: RunPolicy, run_profile: @profile, qa_steps: []]
+    guard_opts = opts ++ shared ++ defaults ++ [start_task: &publish_at_once/1]
     dictionary = for {key, value} <- Process.get(), not String.starts_with?(to_string(key), "$"), do: {key, value}
 
     %Task{ref: ref} =

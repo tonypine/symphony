@@ -465,6 +465,20 @@ defmodule SymphonyElixir.QaVerificationPassTest do
       assert report =~ "- the backend-ci workflow never ran on this head"
     end
 
+    test "the ticket moves on the verdict, before Linear has QA's report" do
+      {workspace, _head} = git_workspace!()
+      Process.put(:qa_agent_result, fail_result())
+      test_pid = self()
+
+      assert :ok = run(workspace, start_task: fn publish -> {:ok, send(test_pid, {:publish, publish})} end)
+
+      assert_received {:memory_tracker_state_update, @issue_id, "Rework"}
+      refute_received {:memory_tracker_comment, @issue_id, _report}
+      assert_received {:publish, publish}
+      publish.()
+      assert_received {:memory_tracker_comment, @issue_id, "## Symphony QA Report" <> _report}
+    end
+
     test "a block on a failed head, and a fail on one that conflicts with the base, are handed to the PR watcher, never Rework" do
       blocked = {:error, :environment_unreachable, %{}}
 

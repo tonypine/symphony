@@ -1436,25 +1436,31 @@ defmodule SymphonyElixir.QaVerification do
 
   # A pass's report renders its steps and findings from the events the pass just recorded
   # (`record_pass_verdict/6`), with each file linked to its Linear upload (`Report.ledger/4`). A
-  # carried pass and a skip ran no pass, so theirs render the outcome alone.
+  # carried pass and a skip ran no pass, so theirs render the outcome alone. Publishing uploads the
+  # pass's files to Linear one by one, up to a minute for a pass with many pictures, so it is a task
+  # of its own (`opts[:start_task]`): the ticket moves on the verdict without waiting for its copy.
   defp publish_report(issue, opts, head, outcome, target, ledger? \\ true) do
     outcome = Map.merge(outcome, %{sha: head, target_state: target})
+    events = if ledger?, do: pass_events(issue, opts)
+    run_id = if events, do: qa_run_id(issue, opts, head)
     report_opts = Keyword.take(opts, [:linear_client, :upload_client, :settings])
-    report = outcome |> Map.merge(pass_ledger(issue, opts, head, ledger?, report_opts)) |> Report.render()
+    start_task = Keyword.get(opts, :start_task, &Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, &1))
 
-    case Report.publish(issue, report, Keyword.take(opts, [:linear_client, :settings])) do
-      :ok -> :ok
-      {:error, reason} -> Logger.warning("Failed to publish the QA report for #{issue_label(issue)}: #{inspect(reason)}")
-    end
+    {:ok, _task} =
+      start_task.(fn ->
+        ledger = if events, do: Report.ledger(issue, events, run_id, report_opts), else: %{}
+
+        with {:error, reason} <- Report.publish(issue, outcome |> Map.merge(ledger) |> Report.render(), Keyword.take(opts, [:linear_client, :settings])),
+             do: Logger.warning("Failed to publish the QA report for #{issue_label(issue)}: #{inspect(reason)}")
+      end)
+
+    :ok
   end
 
   # A job with no repo key recorded no events (`record_pass_verdict/6`).
-  defp pass_ledger(issue, opts, head, true, report_opts) do
-    events = if is_binary(repo_key(issue, opts)), do: RunStore.list_ticket_events(issue.id, [])
-    if is_list(events), do: Report.ledger(issue, events, qa_run_id(issue, opts, head), report_opts), else: %{}
+  defp pass_events(issue, opts) do
+    with true <- is_binary(repo_key(issue, opts)), events when is_list(events) <- RunStore.list_ticket_events(issue.id, []), do: events, else: (_none -> nil)
   end
-
-  defp pass_ledger(_issue, _opts, _head, false, _report_opts), do: %{}
 
   # The step into `Merging`. With the repo's manual review `on`, the verdict pauses the ticket where
   # it is on a Needs Decision hold carrying the summary and waits for a person's confirmation

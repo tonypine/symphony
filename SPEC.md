@@ -2991,7 +2991,8 @@ The QA agent:
   under `docs/`, MUST NOT be skipped this way.
 - Each pass rewrites one `## Symphony QA Report` issue comment (written by
   Symphony only) and records a run with `kind: "qa"`, tokens and
-  runtime in the run store.
+  runtime in the run store. The verdict's move MUST NOT wait for that comment
+  or for the files uploaded with it.
 
 #### 5.4.18 `notifications` (object)
 

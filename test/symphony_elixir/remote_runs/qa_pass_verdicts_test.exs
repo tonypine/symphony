@@ -58,7 +58,8 @@ defmodule SymphonyElixir.RemoteRuns.QaPassVerdictsTest do
     {issue, opts} = Keyword.pop(opts, :issue, issue())
     {model, opts} = Keyword.pop(opts, :model, @profile.model)
     settings = Keyword.get(opts, :settings, settings!())
-    shared = [settings: settings, fixer: FakeFixer, symphony_repo_key: @symphony_repo_key]
+    stand_ins = [fixer: FakeFixer, start_task: &publish_at_once/1]
+    shared = [settings: settings, symphony_repo_key: @symphony_repo_key] ++ stand_ins
     guard_opts = opts ++ shared ++ [repo_key: @repo_key, qa_policy: RunPolicy, run_profile: @profile, qa_steps: []]
 
     # The live playbook `LivePolicy` reads, in the guards' process.

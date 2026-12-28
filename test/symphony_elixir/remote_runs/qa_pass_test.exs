@@ -42,15 +42,17 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
   defp pass_end(verdict, extra \\ %{}), do: Map.merge(%{verdict: verdict, gaps: [], app_started: true, error: nil, files: %{}}, extra)
 
   defp apply_pass(pass_end, head \\ String.duplicate("c", 40), run_id \\ "run-qa") do
-    opts = [settings: settings!(), repo_key: @repo_key, run_id: run_id, fixer: FakeFixer, symphony_repo_key: "repo-symphony"]
+    opts = [settings: settings!(), repo_key: @repo_key, run_id: run_id] ++ stand_ins()
     QaVerification.apply_host_pass(issue(), pass(head), pass_end, opts)
   end
 
   @passed %{"verdict" => "pass", "summary" => "Every journey worked.", "steps" => [%{"name" => "Open the page", "status" => "pass"}]}
 
+  defp stand_ins, do: [fixer: FakeFixer, symphony_repo_key: "repo-symphony", start_task: &publish_at_once/1]
+
   # The guards of a pass on a host, run on Symphony's clone at the pull request's head.
   defp run_on_host(opts) do
-    guards = [settings: settings!(), repo_key: @repo_key, qa_policy: RunPolicy, fixer: FakeFixer, symphony_repo_key: "repo-symphony"]
+    guards = [settings: settings!(), repo_key: @repo_key, qa_policy: RunPolicy] ++ stand_ins()
     QaVerification.run_on_host(issue(), Keyword.merge(guards, opts))
   end
 
@@ -572,7 +574,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
 
     test "its end is applied as a stepped pass on this Mac is, and one that could not end is a block naming why" do
       stepped_pass = fn head -> Map.put(pass(head), :stepped, %{"pass" => "kept"}) end
-      opts = [settings: settings!(), repo_key: @repo_key, run_id: "run-qa", fixer: FakeFixer, symphony_repo_key: "repo-symphony"]
+      opts = [settings: settings!(), repo_key: @repo_key, run_id: "run-qa"] ++ stand_ins()
       head = String.duplicate("c", 40)
       passed = %{"result" => %{"verdict" => "pass", "summary" => "Every step worked.", "steps" => [%{"name" => "Open it", "status" => "pass"}]}, "tokens" => %{"total_tokens" => 40}}
 
@@ -606,7 +608,8 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
       payload = %{"outcome" => "passed", "qa" => %{"verdict" => verdict, "gaps" => [%{"tool" => "ui_drag", "adapter" => "web-playwright", "reason" => "no drag"}], "app_started" => true}}
 
       fetch_issue = fn @issue_id -> {:ok, issue()} end
-      assert QaPass.apply_end("run-qa", spec(head), payload, fetch_issue: fetch_issue, settings: settings!()) == :decided
+      opts = [fetch_issue: fetch_issue, settings: settings!(), start_task: &publish_at_once/1]
+      assert QaPass.apply_end("run-qa", spec(head), payload, opts) == :decided
 
       assert_received {HostRun, "run-qa", :decided}
       assert_received {:memory_tracker_state_update, @issue_id, "Merging"}
@@ -631,7 +634,8 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
 
       payload = %{"outcome" => "passed", "qa" => %{"verdict" => %{@passed | "steps" => steps}, "app_started" => true}}
       fetch_issue = fn @issue_id -> {:ok, issue()} end
-      assert QaPass.apply_end("run-qa", spec("d"), payload, fetch_issue: fetch_issue, settings: settings!()) == :decided
+      opts = [fetch_issue: fetch_issue, settings: settings!(), start_task: &publish_at_once/1]
+      assert QaPass.apply_end("run-qa", spec("d"), payload, opts) == :decided
 
       evidence = Map.new(TicketEvents.query(@issue_id, types: ["evidence"]), &{&1.payload.step, &1})
       assert evidence["Open the web page"].artifacts == ["artifact-admin"]
