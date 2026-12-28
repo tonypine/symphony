@@ -51,6 +51,18 @@ defmodule SymphonyElixir.Runner.TicketFilesTest do
     refute_received {:fetched, ^photo}
   end
 
+  test "a page that embeds its files gets a readable copy beside it, read-only, and an attached file of that name stays", %{folder: folder, download: download} do
+    page = "<p>photo <img src=\"data:image/webp;base64,#{String.duplicate("A", 400)}\"></p>"
+    attached = [attachment("prototype", [{"index.html", page}, {"taken.html", page}, {"taken.readable.html", "theirs"}, {"plain.html", "<p>"}])]
+    assert TicketFiles.sync(attached, folder, download.([page, "theirs", "<p>"])) == :ok
+
+    assert File.read!(Path.join(folder, "prototype/index.html")) == page
+    assert File.read!(Path.join(folder, "prototype/index.readable.html")) == "<p>photo <img src=\"data:image/webp (1 KB left out)\"></p>"
+    assert mode(Path.join(folder, "prototype/index.readable.html")) == 0o444
+    assert File.read!(Path.join(folder, "prototype/taken.readable.html")) == "theirs"
+    refute File.exists?(Path.join(folder, "prototype/plain.readable.html"))
+  end
+
   test "the next run gets the newer version whole, fetches only what is new and loses what is gone", %{folder: folder, download: download} do
     assert TicketFiles.sync([attachment("prototype", [{"index.html", "one"}, {"old.css", "css"}, {"same.js", "js"}])], folder, download.(~w(one css js))) == :ok
     for content <- ~w(one css js), do: assert_received({:fetched, _sha256}, content)

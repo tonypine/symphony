@@ -103,19 +103,19 @@ defmodule SymphonyElixir.PrWatch.IncidentsTest do
            fix_run("1", "head-1-3", "Merging") ++
            [{:github, [merged("1")], [{"1", pr: :merged}]}]
      }},
-    {:racing, "two tickets racing for SPEC.md (D14): B waits on A, A lands, one CI Fix resolves B",
+    {:racing, "two tickets racing for SPEC.md: B, further along, resolves its conflict and lands, then A does",
      %{
        tickets: [{"1", "QA", []}, {"2", "Merging", @merging_armed}],
        files: %{"1" => ["SPEC.md"], "2" => ["SPEC.md", "lib/b.ex"]},
        steps:
-         [
-           {:github, [push()], [{"2", mergeable: :dirty}]},
-           {:github, [push()], []},
-           {:run, "1", "QA", "Merging"},
-           {:github, [merged("1")], [{"1", pr: :merged}]}
-         ] ++
+         [{:github, [push()], [{"2", mergeable: :dirty}]}] ++
            fix_run("2", "head-2-2", "Merging") ++
-           [{:github, [merged("2")], [{"2", pr: :merged}]}]
+           [
+             {:github, [merged("2")], [{"2", pr: :merged}]},
+             {:github, [push()], [{"1", mergeable: :dirty}]}
+           ] ++
+           fix_run("1", "head-1-2", "QA") ++
+           [{:run, "1", "QA", "Merging"}, {:github, [merged("1")], [{"1", pr: :merged}]}]
      }},
     {:failing_check, "a check that keeps failing (D15 (c)): a fix ticket for CI, C held on it until it lands, then QA",
      %{
@@ -218,9 +218,15 @@ defmodule SymphonyElixir.PrWatch.IncidentsTest do
 
   defp expect(:tp_903, %{actions: actions, tickets: tickets}) do
     assert %{"1" => %{state: "Done"}, "2" => %{state: "Done"}} = tickets
-    # The conflicting PR waits on the one ahead instead of spending a CI Fix run, then gets one; no
-    # Linear blocker link is written for the wait.
+    # The conflicting PR waits on the one ahead, as a pause on it with auto-merge off, instead of
+    # spending a CI Fix run, then gets one; no Linear blocker link is written for the wait.
     assert calls(actions, :link) == []
+    assert Parity.blockers("2") == []
+    assert calls(actions, :disarm) == [Parity.pr_url("2")]
+
+    assert [%{payload: %{waits_on: %{identifier: "TP-1"}, text: "Waiting for TP-1 to land: it changes the same files"}}] =
+             SymphonyElixir.RunStore.list_ticket_events(Parity.issue_id("2"), types: ["pause.set"])
+
     assert moves(actions, "2") == ["CI Fix", "Done"]
     assert index(actions, {:move, {Parity.issue_id("2"), "CI Fix"}}) > index(actions, {:move, {Parity.issue_id("1"), "Done"}})
   end
@@ -235,21 +241,12 @@ defmodule SymphonyElixir.PrWatch.IncidentsTest do
 
   defp expect(:racing, %{actions: actions, tickets: tickets}) do
     assert %{"1" => %{state: "Done"}, "2" => %{state: "Done"}} = tickets
-    a_lands = index(actions, {:move, {Parity.issue_id("1"), "Done"}})
 
-    # B waits on A as a pause on it (its `Blocked` label is the pause projector's), with no Linear
-    # blocker link and with auto-merge off, until A lands.
-    assert calls(actions, :link) == []
-
-    assert [%{payload: %{waits_on: %{identifier: "TP-1"}, text: "Waiting for TP-1 to land: it changes the same files"}}] =
-             SymphonyElixir.RunStore.list_ticket_events(Parity.issue_id("2"), types: ["pause.set"])
-
-    assert calls(actions, :disarm) == [Parity.pr_url("2")]
-    assert Parity.blockers("2") == []
-
-    # No CI Fix run while A is open, then exactly one.
+    # B waits on no one, and each conflict gets one CI Fix run.
+    assert SymphonyElixir.RunStore.list_ticket_events(Parity.issue_id("2"), types: ["pause.set"]) == []
     assert moves(actions, "2") == ["CI Fix", "Done"]
-    assert index(actions, {:move, {Parity.issue_id("2"), "CI Fix"}}) > a_lands
+    assert moves(actions, "1") == ["CI Fix", "Done"]
+    assert index(actions, {:move, {Parity.issue_id("1"), "CI Fix"}}) > index(actions, {:move, {Parity.issue_id("2"), "Done"}})
   end
 
   defp expect(:failing_check, %{actions: actions, tickets: tickets}) do

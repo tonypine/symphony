@@ -63,6 +63,8 @@ defmodule SymphonyElixir.StepListTest do
     steps = StepList.steps(:ci_fix, manifest, conflict?: true)
 
     assert ids(steps) == ids(StepList.steps(:ci_fix, manifest))
+    assert step!(steps, "fix").title == "Resolve the merge conflict"
+    assert step!(StepList.steps(:ci_fix, manifest), "fix").title == "Fix the failed check"
     assert StepList.skip_reason(step!(steps, "tests_related"), manifest, ["lib/a.ex"], host: :linux) == nil
 
     assert StepList.skip_reason(step!(steps, "tests_wider"), manifest, ["lib/a.ex"], host: :linux) ==

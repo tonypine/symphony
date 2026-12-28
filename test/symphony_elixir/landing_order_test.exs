@@ -31,11 +31,15 @@ defmodule SymphonyElixir.LandingOrderTest do
       assert waits["c"].issue_id == "b"
     end
 
-    test "a PR that conflicts with the base lands after the ones that don't, whatever its state" do
-      waits = LandingOrder.waits([member("merging", 5, ["lib/a.ex"], conflicting: true), member("qa", 4, ["lib/a.ex"])], @now)
+    test "a PR that conflicts with the base lands after the ones as far along that don't, and before the ones less far" do
+      merging = member("merging", 5, ["lib/a.ex"], conflicting: true, state_since: DateTime.add(@now, -600))
+      waits = LandingOrder.waits([merging, member("qa", 4, ["lib/a.ex"])], @now)
+      assert waits["qa"].issue_id == "merging"
+      refute Map.has_key?(waits, "merging")
 
-      assert waits["merging"].issue_id == "qa"
-      refute Map.has_key?(waits, "qa")
+      waits = LandingOrder.waits([merging, member("clean", 5, ["lib/a.ex"])], @now)
+      assert waits["merging"].issue_id == "clean"
+      refute Map.has_key?(waits, "clean")
     end
 
     test "PRs that share no file are unaffected" do

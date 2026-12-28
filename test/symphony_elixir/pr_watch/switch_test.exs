@@ -1513,15 +1513,27 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       assert World.calls(:unlink) == []
     end
 
-    test "a Merging PR that conflicts while a QA PR sharing SPEC.md is ahead waits on it as a pause, with no Linear link (TP-989)" do
-      leader = ticket!("1", "QA", ci: :pending, mergeable: :blocked)
+    test "a Merging PR that conflicts gets its fix run at once, whatever PR less far along shares its files" do
+      in_qa = ticket!("1", "QA", ci: :pending, mergeable: :blocked)
+      conflicting = ticket!("2", "Merging", dirty())
+      World.update(:open_pulls, fn _ -> [open_pull(1, ["SPEC.md"]), open_pull(2, ["SPEC.md"])] end)
+      tick!(start!())
+
+      assert %{rule: "R14", kind: :ci_fix, outcome: :applied} = decision(conflicting)
+      assert moves(conflicting) == ["CI Fix"]
+      refute paused?(conflicting)
+      refute paused?(in_qa)
+    end
+
+    test "a Merging PR that conflicts while another Merging PR sharing SPEC.md does not waits on it as a pause, with no Linear link (TP-989)" do
+      leader = ticket!("1", "Merging", ci: :pending, mergeable: :blocked)
       follower = ticket!("2", "Merging", dirty() ++ [auto_merge: :armed])
       World.update(:open_pulls, fn _ -> [open_pull(1, ["SPEC.md"]), open_pull(2, ["SPEC.md", "lib/b.ex"])] end)
 
       pid = start!()
       tick!(pid)
 
-      # The conflicting PR can't land before a fix run, so the conflict-free QA PR goes first.
+      # The conflicting PR can't land before a fix run, so the conflict-free one, as far along, goes first.
       assert %{rule: "R14a", kind: :wait_for_competitors, outcome: :applied} = decision(follower)
       assert decision(leader).rule != "R14a"
       assert_waits!(follower, "Waiting on TP-1 to land: they change the same files (SPEC.md)", ["TP-1"])
@@ -1656,9 +1668,9 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
   end
 
   describe "competing PRs wait as pauses, with no Linear link (TP-989, D14)" do
-    # TP-2 (Merging) conflicts while TP-1 (QA), sharing SPEC.md, is ahead: it waits on TP-1.
+    # TP-2 conflicts while TP-1, as far along and sharing SPEC.md, does not: it waits on TP-1.
     defp waiting!(attrs \\ []) do
-      leader = ticket!("1", "QA", ci: :pending, mergeable: :blocked)
+      leader = ticket!("1", "Merging", ci: :pending, mergeable: :blocked)
       follower = ticket!("2", "Merging", dirty())
       if Keyword.get(attrs, :depends_on_leader, false), do: depends!(follower, leader)
       open_pulls!([open_pull(1, ["SPEC.md"]), open_pull(2, ["SPEC.md"])])
@@ -1860,7 +1872,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
     end
 
     test "a ticket labelled expedite with a conflict and a competitor ahead waits like any other" do
-      ticket!("1", "QA", ci: :pending, mergeable: :blocked)
+      ticket!("1", "Merging", ci: :pending, mergeable: :blocked)
       labelled = ticket!("2", "Merging", dirty())
       World.update(:issues, &Map.update!(&1, labelled, fn issue -> %{issue | labels: ["expedite"]} end))
       open_pulls!([open_pull(1, ["SPEC.md"]), open_pull(2, ["SPEC.md"])])

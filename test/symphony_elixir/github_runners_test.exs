@@ -1904,7 +1904,9 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       why = "The system killed a process of the job for memory: it was seen to use 5,210 MB, and 2,048 MB are guaranteed to it."
       log = capture_log(fn -> failed!(world, job(1, "queued"), %{"memory_kill" => kill}) end)
       assert log =~ "lost=false reason=#{why}"
-      assert [%{lost: false, ended_why: ^why, memory_kill: ^kill} = runner] = Runners.list()
+      # A look between the runner's end and the job's starts another for the job, still queued then.
+      [runner] = Enum.filter(Runners.list(), &(&1.memory_kill != nil))
+      assert %{lost: false, ended_why: ^why, memory_kill: ^kill} = runner
       assert JobFailures.describe(runner) == why
       look!()
       assert [%{rerun: "asked"}] = Jobs.list()
