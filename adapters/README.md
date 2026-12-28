@@ -158,6 +158,8 @@ to `registry.yml`.
   adapter: `false` only when the screen's picture is the one before, to the byte, once a change has had its time to
   show; `true` when the app's structure changed and the picture with it, or when the pictures differ where nothing
   moves by itself. A tree alone cannot tell: it holds no unnamed control, drawn content or native menu.
+- A key answers `focused`, the element that has the keyboard focus after it (null: none has), when the platform says
+  so at no cost of its own; an adapter that would have to read the whole screen for it leaves it out.
 - A browser's click, typing or key that takes the tab to another page, or on its way to one, answers that `page`, and
   `open` the page it took the tab to, once it has loaded (one the server answers with an error is open too, its
   `http_status` saying so; only what shows no page of the server's is `not_found`), or with `back` landed on (protocol.schema.json, page): its `url` and `title`, `outside_app`, the

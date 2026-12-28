@@ -507,7 +507,12 @@ defmodule SymphonyElixir.UiAdapterConformance do
       settle!(fn -> read!(session, name).value == "Ada" end, "Name never held the typed text")
       assert found_one(session, %{"role" => "textbox", "name" => "Name"}), "Name was not found by its name once typed into"
       assert found_one(session, %{"role" => "textbox", "name" => "Ada"}) == nil, "Name was found by its typed text as its name"
-      call!(session, "key", %{"key" => "Tab"})
+
+      # An adapter that answers what has the focus names the element that has it.
+      with %{"focused" => focused} <- call!(session, "key", %{"key" => "Tab"}) do
+        assert %{"handle" => handle, "states" => states} = focused, "Tab in Name left the focus on nothing"
+        assert "focused" in states and handle != name.handle, "Tab in Name left the focus on #{inspect(focused)}"
+      end
 
       items = find!(session, %{"test_id" => "items"})
       # Gone is no visible match (ui_wait_for absent): a row in the tree, scrolled out of the list's

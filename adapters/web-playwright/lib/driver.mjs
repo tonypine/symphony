@@ -588,6 +588,16 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     return answered(query.evaluateAll(inPage, model({ mode: "describe_all", limit })));
   }
 
+  // The element that has the keyboard focus, the innermost one where it is in a shadow tree: null when none
+  // has it, undefined when the page does not say.
+  async function focusedElement() {
+    try {
+      return (await describeElements(page.locator("*:focus"))).elements.at(-1) ?? null;
+    } catch {
+      return undefined;
+    }
+  }
+
   // Where a find starts: the page, or the element of the handle it is found within.
   async function scopeOf(within) {
     if (within === undefined) return running();
@@ -1025,7 +1035,10 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
     async key({ key, modifiers = [] }) {
       const { keyboard } = running();
-      return actingOnPage(() => pressKey(keyboard, key, modifiers));
+      const answer = await actingOnPage(() => pressKey(keyboard, key, modifiers));
+      if (openDialog !== null || answer.page) return answer;
+      const focused = await focusedElement();
+      return focused === undefined ? answer : { ...answer, focused };
     },
 
     // A wheel at the target, answering how far the scroll area under it moved once it stopped:

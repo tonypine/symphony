@@ -455,7 +455,15 @@
         "modifiers": { "type": "array", "uniqueItems": true, "description": "control_or_meta is the platform's own shortcut key: Command on a Mac, Control elsewhere.", "items": { "enum": ["shift", "control", "alt", "meta", "control_or_meta"] } }
       }
     },
-    "key_result": { "$ref": "#/definitions/acted" },
+    "key_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "changed": { "type": "boolean", "description": "As in acted." },
+        "page": { "$ref": "#/definitions/page", "description": "As in acted." },
+        "focused": { "anyOf": [{ "$ref": "#/definitions/element" }, { "type": "null" }], "description": "The element that has the keyboard focus after the key, null when none has it. Left out when the adapter does not know, or when the key led to another page or a dialog." }
+      }
+    },
     "scroll_params": {
       "description": "With no target, the page: a web page as a whole, or, where the page itself does not scroll (every native app, a web app laid out to the window), the scroll area at the middle of the window.",
       "oneOf": [

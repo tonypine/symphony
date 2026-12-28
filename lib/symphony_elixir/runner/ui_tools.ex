@@ -3518,7 +3518,8 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_key",
-        "A key press with modifiers. key is one character or a key's name in any usual spelling (space, enter, esc, up, page down, f5, shift alone, Android's back), or a chord such as ctrl+a.",
+        "A key press with modifiers. key is one character or a key's name in any usual spelling (space, enter, esc, up, page down, f5, shift alone, Android's back), or a chord such as ctrl+a. " <>
+          "On a web page it answers focused, the element that has the keyboard focus after it (null: none), so pressing Tab needs no look to see where the focus went.",
         %{"key" => %{"type" => "string"}, "modifiers" => %{"type" => "array", "items" => %{"type" => "string", "enum" => ~w(shift control alt meta)}}},
         [
           "key"

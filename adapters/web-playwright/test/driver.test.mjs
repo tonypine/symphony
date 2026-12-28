@@ -689,9 +689,9 @@ function queriedPlaywright(answers) {
     ...scoped(""),
     locator: (selector) => ({ ...locator(selector), ...scoped(`${selector} > `), locator: (inner) => locator(`${selector} > ${inner}`) }),
   };
-  const context = { setDefaultTimeout: () => {}, newCDPSession: openProtocolSession, on: (_event, listener) => listener(page), newPage: async () => page, close: async () => {} };
+  const context = { setDefaultTimeout: () => {}, newCDPSession: openProtocolSession, on: (_event, listener) => listener(page), newPage: async () => page, pages: () => [page], close: async () => {} };
   const browser = { newBrowserCDPSession: openProtocolSession, newContext: async ({ viewport }) => (viewport === null ? unsized : context), close: async () => {} };
-  return { queries, evaluated, selectors: { setTestIdAttribute: () => {}, register: async () => {} }, chromium: { launch: async () => browser } };
+  return { page, queries, evaluated, selectors: { setTestIdAttribute: () => {}, register: async () => {} }, chromium: { launch: async () => browser } };
 }
 
 const save = { role: "button", name: "Save", test_id: "save", text: "Save", value: null, states: ["enabled", "visible"], frame: { x: 0, y: 0, width: 10, height: 10 }, handle: "0.4" };
@@ -859,4 +859,19 @@ test("an entry whose page does not load is answered with why", async () => {
   const { driver } = await storybookDriver([], { onGoto });
   const { drawn } = await driver.catalog_draw({ width: 600, entries: [{ component: "button", state: "default", appearance: "light" }] });
   assert.equal(drawn[0].error.detail, "http://site.test/iframe.html?id=button--default did not open: net::ERR_CONNECTION_REFUSED");
+});
+
+test("a key answers the element that has the focus after it, null when none has, and nothing the page does not say", async () => {
+  const answers = { "*:focus": [{ ...save, role: "group", name: null, handle: "0.3" }, save] };
+  const playwright = queriedPlaywright(answers);
+  const pressed = [];
+  Object.assign(playwright.page, { keyboard: { press: async (key) => pressed.push(key) }, screenshot: async () => PNG });
+  const driver = await driverWith(playwright);
+  await driver.start({ target: { base_url: "http://app.test" } });
+  assert.equal((await driver.key({ key: "Tab" })).focused, save, "in a shadow tree the innermost element has it");
+  answers["*:focus"] = [];
+  assert.equal((await driver.key({ key: "Tab" })).focused, null);
+  playwright.page.locator = () => ({ evaluateAll: async () => { throw new Error("Execution context was destroyed"); } });
+  assert.ok(!("focused" in (await driver.key({ key: "Enter" }))));
+  assert.deepEqual(pressed, ["Tab", "Tab", "Enter"]);
 });
