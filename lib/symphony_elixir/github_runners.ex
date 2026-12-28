@@ -66,7 +66,7 @@ defmodule SymphonyElixir.GitHubRunners do
   def delivered(delivery, server \\ __MODULE__, repositories \\ nil)
 
   @spec delivered(SymphonyElixir.GitHub.Webhook.delivery(), GenServer.server(), [%{key: String.t(), github: String.t() | nil}] | nil) :: :ok | :ignored
-  def delivered({:job, %{repo: repo, job: job}}, server, repositories) do
+  def delivered({:job, %{repo: repo, job: %{} = job}}, server, repositories) do
     with %{key: key} <- Enum.find(repositories || WebhookSetup.repositories(), &GitHubRepo.same?(&1.github, repo)),
          :ok <- Jobs.record(job, key) do
       wake(server)

@@ -119,4 +119,99 @@ defmodule SymphonyElixir.PrWatch.SnapshotTest do
              ] = checks(rollup)
     end
   end
+
+  describe "a rerun" do
+    # `gallery` failed, and `gate`, which needs it, with it; `skipped` never ran, and `lint` is another workflow's.
+    @failed [
+      {"lint", "COMPLETED", "FAILURE", [workflow: "lint", run: 90, job: 9]},
+      {"build", "COMPLETED", "SUCCESS", [job: 1]},
+      {"gallery", "COMPLETED", "FAILURE", [job: 2, started_at: "2026-11-06T10:00:00Z", completed_at: "2026-11-06T10:14:00Z"]},
+      {"gate", "COMPLETED", "CANCELLED", [job: 3]},
+      {"skipped", "COMPLETED", "SKIPPED", [job: 4]}
+    ]
+
+    defp snapshot(rows, attrs \\ %{}) do
+      checks = rows |> Enum.map(fn {name, status, conclusion, opts} -> run_check(name, status, conclusion, opts) end) |> PullRequest.normalize_checks()
+      @read |> Map.merge(attrs) |> Snapshot.build(%{}, checks, ["gallery"])
+    end
+
+    defp states(snapshot), do: Enum.map(snapshot.checks, &{&1.name, &1.state})
+
+    test "has the failed and cancelled checks of its runs wait, and no other" do
+      rerun = @failed |> snapshot() |> Snapshot.rerun(["100"])
+
+      assert states(rerun) == [{"lint", "failed"}, {"build", "passed"}, {"gallery", "waiting"}, {"gate", "waiting"}, {"skipped", "skipped"}]
+      assert %{started_at: nil, duration_ms: nil, url: nil, required: true} = Enum.find(rerun.checks, &(&1.name == "gallery"))
+      assert Snapshot.rerun(snapshot(@failed), []) == snapshot(@failed)
+    end
+
+    test "keeps the checks GitHub hasn't created again listed as waiting, until their run is over or a newer one reports" do
+      asked = @failed |> snapshot() |> Snapshot.rerun(["100"])
+      created = fn rows -> Enum.take(@failed, 2) ++ rows end
+      gallery = fn status, conclusion -> {"gallery", status, conclusion, [job: 12]} end
+
+      # GitHub's list right after the rerun, before the first job of the new attempt.
+      assert states(Snapshot.keep_unreported(snapshot(created.([])), asked)) ==
+               [{"lint", "failed"}, {"build", "passed"}, {"gallery", "waiting"}, {"gate", "waiting"}]
+
+      # A rerun a person asked for on GitHub: the record still has the first attempt's failure.
+      assert states(Snapshot.keep_unreported(snapshot(created.([gallery.("IN_PROGRESS", nil)])), snapshot(@failed))) ==
+               [{"lint", "failed"}, {"build", "passed"}, {"gallery", "running"}, {"gate", "waiting"}, {"skipped", "waiting"}]
+
+      over = snapshot(created.([gallery.("COMPLETED", "SUCCESS")]))
+      assert Snapshot.keep_unreported(over, snapshot(@failed)) == over
+
+      newer = snapshot([{"build", "QUEUED", nil, [run: 200, job: 20]}])
+      assert Snapshot.keep_unreported(newer, asked) == newer
+    end
+
+    test "keeps nothing of another head, of a finished pull request, or of a record without its runs" do
+      asked = @failed |> snapshot() |> Snapshot.rerun(["100"])
+      listed = snapshot(Enum.take(@failed, 2))
+
+      assert Snapshot.keep_unreported(listed, nil) == listed
+      assert Snapshot.keep_unreported(listed, %{asked | head_sha: "def456"}) == listed
+      assert Snapshot.keep_unreported(%{listed | state: "merged"}, asked) == %{listed | state: "merged"}
+      assert Snapshot.keep_unreported(listed, %{asked | checks: Enum.map(asked.checks, &Map.drop(&1, [:run_id, :job_id]))}) == listed
+    end
+  end
+
+  describe "put_check/2" do
+    defp said(name, status, conclusion \\ nil, opts \\ []) do
+      [check] = PullRequest.normalize_checks([run_check(name, status, conclusion, opts)])
+      check
+    end
+
+    test "takes a job's newer state on its row, and adds a check the list hasn't" do
+      snapshot = snapshot([{"build", "QUEUED", nil, [job: 1]}, {"gallery", "COMPLETED", "FAILURE", [job: 2]}])
+
+      after_messages =
+        snapshot
+        |> Snapshot.put_check(said("build", "IN_PROGRESS", nil, job: 1, started_at: "2026-11-06T10:00:00Z"))
+        |> Snapshot.put_check(said("gallery", "QUEUED", nil, job: 12))
+        |> Snapshot.put_check(said("gate", "QUEUED", nil, job: 13))
+
+      assert [
+               %{name: "build", state: "running", started_at: ~U[2026-11-06 10:00:00Z], required: false},
+               %{name: "gallery", state: "waiting", required: true},
+               %{name: "gate", state: "waiting", required: nil}
+             ] = after_messages.checks
+
+      assert Snapshot.lists?(after_messages, said("gate", "QUEUED"))
+      refute Snapshot.lists?(after_messages, said("gate", "QUEUED", nil, workflow: "other"))
+    end
+
+    test "a message that comes late changes nothing" do
+      snapshot = snapshot([{"build", "COMPLETED", "SUCCESS", [job: 11]}, {"gallery", "IN_PROGRESS", nil, [job: 12]}])
+
+      for late <- [
+            said("build", "IN_PROGRESS", nil, job: 11),
+            said("build", "COMPLETED", "FAILURE", job: 1),
+            said("gallery", "QUEUED", nil, job: 12),
+            said("gallery", "COMPLETED", "FAILURE", run: 90, job: 99)
+          ] do
+        assert Snapshot.put_check(snapshot, late) == snapshot
+      end
+    end
+  end
 end

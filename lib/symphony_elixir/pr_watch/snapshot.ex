@@ -2,7 +2,9 @@ defmodule SymphonyElixir.PrWatch.Snapshot do
   @moduledoc """
   What the ticket read serves of a pull request, as the PR and CI watcher last read it
   (`SymphonyElixir.PrWatch.Fetch.read/2`): no read of its own, so it changes when the watcher reads,
-  on the same triggers. The watcher writes it on the ticket's record (`TicketState.pull_request`),
+  on the same triggers. Its checks change sooner than that: with a rerun Symphony asks for
+  (`rerun/2`), and with GitHub's message that a job was queued, started or ended (`put_check/2`). The
+  watcher writes it on the ticket's record (`TicketState.pull_request`),
   which keeps it once the watch ends. `SymphonyElixirWeb.PullRequestPayload` serves it; its shape is
   in `docs/control-api.md`.
 
@@ -15,16 +17,28 @@ defmodule SymphonyElixir.PrWatch.Snapshot do
   GitHub says no more than `CANCELLED` of a job that never got a runner, and the watcher counts every
   such check as one (`docs/pr-ci-decisions.md`): it is rerun and never takes a fix run, so it never
   reads as failed.
+
+  GitHub drops the checks of a rerun from its list until the new attempt creates them, one by one as
+  the jobs they need end. A check of the same head that waits for that stays listed as `waiting`
+  (`keep_unreported/2`).
   """
 
   alias SymphonyElixir.GitHub.PullRequest
 
+  # The states of a check that is still to end, in the order it goes through them.
+  @open_states ["waiting", "running"]
+  # The states GitHub's rerun of a run's failed jobs starts again.
+  @rerun_states ["failed", "cancelled_no_machine"]
+
   @typedoc """
   One check: its workflow (nil for a status from outside GitHub Actions), name, state, when it
   started, how long it took once it finished, its log, and whether the base requires it (nil when the
-  watcher doesn't know the base's required checks).
+  watcher doesn't know the base's required checks); with the workflow run and the job that report it,
+  which a record kept by an earlier release has not, no job while it waits for a new attempt.
   """
   @type check :: %{
+          optional(:run_id) => String.t() | nil,
+          optional(:job_id) => pos_integer() | nil,
           workflow: String.t() | nil,
           name: String.t() | nil,
           state: String.t(),
@@ -75,6 +89,71 @@ defmodule SymphonyElixir.PrWatch.Snapshot do
     }
   end
 
+  @doc """
+  The snapshot once GitHub was asked to run the failed jobs of `run_ids` again: their failed and
+  cancelled checks wait for the new attempt.
+  """
+  @spec rerun(t(), [String.t()]) :: t()
+  def rerun(snapshot, run_ids) do
+    checks =
+      for check <- snapshot.checks do
+        if Map.get(check, :run_id) in run_ids and check.state in @rerun_states, do: awaiting_attempt(check), else: check
+      end
+
+    %{snapshot | checks: checks}
+  end
+
+  @doc """
+  The snapshot of an open pull request with the checks `previous`, the last one of the same head,
+  lists and this one no longer does, while their workflow run is still to report them: one that
+  waited already, or one of a run with a check still to end. A newer run of the workflow ends the
+  wait.
+  """
+  @spec keep_unreported(t(), t() | nil) :: t()
+  def keep_unreported(%{state: "open", head_sha: head} = snapshot, %{head_sha: head, checks: previous}) when is_binary(head) do
+    listed = MapSet.new(snapshot.checks, &key/1)
+    unreported = Enum.filter(previous, &(key(&1) not in listed and unreported?(&1, snapshot.checks)))
+    %{snapshot | checks: snapshot.checks ++ Enum.map(unreported, &awaiting_attempt/1)}
+  end
+
+  def keep_unreported(snapshot, _previous), do: snapshot
+
+  defp unreported?(%{run_id: "" <> run_id} = check, listed) do
+    of_run = Enum.filter(listed, &(&1.run_id == run_id))
+    superseded? = Enum.any?(listed, &(&1.workflow == check.workflow and run_number(&1.run_id) > run_number(run_id)))
+    not superseded? and Enum.any?([check | of_run], &(&1.state in @open_states))
+  end
+
+  defp unreported?(_check, _listed), do: false
+
+  defp awaiting_attempt(check), do: %{check | state: "waiting", started_at: nil, duration_ms: nil, url: nil, job_id: nil}
+
+  @doc """
+  The snapshot with what GitHub's message says of `check`: its row, or a new one. A message comes late
+  or out of order, so a row only goes forward: an earlier job's, or an earlier state of the same job,
+  changes nothing.
+  """
+  @spec put_check(t(), PullRequest.ci_check()) :: t()
+  def put_check(snapshot, check) do
+    said = check(check, nil)
+
+    if lists?(snapshot, check),
+      do: %{snapshot | checks: Enum.map(snapshot.checks, &if(key(&1) == key(said), do: later(&1, said), else: &1))},
+      else: %{snapshot | checks: snapshot.checks ++ [said]}
+  end
+
+  @doc "Whether the snapshot lists `check`, from any run of its workflow."
+  @spec lists?(t(), PullRequest.ci_check()) :: boolean()
+  def lists?(snapshot, check), do: Enum.any?(snapshot.checks, &(key(&1) == {check.workflow_name, check.name}))
+
+  defp later(row, said), do: if(progress(said) >= progress(row), do: %{said | required: row.required}, else: row)
+
+  defp progress(row) do
+    {run_number(Map.get(row, :run_id)), Map.get(row, :job_id) || 0, Enum.find_index(@open_states, &(&1 == row.state)) || length(@open_states)}
+  end
+
+  defp key(row), do: {row.workflow, row.name}
+
   # Each check of a workflow once, from its newest run, in the order GitHub lists them.
   defp newest(checks) do
     key = &{&1.workflow_name, &1.name}
@@ -97,7 +176,9 @@ defmodule SymphonyElixir.PrWatch.Snapshot do
       started_at: check.started_at,
       duration_ms: duration_ms(check),
       url: check.details_url,
-      required: if(is_list(required), do: check.name in required)
+      required: if(is_list(required), do: check.name in required),
+      run_id: check.run_id,
+      job_id: check.job_id
     }
   end
 

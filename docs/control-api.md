@@ -319,7 +319,9 @@ The ticket's pull request and its checks, for the Pull request panel (facts 9 an
 of its own: the PR and CI watcher keeps what its one read of the PR says
 (`SymphonyElixir.PrWatch.Snapshot`) on the ticket's record, so it changes on the watcher's triggers
 (a webhook delivery's confirm read, the timed poll, Check Now) and it stays once the watch ends: a
-merged ticket still reads its PR.
+merged ticket still reads its PR. Its `checks` change sooner: a check reads `waiting` from the moment
+Symphony asks GitHub to run it again, and `running`, `passed` or `failed` from GitHub's message that its
+job started or ended.
 
 ```json
 {
@@ -385,7 +387,8 @@ merged ticket still reads its PR.
 
 Each check is the newest run of that name in its workflow: the watcher's dedupe has already dropped
 superseded runs and earlier attempts, and a check every run of the workflow left cancelled is listed
-once.
+once. A check that waits for its run's new attempt stays listed as `waiting`, though GitHub's own list
+drops it until the attempt creates it.
 
 | Field | What it holds |
 | --- | --- |

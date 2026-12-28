@@ -10,10 +10,12 @@ defmodule SymphonyElixir.PrWatch.IngestTest do
   import SymphonyElixir.PrWatchParity,
     only: [check_failed: 2, check_passed: 2, synchronize: 2, merged: 1, push: 0, push: 1, red: 0]
 
+  alias SymphonyElixir.GitHub.PullRequest
   alias SymphonyElixir.GitHub.Repo, as: GitHubRepo
+  alias SymphonyElixir.GitHub.Webhook
   alias SymphonyElixir.Pauses
   alias SymphonyElixir.PrDecision.Facts
-  alias SymphonyElixir.PrWatch.{Health, Ingest, Release, Repo}
+  alias SymphonyElixir.PrWatch.{Health, Ingest, Release, Repo, Snapshot}
   alias SymphonyElixir.PrWatchParity, as: Parity
   alias SymphonyElixir.TicketPullRequest
 
@@ -96,6 +98,42 @@ defmodule SymphonyElixir.PrWatch.IngestTest do
     pid
   end
 
+  # What GitHub says of `name`, a job of run 100 on GitHub's own runner, on ticket 1's head.
+  defp job(name, id, status, attrs \\ %{}) do
+    said = %{
+      "id" => id,
+      "run_id" => 100,
+      "run_attempt" => 2,
+      "workflow_name" => "ci",
+      "name" => name,
+      "html_url" => "#{@repo_url}/actions/runs/100/job/#{id}",
+      "labels" => ["ubuntu-latest"],
+      "head_sha" => "head-1-1",
+      "status" => status,
+      "conclusion" => nil,
+      "started_at" => "2026-11-06T10:00:00Z",
+      "completed_at" => nil
+    }
+
+    payload = %{"action" => status, "workflow_job" => Map.merge(said, attrs), "repository" => %{"full_name" => "acme/app"}}
+    Webhook.parse("workflow_job", payload, ["workflow_job"])
+  end
+
+  # The read of ticket 1's PR whose run 100 has `checks`, `{name, status, conclusion, job_id}`, beside `attrs`.
+  defp read_with(checks, attrs \\ []) do
+    rollup =
+      for {name, status, conclusion, id} <- checks do
+        %{"name" => name, "status" => status, "conclusion" => conclusion, "workflowName" => "ci", "detailsUrl" => "#{@repo_url}/actions/runs/100/job/#{id}"}
+      end
+
+    checks = PullRequest.normalize_checks(rollup)
+    failed = for check <- checks, check.conclusion == "FAILURE", do: check
+    read = Map.merge(Parity.read("1"), %{failed_checks: failed, failing_check: failed != [] and hd(failed).name, check_names: Enum.map(checks, & &1.name)})
+    Map.merge(Map.new(attrs), Map.put(Map.take(read, [:failed_checks, :failing_check, :check_names]), :pull_request, Snapshot.build(read, %{}, checks, nil)))
+  end
+
+  defp check_states, do: Map.new(RunStore.get_ticket_state(Parity.issue_id("1")).pull_request.checks, &{&1.name, &1.state})
+
   defp health, do: Health.load(RunStore, @repo_key)
   defp next_tick_ms(pid), do: elem(Repo.poll(pid), 1).next_tick_ms
 
@@ -145,6 +183,28 @@ defmodule SymphonyElixir.PrWatch.IngestTest do
       refute Ingest.names?({:push, %{repo_url: "https://github.com/acme/other", ref: "main", head_sha: nil}}, watch())
       refute Ingest.names?(push(), watch(facts: %{watch().facts | pr: :merged}))
       refute Ingest.names?(synchronize("1", "head-9"), watch(pr_url: nil))
+    end
+
+    test "a job's message changes its check in the list of its head, and has the PR read again only where it may say more" do
+      %{pull_request: pull_request} = read_with([{"specs", "QUEUED", nil, 1}])
+      running = watch(head_sha: "head-1-1", pull_request: pull_request)
+      started = job("specs", 1, "in_progress")
+
+      assert Ingest.names?(started, running)
+      refute Ingest.names?(started, watch())
+      assert %{facts: facts, pull_request: %{checks: [%{name: "specs", state: "running"}]}} = Ingest.patch(started, running)
+      assert facts == running.facts
+
+      refute Ingest.confirms?(started, running)
+      assert Ingest.confirms?(job("lint", 2, "queued"), running)
+      assert Ingest.confirms?(started, %{running | facts: %{facts | ci: :red}})
+      assert Ingest.confirms?(started, %{running | pull_request: %{pull_request | head_sha: "head-1-0"}})
+      assert Ingest.confirms?(started, %{running | pull_request: nil})
+      assert Ingest.confirms?(push(), running)
+
+      # A list of another head, or none yet, is left to the read.
+      for other <- [%{pull_request | head_sha: "head-1-0"}, nil], do: assert(%{pull_request: ^other} = Ingest.patch(started, %{running | pull_request: other}))
+      refute Ingest.names?({:job, %{repo: "acme/app", job: nil, head_sha: "head-1-1", check: nil}}, running)
     end
 
     test "a push, or a PR that closed by merging, moved its base" do
@@ -326,6 +386,39 @@ defmodule SymphonyElixir.PrWatch.IngestTest do
       assert read_at == Parity.now()
       assert %{source: :poll} = Parity.watch("2")
       assert %{deliveries: 2, results_via_webhook: 1} = health()
+    end
+
+    test "a rerun shows on the PR's checks from the moment Symphony asks for it, and each job as GitHub says it queued, started and ended" do
+      failed = [{"specs", "COMPLETED", "SUCCESS", 1}, {"gallery", "COMPLETED", "FAILURE", 2}, {"gate", "COMPLETED", "FAILURE", 3}]
+      pid = started!([{"1", "Merging", read_with(failed, ci: :red)}])
+
+      assert %{decision: %{rule: "R22", kind: :rerun_failed}} = Parity.watch("1")
+      assert check_states() == %{"specs" => "passed", "gallery" => "waiting", "gate" => "waiting"}
+
+      # GitHub's list has only the first attempt's passed check until the new attempt's first job.
+      Parity.change!([{"1", read_with(Enum.take(failed, 1), ci: :green)}])
+
+      say = fn delivery ->
+        :ok = Ingest.deliver(delivery, @repo_url, watchers: [pid])
+        _state = :sys.get_state(pid)
+      end
+
+      say.(job("gallery", 12, "queued"))
+      assert_received {:pr_watch_timer, :confirm, 3_000}
+      Parity.advance!(3_000)
+      send(pid, :confirm)
+      _state = :sys.get_state(pid)
+      assert %{facts: %{ci: :pending}} = Parity.watch("1")
+      assert check_states() == %{"specs" => "passed", "gallery" => "waiting", "gate" => "waiting"}
+
+      # The rest needs no read of GitHub: each message says all of its row.
+      say.(job("gallery", 12, "in_progress"))
+      assert check_states()["gallery"] == "running"
+      say.(job("gallery", 12, "completed", %{"conclusion" => "success", "completed_at" => "2026-11-06T10:14:00Z"}))
+      say.(job("gate", 13, "queued"))
+      assert check_states() == %{"specs" => "passed", "gallery" => "passed", "gate" => "waiting"}
+      assert %{duration_ms: 840_000} = Enum.find(RunStore.get_ticket_state(Parity.issue_id("1")).pull_request.checks, &(&1.name == "gallery"))
+      refute_received {:pr_watch_timer, :confirm, _delay}
     end
 
     test "a merge brings forward a confirm read waiting on a burst; a later delivery leaves it (TP-1305)" do

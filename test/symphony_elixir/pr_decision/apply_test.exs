@@ -192,7 +192,7 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
 
     test "an action already applied to the head in this stay is not applied again" do
       applied = [%{head_sha: "head-1", rule: "R22", kind: :rerun_failed, at: @now}]
-      assert %{outcome: :recorded, applied: ^applied} = Apply.apply(action("R22", :rerun_failed), ctx(:code_review, applied: applied))
+      assert %{outcome: :recorded, applied: ^applied, rerun_ids: []} = Apply.apply(action("R22", :rerun_failed), ctx(:code_review, applied: applied))
       refute_received {:rerun_failed, _run_id, _opts}
 
       assert Apply.applied?(applied, "R22", "head-1")
@@ -205,7 +205,7 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
     test "reruns the failed runs of the head once (R22), and records the checks it reran" do
       checks = [%{name: "specs", run_id: "11"}, %{name: "lint", run_id: "11"}, %{name: "dialyzer", run_id: "12"}, %{name: "x", run_id: nil}]
 
-      assert %{outcome: :applied, attempts: attempts, applied: [%{rule: "R22", head_sha: "head-1"}]} =
+      assert %{outcome: :applied, attempts: attempts, applied: [%{rule: "R22", head_sha: "head-1"}], rerun_ids: ["11", "12"]} =
                Apply.apply(action("R22", :rerun_failed), ctx(:code_review, read: read(failed_checks: checks)))
 
       assert_received {:rerun_failed, "11", [repo: "acme/app"]}
@@ -226,7 +226,7 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
 
     test "a cancelled run's rerun (U2) spends nothing, and a head with no run id has nothing to rerun" do
       cancelled = read(failed_checks: [%{name: "specs", run_id: "11", job_id: 101, workflow_name: "ci", conclusion: "CANCELLED"}])
-      assert %{outcome: :applied, attempts: attempts} = Apply.apply(action("U2", :rerun_failed), ctx(:qa, read: cancelled))
+      assert %{outcome: :applied, attempts: attempts, rerun_ids: ["11"]} = Apply.apply(action("U2", :rerun_failed), ctx(:qa, read: cancelled))
       assert_received {:rerun_failed, "11", [repo: "acme/app"]}
       assert %{attempts | cancels: nil} == Attempts.new()
       assert attempts.reruns == %{}
