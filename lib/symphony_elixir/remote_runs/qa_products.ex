@@ -80,8 +80,12 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
   @spec tools_on(atom()) :: [String.t()]
   def tools_on(platform) do
     case Registry.default_for(Atom.to_string(platform)) do
-      {:ok, %{name: adapter}} -> UiTools.tool_names() -- for(%{tool: tool, status: :unsupported} <- gaps(adapter), do: tool)
-      {:error, :unknown_adapter} -> []
+      {:ok, %{name: adapter}} ->
+        unsupported = for %{tool: tool, status: :unsupported} <- gaps(adapter), do: tool
+        UiTools.tool_names() -- unsupported
+
+      {:error, :unknown_adapter} ->
+        []
     end
   end
 
