@@ -331,7 +331,8 @@ defmodule SymphonyElixir.GitHub.CiLogTest do
       no_log = {"<Error><Code>BlobNotFound</Code></Error>gh: HTTP 404", 1}
       running = %{["api", "repos/acme/app/actions/jobs/201"] => json(test_job(%{"conclusion" => nil})), @log => no_log}
       assert {:error, {:ci_log_unavailable, "201", :job_not_ended} = reason} = read({:job, "201"}, [failed_only: false], running)
-      assert CiRefusal.sentence(reason) == "The log of job 201 could not be read. The job has not ended, and GitHub gives a job's log once it has."
+      sentence = CiRefusal.sentence(reason)
+      assert sentence == "The log of job 201 could not be read. The job has not ended, and GitHub gives a job's log once it has."
     end
 
     test "annotations that cannot be read are left out" do
