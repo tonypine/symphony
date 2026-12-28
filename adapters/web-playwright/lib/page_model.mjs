@@ -219,6 +219,13 @@ export function inPage(element, { mode, attribute, document: number, within = nu
     return cutTo({ left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }, onPage) ? state : null;
   }
 
+  // A control the page draws nowhere is in view where its label is, as a click on it goes to the label: a radio
+  // or a checkbox kept for the keyboard and drawn as the label around it.
+  function viewStateOfLabels(node) {
+    const states = Array.from(node.labels ?? [], viewStateOf);
+    return states.includes("visible") ? "visible" : (states.find(Boolean) ?? null);
+  }
+
   function statesOf(node) {
     const states = [];
     if (!node.disabled && node.getAttribute("aria-disabled") !== "true") states.push("enabled");
@@ -227,7 +234,7 @@ export function inPage(element, { mode, attribute, document: number, within = nu
     if (document.activeElement === node) states.push("focused");
     if (node.getAttribute("aria-expanded") === "true" || (node.tagName === "DETAILS" && node.open)) states.push("expanded");
     if (node.checked === true || node.getAttribute("aria-checked") === "true") states.push("checked");
-    const viewState = viewStateOf(node);
+    const viewState = viewStateOf(node) ?? viewStateOfLabels(node);
     if (viewState) states.push(viewState);
     return states;
   }

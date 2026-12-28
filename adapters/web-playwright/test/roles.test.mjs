@@ -281,6 +281,20 @@ test("the item a page marks as the current one is current, not selected", async 
   assert.deepEqual(states, { page: ["current"], other: [], not: [], empty: [], tab: ["selected"] });
 });
 
+test("a control drawn as its label is in view where the label is", async (t) => {
+  const clipped = "position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); margin: -1px; border: 0; padding: 0";
+  const radio = (id, hiding, label = "") => `<label style="display: block; height: 20px; ${label}"><span style="${hiding}"><input type="radio" name="layout" data-cy="${id}"></span>${id}</label>`;
+  const driver = await startedOn(
+    t,
+    `<!doctype html><html><body style="margin: 0">${radio("pair", clipped)}${radio("wide", "display: none")}${radio("left-out", clipped, "display: none")}
+<input type="radio" data-cy="unlabelled" style="display: none"><div style="height: 4000px"></div>${radio("low", "display: none")}</body></html>`,
+  );
+  const stateOf = async (id) => (await driver.find({ test_id: id })).elements[0].states.filter((state) => /visible|out_of_view/.test(state)).join();
+  const states = {};
+  for (const id of ["pair", "wide", "left-out", "unlabelled", "low"]) states[id] = await stateOf(id);
+  assert.deepEqual(states, { pair: "visible", wide: "visible", "left-out": "", unlabelled: "", low: "out_of_view" });
+});
+
 test("what a scroll would bring into view is out_of_view, and what no scroll reaches is hidden", async (t) => {
   const at = (id, style, inner = id) => `<div data-cy="${id}" style="${style}">${inner}</div>`;
   const driver = await startedOn(

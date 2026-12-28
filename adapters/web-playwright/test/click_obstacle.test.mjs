@@ -211,9 +211,9 @@ test("a click on a hidden radio or file input whose label is shown is made on th
   const driver = await started(t, SWITCHES);
   const { tree } = await driver.look({ target: "window" });
   const looked = tree.children.flatMap(({ children }) => children).find(({ name }) => name === "Invisible");
-  assert.deepEqual([looked.role, looked.states], ["other", ["enabled"]]);
+  assert.deepEqual([looked.role, looked.states], ["other", ["enabled", "visible"]]);
   await driver.click({ target: { handle: looked.handle } });
-  assert.deepEqual((await driver.read({ handle: looked.handle })).element.states, ["enabled", "checked"]);
+  assert.deepEqual((await driver.read({ handle: looked.handle })).element.states, ["enabled", "checked", "visible"]);
 
   await driver.click({ target: { handle: (await driver.find({ role: "switch", name: "Undrawn" })).elements[0].handle } });
   assert.equal(await isChecked(driver, "undrawn"), true);

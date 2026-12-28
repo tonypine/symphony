@@ -110,7 +110,8 @@ to `registry.yml`.
   images in the window to load before its picture: a page loads one marked lazy only once it is scrolled near.
 - An element's states say whether it is in view (`visible`) or shown and scrolled out of it (`out_of_view`), where the
   platform tells that from hidden: web and macOS by what cuts it off, a scroll area or something that does not scroll;
-  Android only says it is not displayed, so an element says neither. A wait takes both as shown.
+  Android only says it is not displayed, so an element says neither. A wait takes both as shown. A control the web
+  draws nowhere, a radio or a checkbox drawn as its label, says what its label is, since that is where it is clicked.
 - `current` is `aria-current` alone (a navigation's link to the open page): web-playwright says it, and the other
   platforms, which have nothing like it, never do. What a native app marks as picked is `selected`.
 - `x` and `y` are a position everywhere but in a scroll's `by` and `moved`, its distances.
