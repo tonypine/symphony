@@ -425,14 +425,28 @@ func TestARefusedTokenEndsStartAndAnUnreachableChannelIsRetried(t *testing.T) {
 func TestRunPassesUntilItsContextEnds(t *testing.T) {
 	fake := &symphony{manifest: oneProject}
 	a, _ := setup(t, fake, &docker{ps: `{"Service":"redis","State":"running","Health":"healthy"}`})
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Millisecond)
+	runUntilReported(t, a, fake, 3)
+}
+
+// runUntilReported runs a until fake has count reports, then ends it by its context.
+func runUntilReported(t *testing.T, a *Agent, fake *symphony, count int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := a.Run(ctx); err != nil {
+	ended := make(chan error, 1)
+	go func() { ended <- a.Run(ctx) }()
+	for reports := 0; reports < count && ctx.Err() == nil; time.Sleep(time.Millisecond) {
+		fake.mu.Lock()
+		reports = len(fake.reports)
+		fake.mu.Unlock()
+	}
+	cancel()
+	if err := <-ended; err != nil {
 		t.Fatal(err)
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	if len(fake.reports) < 3 {
+	if len(fake.reports) < count {
 		t.Fatalf("reports = %d", len(fake.reports))
 	}
 }
@@ -476,17 +490,10 @@ func TestAHostWithAServiceStartingIsPassedOverAgainSoon(t *testing.T) {
 func TestRunKeepsReportingWhileAnApplyWaits(t *testing.T) {
 	fake := &symphony{manifest: oneProject}
 	a, _ := setup(t, fake, &docker{hold: make(chan struct{})})
-	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
-	defer cancel()
-	if err := a.Run(ctx); err != nil {
-		t.Fatal(err)
-	}
+	// The pass reported applying once and never ended; the heartbeat kept the host heard.
+	runUntilReported(t, a, fake, 3)
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	// The pass reported applying once and never ended; the heartbeat kept the host heard.
-	if len(fake.reports) < 3 {
-		t.Fatalf("reports = %d", len(fake.reports))
-	}
 	for _, report := range fake.reports {
 		if report.Status != "applying" || report.HostManifestID != "hmf_1" {
 			t.Fatalf("report = %+v", report)
@@ -740,17 +747,32 @@ func cachedRunner(t *testing.T) *runnerrelease.Cache {
 	return cache
 }
 
+type writerFunc func([]byte) (int, error)
+
+func (write writerFunc) Write(line []byte) (int, error) { return write(line) }
+
 func TestWithoutSandboxesEveryCommandIsRefusedAndNotAcked(t *testing.T) {
 	fake := &symphony{manifest: oneProject, commands: twoCommands}
 	a, logs := setup(t, fake, &docker{ps: `{"Service":"redis","State":"running","Health":"healthy"}`})
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	// Refused a second time, the first command was kept and not acked in between.
+	refusals := 0
+	a.Log.SetOutput(writerFunc(func(line []byte) (int, error) {
+		if strings.Contains(string(line), "command 41 (run.start, run run-1) refused") {
+			refusals++
+		}
+		if refusals == 2 {
+			cancel()
+		}
+		return logs.Write(line)
+	}))
 	if err := a.Run(ctx); err != nil {
 		t.Fatal(err)
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	if len(fake.acks) != 0 || !strings.Contains(logs.String(), "command 41 (run.start, run run-1) refused: this host has no sandbox driver") {
+	if len(fake.acks) != 0 || refusals != 2 || !strings.Contains(logs.String(), "refused: this host has no sandbox driver") {
 		t.Fatalf("acks %v logs %q", fake.acks, logs.String())
 	}
 }
