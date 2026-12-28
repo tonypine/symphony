@@ -46,6 +46,9 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   (`SymphonyElixir.TicketJourney.unproved_note/1`), told while the agent's turn can still settle them.
   Nothing is refused for it: that step is what holds the handoff.
 
+  A `step.started` of a step the run has open already records nothing: the answer is the event of its
+  start, with a `note` that says so.
+
   Nothing is accepted and then dropped: every payload field is stored on the event, every file of
   `artifacts` is kept as one of its artifacts, and anything else is refused, an argument the tool
   does not take by `SymphonyElixir.Codex.DynamicTool`. A payload naming `artifacts` or `parent`, the
@@ -136,7 +139,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
         "name" => "ticket_record",
         "description" =>
           "Record an event on the current ticket's history. A run records `finding.resolved` (an open or reopened finding it fixed, by `finding_id`; Symphony fills the head that fixes it), " <>
-            "a delegated step's `step.started` and `step.completed` (`outcome` `passed`, `failed` with the step it `returns_to`, `paused` with the `question_id` it waits on, or `skipped` with a `reason`; Symphony records machine and orchestrated steps), " <>
+            "a delegated step's `step.completed` (`outcome` `passed`, `failed` with the step it `returns_to`, `paused` with the `question_id` it waits on, or `skipped` with a `reason`; Symphony records every step's start, and machine and orchestrated steps whole), " <>
             "`evidence` (with an optional `proof`: the walkthrough `step` number and the `tests` that prove it; its measured values as `measures`, each a `measure`; " <>
             "and for a QA step the `step` it walked with its answer as `result`, a `step_answer`), " <>
             "`tests.ran` (`{{tool:run_tests}}` records its own; a run that ran tests another way: how many `passed` and `failed`, as numbers it states, never pasted output), `checklist.answered`, " <>
@@ -362,6 +365,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
          :ok <- items_hold_handoff(type, payload, stored, run_kind),
          :ok <- missing_pull_request_holds_handoff(type, payload, ticket, context, opts),
          :ok <- proof_test(type, payload, context),
+         :ok <- not_started_yet(type, payload, args, stored, context),
          {:ok, parent} <- parent(type, Map.get(args, "parent"), stored),
          {:ok, sources} <- sources(type, Map.get(args, "artifacts"), context),
          {:ok, artifact_ids} <- ingest(type, sources, ticket, context),
@@ -373,8 +377,32 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
              artifacts: artifact_ids
            ) do
       {:ok, Map.merge(%{"event" => event_json(event)}, recorded_note(type, payload, ticket, context))}
+    else
+      {:already_started, started} ->
+        {:ok, %{"event" => event_json(started), "note" => "The step had started already: this is its start, and nothing was recorded again."}}
+
+      refused ->
+        refused
     end
   end
+
+  # Symphony records a step's start when it hands the step to the agent. The start of a step the run
+  # has open is that one start: recorded again, it would open a second step on the ticket and begin a
+  # new round of the `code` step (`SymphonyElixir.AgentTools.CodeStep`). A start with files or a
+  # parent of its own is recorded, so nothing given is dropped.
+  defp not_started_yet("step.started", %{step_id: step_id}, args, stored, context) do
+    run_id = Map.get(context, :run_id)
+    bare? = Map.get(args, "artifacts") in [nil, []] and is_nil(Map.get(args, "parent"))
+
+    newest =
+      stored
+      |> Enum.filter(&(&1.type in ["step.started", "step.completed"] and &1.run_id == run_id and &1.payload.step_id == step_id))
+      |> Enum.max_by(& &1.seq, fn -> nil end)
+
+    if bare? and match?(%{type: "step.started"}, newest), do: {:already_started, newest}, else: :ok
+  end
+
+  defp not_started_yet(_type, _payload, _args, _stored, _context), do: :ok
 
   # A proof is recorded once per check and head (`SymphonyElixir.TicketChecks.prove/4`).
   defp write(ticket, "check.proved", payload, opts), do: TicketChecks.prove(ticket.repo_key, ticket.issue_id, payload, opts)

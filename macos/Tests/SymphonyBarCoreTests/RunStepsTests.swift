@@ -226,6 +226,26 @@ final class RunStepsTests: XCTestCase {
         XCTAssertNil(started.steps.first?.reason)
     }
 
+    func testAStepStartedAgainWhileItIsOpenIsOneStepFromItsFirstStart() {
+        func event(_ id: String, _ type: String, _ at: String, _ payload: TicketEventsPayload.Payload) -> TicketEventsPayload.Event {
+            TicketEventsPayload.Event(id: id, seq: nil, at: at, type: type, runID: "r", parent: nil, actor: nil, summary: nil, payload: payload, artifacts: [])
+        }
+        let events = [
+            event("1", "step.started", "2026-10-07T10:00:00Z", .init(stepID: "code", title: "Write the code")),
+            event("2", "step.started", "2026-10-07T10:04:00Z", .init(stepID: "code", title: "Write the code")),
+        ]
+        let live = RunGroupModel.group(TicketEventsPayload.Run(runID: "r", status: "running"), events: events, reference: reference)
+        XCTAssertEqual(live.steps.map(\.title), ["Write the code"])
+        XCTAssertEqual(live.steps.map(\.state), [.current])
+
+        let ended = RunGroupModel.group(
+            TicketEventsPayload.Run(runID: "r", status: "ended", exit: "handoff"),
+            events: events + [event("3", "step.completed", "2026-10-07T10:10:00Z", .init(outcome: "passed", stepID: "code"))], reference: reference
+        )
+        XCTAssertEqual(ended.steps.map(\.state), [.done])
+        XCTAssertEqual(ended.steps.first?.durationSeconds, 600)
+    }
+
     func testAStepARunEndedInFailedThereAndARepeatedStepIsNumbered() {
         func event(_ id: String, _ type: String, _ at: String, _ payload: TicketEventsPayload.Payload) -> TicketEventsPayload.Event {
             TicketEventsPayload.Event(id: id, seq: nil, at: at, type: type, runID: "r", parent: nil, actor: nil, summary: nil, payload: payload, artifacts: [])

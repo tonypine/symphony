@@ -752,7 +752,7 @@ public struct RunGroupModel: Equatable, Identifiable {
         return spans.filter { $0.value.start <= at }.keys.max()
     }
 
-    /// The run's steps top to bottom: each `step.started` opens one, its `step.completed` ends it; a step completed
+    /// The run's steps top to bottom: each `step.started` opens one, unless that step is open already; its `step.completed` ends it; a step completed
     /// without a start (skipped) is one of its own. A step a run that ended left open failed in it.
     static func steps(_ events: [TicketEventsPayload.Event], live: Bool, runNow: RunNow?, reference: Date) -> [RunStep] {
         stepsAndSpans(events, live: live, runNow: runNow, reference: reference).steps
@@ -867,6 +867,8 @@ public struct RunGroupModel: Equatable, Identifiable {
             }
             guard let stepID = event.payload.stepID?.trimmingWhitespace().nonEmpty else { continue }
             if event.type == "step.started" {
+                // A start of the step the run is on already is the same step, recorded twice.
+                if steps.contains(where: { $0.stepID == stepID && $0.state == .current }) { continue }
                 _ = begin(stepID, title: event.payload.title, at: at)
                 continue
             }

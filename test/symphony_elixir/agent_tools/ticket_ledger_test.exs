@@ -327,6 +327,30 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       assert {false, %{"error" => %{"reason" => "invalid_payload"}}} = call("ticket_record", %{"type" => "step.completed", "payload" => failed}, session(ctx))
     end
 
+    # MA-93: Symphony recorded the step's start, the agent recorded it again, and the ticket showed the step twice.
+    test "the start of a step the run has open is not recorded again: the answer is the start it has", ctx do
+      step = %{"step_id" => "code", "title" => "Write the code", "mode" => "delegated"}
+      start = fn args -> call("ticket_record", Map.merge(%{"type" => "step.started", "payload" => step}, args), session(ctx)) end
+      starts = fn -> Enum.count(RunStore.list_ticket_events(@issue_id, []), &(&1.type == "step.started")) end
+
+      record!("step.started", %{step_id: "code", title: "Write the code", mode: "delegated"}, actor: {:agent, "run-0", "rework"})
+      %{id: own} = record!("step.started", %{step_id: "code", title: "Write the code", mode: "delegated"}, actor: :machine, run_id: "run-1")
+
+      assert {true, %{"event" => %{"id" => ^own}, "note" => note}} = start.(%{})
+      assert note =~ "started already"
+      assert starts.() == 2
+
+      # With a parent of its own it says something more, so it is recorded.
+      assert {true, %{"event" => %{"parent" => ^own}}} = start.(%{"parent" => own})
+      assert starts.() == 3
+
+      # Once the step ended, a start is a new round of it.
+      record!("step.completed", %{step_id: "code", title: "Write the code", mode: "delegated", outcome: "passed"}, actor: :machine, run_id: "run-1")
+      assert {true, %{"event" => %{"id" => again}}} = start.(%{})
+      assert again != own
+      assert starts.() == 4
+    end
+
     # SY-17: the agent ended its step paused on an id it made up, then asked; the run waited on the made-up id.
     test "a step ends paused only on a question this run asked, open or answered: an id the agent made up, or another run's, is refused", ctx do
       ticket = {:ticket, @repo_key, @issue_id}

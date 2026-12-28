@@ -39,7 +39,7 @@ base branch), a `check.proved` naming a check of the plan by its `check_id` and 
 (`by`: `test` with its `tests`, or, in a QA run, `qa` or `design`; an id the plan does not hold, or a proof of
 another kind than the plan asks for, is refused),
 `evidence` (with an optional `proof`: the walkthrough step and the `tests` that prove
-it), a delegated step's `step.started` and `step.completed` (its `outcome`:
+it), a delegated step's `step.completed` (Symphony records its start; its `outcome`:
 `passed`, `failed` with the step it `returns_to`, `paused` on a question, or
 `skipped` with a `reason`), a `checklist.answered`, or a `finding.resolved` naming the open or reopened finding a
 fix closes, on the head that fixes it; a QA run also records `finding.recorded`, and a run that writes the code
