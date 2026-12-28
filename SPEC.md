@@ -6024,7 +6024,9 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   `until` once it ended): `other_busy`, `busy_without_work`, `cpu_full` or `swapping`. It stops and changes nothing. The
   diagnostics macOS wrote in a job VM are kept before it is deleted: `infrastructure.vm_diagnostics_kept` (`host_id`, `vm`,
   `names`).
-- A GitHub job whose runner broke runs again once, after its workflow run is read (a release's asks a person first). One whose
+- A GitHub job whose runner broke runs again once, after its workflow run is read (a release's asks a person first). The
+  broken jobs of one workflow run MUST be run again by one request, when no job of it goes on: GitHub reruns only jobs of
+  the last attempt, and a rerun starts another. One whose
   workflow run GitHub answers 404 for, or that could not be read three times (counted on the job's row, so a restart goes on
   from them), is not run again and no person is asked: `infrastructure.github_job_not_rerun` (`github_job_id`,
   `repository_id`, `name`, `cause`, the 404 or the last read's error) is recorded on the infrastructure stream.

@@ -1832,6 +1832,37 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert [%{payload: %{github_job_id: 5, run_attempt: 2, cause: "The job's runner broke. It was killed."}}] = not_run_again_events()
     end
 
+    test "several jobs of one workflow run that broke are rerun by one request, once the run is over", %{github: github} = world do
+      host = host!("linux-1")
+      for _runner <- 1..2, do: :ok = Runners.start(host, @repository, @linux, DateTime.utc_now())
+      [first, second] = runners = Runners.list_unended()
+      github!(github, [job(3, "in_progress", %{"name" => "gate"})])
+      for {id, runner} <- [{1, first}, {2, second}], do: record!(job(id, "completed", %{"conclusion" => "failure", "runner_name" => runner.id}))
+      report!(host, for(runner <- runners, do: %{"id" => runner.id, "state" => "ended", "broke" => true, "why" => "It was killed."}))
+      start!(world)
+      look!()
+      reruns = fn -> for args <- calls(github), path <- args, path =~ "/rerun", do: path end
+      assert reruns.() == []
+
+      github!(github, [job(3, "completed", %{"name" => "gate", "conclusion" => "failure"})])
+      record!(job(3, "completed", %{"name" => "gate", "conclusion" => "failure"}))
+      look!()
+      look!()
+      assert reruns.() == ["repos/acme/web/actions/runs/10/rerun-failed-jobs"]
+      assert for(id <- [1, 2], do: Enum.find(Jobs.list(), &(&1.github_job_id == id)).rerun) == ["asked", "asked"]
+    end
+
+    test "a job whose run has a later attempt is not rerun: GitHub reruns none of an earlier one", %{github: github} = world do
+      fail!(github, "actions/jobs/1/rerun", "gh: The workflow run is already running (HTTP 403)")
+      broken!(world, job(1, "queued"))
+      look!()
+      record!(job(5, "completed", %{"name" => "test 1", "conclusion" => "success", "run_attempt" => 2}))
+      asked = length(calls(github))
+      look!()
+      assert length(calls(github)) == asked
+      assert not_run_again_events() == []
+    end
+
     test "a rerun GitHub refuses for good is an event with its words, said once, and one it could not answer is neither", %{github: github} = world do
       fail!(github, "actions/jobs/1/rerun", "gh: Resource not accessible by integration (HTTP 403)")
       # The look a report wakes may ask before the test's own.
@@ -2270,6 +2301,9 @@ defmodule SymphonyElixir.GitHubRunnersTest do
 
   defp said(state, "actions/runs/" <> rest, _args) do
     case String.split(rest, "/") do
+      [_run, "rerun-failed-jobs"] ->
+        {{"", 0}, state}
+
       [run, _jobs] ->
         {json(%{jobs: for({_id, %{"run_id" => id} = job} <- state.jobs, id == String.to_integer(run), do: job)}), state}
 

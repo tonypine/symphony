@@ -982,7 +982,8 @@ is `symphony-macos` in a Mac's job VM (below), in GitHub's own runner program, r
 - The agent says whether a runner took a job, from what GitHub's program prints (`Running job: `), and reports a runner's end at
   once. Symphony then asks GitHub for the repository's jobs, unless a delivery said it already, and starts the next one's runner in the
   same look. A runner that took a job is no failed start.
-- A job whose runner broke, or that filled a disk of its runner's, runs again once. One that fails for its runner on a
+- A job whose runner broke, or that filled a disk of its runner's, runs again once. Several of one workflow run run
+  again by one request once that run is over, as GitHub reruns only the jobs of its last attempt. One that fails for its runner on a
   later attempt too is recorded, once, as `infrastructure.github_job_not_rerun`, with why and the attempt. So is a rerun GitHub refuses,
   with its words and its HTTP status, once while GitHub says the same. For a check of a ticket's pull request the ticket then asks a person (rule
   R19c), whose "Run it again" goes through the same rerun (`GitHubRunners.Reruns.request/1`); for any other job no one is asked. No fix
