@@ -111,7 +111,8 @@ defmodule SymphonyElixir.Runner.Mcp do
   `desktop_jobs` (the host's desktop jobs the walk has on a macOS host,
   `SymphonyElixir.Runner.DesktopJobs`: `run_e2e_tests` runs its tests with them, and refuses
   without), `heavy_steps` (how `run_tests` and `run_e2e_tests` wait for their turn on the host,
-  `SymphonyElixir.Runner.HeavySteps`) and `run_command` (runs a shell command as
+  `SymphonyElixir.Runner.HeavySteps`), `take_guidance` (takes the Conductor's guidance waiting for the run, which goes to
+  the agent with a tool's answer, `SymphonyElixir.McpServer`) and `run_command` (runs a shell command as
   `SymphonyElixir.Workspace.run_step_command/5`, its default; for tests).
   """
   @spec session_options(map(), String.t(), keyword()) :: keyword()
@@ -187,7 +188,8 @@ defmodule SymphonyElixir.Runner.Mcp do
       checks_command_runner: runner,
       runtime_notes: fn -> MissingRuntimes.notes(attempts, added.(), workspace) end,
       desktop_jobs: Keyword.get(options, :desktop_jobs),
-      heavy_steps: Keyword.get(options, :heavy_steps)
+      heavy_steps: Keyword.get(options, :heavy_steps),
+      take_guidance: Keyword.get(options, :take_guidance)
     ]
   end
 

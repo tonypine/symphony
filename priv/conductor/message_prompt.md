@@ -63,9 +63,9 @@ Then act, with the least that the message needs:
   stays proved; give a new check no `id`; leave out a check that no longer applies. Do not rewrite
   an outcome the message does not touch. `"ask": true` without a `plan` is refused.
 - Information for a run: put it in `steer`, written for the run as a complete instruction, because
-  the run has not read the message. `"when": "next_turn"` lets the run finish what it is doing
-  first; `"now"` interrupts it, for information that makes its current step wrong. When no run is
-  working, the next run reads it.
+  the run has not read the message. `"when": "next_turn"` reaches the run with the answer of the next
+  Symphony tool it calls, without stopping it; `"now"` interrupts it, for information that makes its
+  current step wrong. When no run is working, the next run reads it.
 - A question: answer it in `update`, from the facts. Say so when the facts do not hold the answer.
 - Nothing to act on: say in `update` that you read it and that nothing changes.
 

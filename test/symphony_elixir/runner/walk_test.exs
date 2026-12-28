@@ -1050,6 +1050,36 @@ defmodule SymphonyElixir.Runner.WalkTest do
     for {:turn, _later_step, _session, prompt} <- messages, do: refute(prompt =~ "Guidance from the Conductor")
   end
 
+  # MA-93: guidance sent 11 minutes before the call it warned of waited for a turn the run never had.
+  test "a steer that comes down the socket while the agent works is read with its next tool's answer, and the work is not sent back for it", context do
+    test = self()
+    mcp_server = :"walk_mcp_#{System.unique_integer([:positive])}"
+    start_supervised!({McpServer, name: mcp_server})
+
+    script = fn
+      "code", _prompt, session, _turn_options ->
+        send_line(context.control, %{type: "steer", text: "Keep the README to one line."})
+        wait_for_steer(context.names.steers)
+        for _call <- 1..2, do: send(test, {:tool_answer, call_tool!(session, mcp_server, "list_tests", %{"files" => ["README.md"]})})
+        File.write!(Path.join(session.workspace, "README.md"), "one line\n")
+        commit!(session.workspace, "change")
+        record_step(session, "code", %{outcome: "passed"})
+
+      step, _prompt, session, _turn_options ->
+        record_step(session, step, %{outcome: "passed"})
+    end
+
+    assert context |> start_walk(script) |> Task.await(20_000) == {:done, :handed_off}
+    assert_received {:tool_answer, %{"content" => [_answer, %{"text" => guidance}]}}
+    assert guidance =~ "Guidance from the Conductor"
+    assert guidance =~ "<conductor_guidance>\nKeep the README to one line.\n</conductor_guidance>"
+    assert_received {:tool_answer, %{"content" => [_answer_alone]}}
+    {:messages, messages} = Process.info(self(), :messages)
+    assert [{"code", _prompt}, {"handoff", handoff}] = for({:turn, step, _session, prompt} <- messages, do: {step, prompt})
+    refute handoff =~ "Guidance from the Conductor"
+    refute Enum.any?(ReportBuffer.journal(context.names.buffer), &(&1["type"] == "note" and &1["payload"]["text"] =~ "never read it"))
+  end
+
   # The tests fail once, and a steer comes as they pass (`steer`, a line of the control socket); what
   # the turns of the walk got, in order: `{step, prompt}`.
   defp walk_steered_during_tests(context, steer, handoff \\ fn _turn -> %{outcome: "passed"} end) do
@@ -3504,6 +3534,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
     test "walks Symphony's steps with the run's tools, its app put on the place a check starts from, and its end rides on run.finished", context do
       verdict = %{"verdict" => "pass", "summary" => "Saved.", "steps" => [%{"name" => "Open it", "status" => "pass", "details" => "shown"}]}
       test = self()
+      mcp_server = :"walk_mcp_#{System.unique_integer([:positive])}"
+      start_supervised!({McpServer, name: mcp_server})
       folder = QaEvidence.folder(context.workspace, context.spec["ticket"]["issue_id"])
 
       script = fn step, prompt, session, turn_options ->
@@ -3513,7 +3545,10 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
         case step do
           "plan" ->
-            send(test, {:planned, prompt})
+            # What the Conductor says while the step works is read with its next tool's answer, and opens no later step.
+            send_line(context.control, %{type: "steer", text: "Walk the phone too."})
+            wait_for_steer(context.names.steers)
+            send(test, {:planned, prompt, call_tool!(session, mcp_server, "ui_places", %{})})
             brief = %{step: 1, where: "Other", do: "Open it", expect: "It shows", screenshots: []}
             answer.("plan", %{needs_app: true, walk: [brief], screens: []})
 
@@ -3557,13 +3592,15 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
       # Each step is told the folder the ticket's files are in, which Symphony could not know.
       ticket_files = Path.join(context.root, "ticket-files-issue-1")
-      assert_received {:planned, planned}
+      assert_received {:planned, planned, %{"content" => [_places, %{"text" => guidance}]}}
+      assert guidance =~ "<conductor_guidance>\nWalk the phone too.\n</conductor_guidance>"
       assert planned =~ "They are in `#{ticket_files}/`."
 
       # The walk's session finds the app there.
       assert_received {:walked, prompt, %{"showing" => showing}}
       assert "other" in Enum.map(showing, & &1["place"])
       assert prompt =~ "Symphony put it on the place your step starts from"
+      refute prompt =~ "Walk the phone too."
       assert prompt =~ "Files: `#{ticket_files}/`."
       # On the check's fixture, in the setting the site declares for it.
       assert prompt =~ "in this step's setting: on the fixture `fixtures/shop`"
@@ -3652,7 +3689,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert reviewed =~ "<conductor_guidance>\nJudge the empty state too.\n</conductor_guidance>"
 
       notes = for %{"type" => "note", "payload" => %{"text" => text}} <- ReportBuffer.journal(context.names.buffer), do: text
-      assert ["The Conductor's guidance came after this run's last agent turn had started, so the agent never read it: Look at the footer."] = Enum.filter(notes, &(&1 =~ "guidance"))
+      assert ["The Conductor's guidance came too late in this run, so its agent never read it: Look at the footer."] = Enum.filter(notes, &(&1 =~ "guidance"))
     end
 
     test "a pass that cannot end, or cannot be read, fails the run", context do

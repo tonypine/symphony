@@ -186,8 +186,9 @@ rewrite, cancel, stop, reorder and re-link the ones it has, in the form Changing
 and the plan gives. New work that is not part of this ticket is filed with the ticket route.
 
 A working run (`steer`, `stop`). When a run is working on the ticket now (the facts hold `live`, or
-`standing` says so), `steer` gives it a message: `next_turn` puts it at the top of the run's next
-agent turn, `now` interrupts the turn the run is in and resumes the same conversation with it; use
+`standing` says so), `steer` gives it a message: `next_turn` gives it with the answer of the next
+Symphony tool the run calls, or at the top of its next agent turn, whichever comes first, `now`
+interrupts the turn the run is in and resumes the same conversation with it; use
 `now` only when every minute the run goes on is wasted. `stop` ends the run: only when it cannot do
 anything useful or its work is wrong now. A stop on a run you watch is taken only together with a
 question (`ask_person`) that says what the person should decide. With no run working, both are

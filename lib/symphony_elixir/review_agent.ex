@@ -8,6 +8,7 @@ defmodule SymphonyElixir.ReviewAgent do
 
   alias SymphonyElixir.{AgentTmpDir, Config, GitConfigCommands, Messages, ProjectGuides, PromptSafety, SSH, TicketFiles}
   alias SymphonyElixir.CodeReview.ChangeRequests
+  alias SymphonyElixir.Conductor.Steer
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Decisions
   alias SymphonyElixir.EscalationRules
@@ -453,6 +454,7 @@ defmodule SymphonyElixir.ReviewAgent do
                read_only: true,
                review_verdict_sink: self(),
                linear_comment_registry: Keyword.get(opts, :linear_comment_registry),
+               take_guidance: fn -> Steer.take_guidance(Keyword.get(opts, :run_id)) end,
                agent_tmp_dir: Keyword.get(opts, :agent_tmp_dir),
                # The run's temp folder, which its settings already make writable.
                extra_env: AgentTmpDir.env(reviewer_settings.execution.harness, Keyword.get(opts, :agent_tmp_dir))

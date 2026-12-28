@@ -65,7 +65,7 @@ final class ConductorMessageTests: XCTestCase {
         XCTAssertEqual(message.watchedRunID, "run-2")
         XCTAssertTrue(message.actedOnRun)
         XCTAssertEqual(message.watch?.action, "steered this run")
-        XCTAssertEqual(message.watch?.timing, "at its next turn")
+        XCTAssertEqual(message.watch?.timing, "at its next step")
     }
 
     func testAWatchReadsEveryFieldAsOptional() throws {
@@ -150,7 +150,7 @@ final class ConductorMessageTests: XCTestCase {
         XCTAssertFalse(run.conductorMessages[0].message.actedOnRun)
         XCTAssertEqual(run.conductorMessages[1].message.steer, "Read the first build error before you change the code.")
         XCTAssertTrue(run.conductorMessages[2].message.actedOnRun)
-        XCTAssertEqual(run.conductorMessages[2].message.watch?.timing, "at its next turn")
+        XCTAssertEqual(run.conductorMessages[2].message.watch?.timing, "at its next step")
         XCTAssertEqual(run.conductorMessages[0].message.runTitle, "Conductor #1")
     }
 
