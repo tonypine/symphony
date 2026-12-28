@@ -956,7 +956,9 @@ defmodule SymphonyElixir.SituationTest do
             {:place_kept_for_github, "linux-1 keeps its free room for GitHub jobs", "Room kept for GitHub jobs", "Linux-1 keeps its free room for GitHub jobs."},
             {:mac_full, "mac runs as many macOS VMs as macOS allows at once", "Mac full", "Mac runs as many macOS VMs as macOS allows at once."},
             {:mac_place_for_github, "GitHub jobs before it in the queue take mac's next place", "GitHub jobs first", "GitHub jobs before it in the queue take mac's next place."},
-            {:low_memory, "linux-1 is low on memory (1.8 GB free, a run needs 3)", "Host low on memory", "Linux-1 is low on memory (1.8 GB free, a run needs 3)."}
+            {:low_memory, "linux-1 is low on memory (1.8 GB free, a run needs 3)", "Host low on memory", "Linux-1 is low on memory (1.8 GB free, a run needs 3)."},
+            {:host_resizing, "host linux-1 takes no new run until it has its new size, once the runs on it end", "Host resizing",
+             "Host linux-1 takes no new run until it has its new size, once the runs on it end."}
           ] do
         assert %{kind: "waiting_for_slot", word: ^word, cause: ^cause, since: @later} = compute(record(), [], gate_skip(gate, reason))
       end

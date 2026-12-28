@@ -1045,7 +1045,8 @@ Placement drains it too, from the moment Symphony serves another build than the 
 agent is behind, since a run going there would keep the update from going until it ended. Its runs end, it goes
 idle, and its next report (30 s at most) or its last run's end sends the update. A run no other host takes
 meanwhile waits with "Host updating", naming the host (`{:updating, name}` from placement,
-`{:host_updating, name}` in the dispatcher, the `host_updating` gate): never a failure, nor a retry. A ticket
+`{:host_updating, name}` in the dispatcher, the `host_updating` gate): never a failure, nor a retry. A host VM that
+takes a new size is waited for in the same way ("Host resizing", `{:resizing, name}`, `host_resizing`). A ticket
 whose last host is behind waits for it as for a full one, unless the latest work there is saved (it goes on
 elsewhere) or the host no longer lists the sandbox (it is placed anew). A host that reports no build, or that
 Symphony does not update, is placed as before. After a failed or refused try at the served build the host takes

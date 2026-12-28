@@ -261,6 +261,56 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     end
   end
 
+  describe "a host VM that takes a new size" do
+    @moduletag :tmp_dir
+
+    setup %{tmp_dir: tmp_dir} do
+      root = Path.join(tmp_dir, "saved")
+      Application.put_env(:symphony_elixir, :saved_work_root, root)
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :saved_work_root) end)
+      %{saved_work_root: root, order: [{:linux, %{}}]}
+    end
+
+    test "is waited for, by its name, when no other host has room; one whose change failed takes runs again", ctx do
+      resizing = host!("resizing", "linux", 4, 0)
+      resize!(resizing, %{"wanted" => %{"memory_gb" => 13}})
+      other = host!("other", "linux", 2, 1)
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:ok, other, :linux}
+
+      silent!(other)
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:error, {:resizing, "resizing"}}
+      assert Placement.pick(@ticket, :linux) == {:error, {:resizing, "resizing"}}
+      assert HostHold.describe({:host_resizing, "resizing"}) == "host resizing takes no new run until it has its new size, once the runs on it end"
+
+      # A person stopped it meanwhile: only their start brings it back.
+      stop!(resizing, %{"by" => "mac_app"})
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:error, {:stopped, "resizing", "mac_app"}}
+      stop!(resizing, nil)
+
+      resize!(resizing, %{"wanted" => %{"memory_gb" => 13}, "failed" => "no memory left"})
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:ok, resizing, :linux}
+    end
+
+    test "keeps the ticket whose unsaved work its sandbox holds: it goes elsewhere only from a save", ctx do
+      resizing = host!("resizing", "linux", 4, 0)
+      other = host!("other", "linux", 4, 0)
+      dispatched!(@ticket, "run-0", resizing)
+      resize!(resizing, %{"wanted" => %{"memory_gb" => 13}})
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:error, {:resizing, "resizing"}}
+
+      saved!(ctx.saved_work_root, "run-0", "linux")
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:ok, other, :linux}
+    end
+
+    test "keeps a GitHub job waiting for it, by its name" do
+      resizing = host!("resizing", "linux", 3, 0)
+      limits = %{"places" => 3, "tickets" => 2, "github_jobs" => 2, "kept_for_github" => 0, "heavy_steps" => 1, "place_reserve_mb" => 0, "place_max_mb" => 4096, "free_memory_floor_mb" => 0}
+      put_fields!(resizing, %{vm_limits: limits, vm_size_change: %{"wanted" => %{"memory_gb" => 13}}})
+
+      assert Placement.place_github_job(:linux) == {:no_room, "resizing is taking a new size.", ["resizing is taking a new size."]}
+    end
+  end
+
   describe "the report a host's agent sends (the contract fixture)" do
     @contract "../../support/fixtures/host_agent/report.json" |> Path.expand(__DIR__) |> File.read!() |> Jason.decode!() |> Map.delete("host_manifest_id")
 
@@ -485,7 +535,7 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     assert Placement.pick(@ticket, :macos) == {:error, :no_host}
   end
 
-  test "a host VM draining for its machine's new settings takes no new run, its own ticket's included" do
+  test "a host VM draining for its machine's new settings takes no new run, and its own ticket waits for it" do
     {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
     {:ok, %{host: machine}} = Infrastructure.enrol_host(token, %{name: "tony-pc", agent_version: "0.4.0", kind: "machine"})
     {:ok, _machine} = Infrastructure.report_host(machine.id, %{status: "live", services: %{}, machine: %{vcpu: 16, ram_gb: 32, disk_free_gb: 400}})
@@ -502,14 +552,17 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
 
     assert Placement.pick(@ticket, :linux) == {:ok, host_vm.id}
     {:ok, _machine} = Infrastructure.change_host_vm_settings(machine.id, %{cpu_cores: 8, memory_gb: 16, disk_gb: 200}, "mac_app")
-    assert Placement.pick(@ticket, :linux) == {:ok, other}
+    newcomer = %{repo_key: "web", issue_id: "issue-9", identifier: "SY-9"}
+    assert Placement.pick(newcomer, :linux) == {:ok, other}
+    assert Placement.pick(@ticket, :linux) == {:error, {:resizing, "symphony-host"}}
 
     # Its last run ended: vm.reconfigure is sent and stops the VM, so no run is placed on it until the
     # machine says how it went.
     :ok = RunStore.delete_run_spec("run-0")
     :ok = Infrastructure.after_run_finished(host_vm.id)
     assert %{vm_settings_change: %{"sent_at" => _sent}} = Enum.find(Infrastructure.list_hosts(), &(&1.id == machine.id))
-    assert Placement.pick(@ticket, :linux) == {:ok, other}
+    assert Placement.pick(newcomer, :linux) == {:ok, other}
+    assert Placement.pick(@ticket, :linux) == {:error, {:resizing, "symphony-host"}}
 
     applied = %{"state" => "Running", "guest_reachable" => true, "last_command" => %{"type" => "vm.reconfigure", "ok" => true}}
     facts = %{vcpu: 16, ram_gb: 32, disk_free_gb: 400}
@@ -811,6 +864,13 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
   end
 
   defp host(host_id), do: Store.read(fn -> Store.get(Host, host_id) end)
+
+  defp resize!(host_id, change), do: put_fields!(host_id, %{vm_size_change: change})
+  defp stop!(host_id, stopped_by), do: put_fields!(host_id, %{stopped_by: stopped_by})
+
+  defp put_fields!(host_id, fields) do
+    {:ok, _host, []} = Store.write(fn -> with {:ok, host} <- Store.update(Host, host_id, fields, DateTime.utc_now()), do: {:ok, host, []} end)
+  end
 
   defp dispatched!(ticket, run_id, host_id) do
     {:ok, _event} = TicketEvents.record(ticket.repo_key, ticket.issue_id, "run.dispatched", %{run_id: run_id, host_id: host_id, kind: "implementation"}, run_id: run_id)

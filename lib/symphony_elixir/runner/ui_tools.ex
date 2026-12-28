@@ -960,7 +960,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp run("ui_write_workspace_file", arguments, state), do: write_workspace_file(state, arguments)
 
-  # Files to a target (a file input, a button that opens the file picker, a drop zone), else into the device's Downloads.
+  # Files to a target (a file input, a button that opens the file picker, a drop zone), else into the Downloads.
   defp run("ui_upload", %{"from" => [_ | _] = paths} = arguments, state) when length(paths) <= @max_upload_files do
     destination = if is_map(arguments["target"]), do: %{"target" => arguments["target"]}, else: %{"to" => "downloads"}
 

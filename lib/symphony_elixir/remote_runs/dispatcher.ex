@@ -39,7 +39,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   (`{:start_refused, host_name, reason}`, until its agent restarts or Symphony runs another build:
   `SymphonyElixir.Infrastructure.run_start_refusal/1`), a host that would take it but updates its agent, or runs
   another build than the one Symphony serves, and no other with room (`{:host_updating, host_name}`, until it reports the
-  served build: `SymphonyElixir.Infrastructure.AgentUpdate.updating?/2`), a host that reports no platform (`:no_platform`), a runner tarball Symphony does
+  served build: `SymphonyElixir.Infrastructure.AgentUpdate.updating?/2`), a host that would take it but whose VM takes a
+  new size (`{:host_resizing, host_name}`, until it runs with it), a host that reports no platform (`:no_platform`), a runner tarball Symphony does
   not hold for the host's platform (`{:no_runner, platform, build}`, with where Symphony's own build
   of it stands, `SymphonyElixir.Infrastructure.RunnerBuild.request/3`, which starts it), a host that does not yet hold
   the pinned Claude Code (`{:no_claude_code, status}`: the host fetches it ahead of its runs and
@@ -133,6 +134,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | {:start_refused, String.t(), String.t()}
           | {:host_stopped, String.t(), String.t()}
           | {:host_updating, String.t()}
+          | {:host_resizing, String.t()}
           | :no_platform
           | {:no_runner, String.t(), RunnerBuild.status()}
           | {:no_claude_code, claude_code_status()}
@@ -153,6 +155,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | {:start_refused, String.t(), String.t()}
           | {:host_stopped, String.t(), String.t()}
           | {:host_updating, String.t()}
+          | {:host_resizing, String.t()}
           | :no_platform
           | {:no_runner, String.t(), RunnerBuild.status()}
           | {:no_claude_code, claude_code_status()}
@@ -1077,6 +1080,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       {:error, {:refused, host_name, reason}} -> {:held, {:start_refused, host_name, reason}}
       {:error, {:stopped, host_name, who}} -> {:held, {:host_stopped, host_name, who}}
       {:error, {:updating, host_name}} -> {:held, {:host_updating, host_name}}
+      {:error, {:resizing, host_name}} -> {:held, {:host_resizing, host_name}}
       {:error, full} -> {:held, full}
     end
   end
