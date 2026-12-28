@@ -26,7 +26,10 @@ defmodule SymphonyElixir.Harnesses.EventStream do
 
   It keeps the turn's deadlines (the turn's own, and a command's while a tool call is open),
   finishes a turn whose process lingers after its terminal event, and returns the turn's
-  result or the reason it has none.
+  result or the reason it has none. A tool of Symphony's that has a limit of its own
+  (`SymphonyElixir.McpServer.own_limit_ms/1`) has at least that long and a minute, so it answers
+  rather than ending the turn; a command past its deadline ends it with
+  `{:command_timeout, %{command: tool, timeout_ms: ms}}`.
 
   A terminal event that arrives while a background command of the turn is still running does
   not finish the turn (TP-1570): the agent is waiting on its command, and the harness hands the
@@ -46,6 +49,7 @@ defmodule SymphonyElixir.Harnesses.EventStream do
 
   alias SymphonyElixir.AuditLog
   alias SymphonyElixir.Conductor.Steer
+  alias SymphonyElixir.{McpServer, ToolNames}
   alias SymphonyElixir.UsageReadings
 
   @type event :: tuple()
@@ -221,7 +225,7 @@ defmodule SymphonyElixir.Harnesses.EventStream do
   defp go_on(loop_state) do
     held_ms = System.monotonic_time(:millisecond) - loop_state.clock_held_at
     turn_deadline = loop_state.turn_deadline + held_ms
-    command_deadline = loop_state.command_deadline && loop_state.command_deadline + held_ms
+    command_deadline = loop_state.command_deadline && Map.update!(loop_state.command_deadline, :at, &(&1 + held_ms))
     %{loop_state | clock_held_at: nil, turn_deadline: turn_deadline, command_deadline: command_deadline}
   end
 
@@ -246,7 +250,7 @@ defmodule SymphonyElixir.Harnesses.EventStream do
 
     [
       max(1, turn_deadline - now),
-      command_deadline && max(1, command_deadline - now),
+      command_deadline && max(1, command_deadline.at - now),
       post_completion_deadline && max(1, post_completion_deadline - now)
     ]
     |> Enum.reject(&is_nil/1)
@@ -420,7 +424,7 @@ defmodule SymphonyElixir.Harnesses.EventStream do
 
   defp handle_read_loop_timeout(_port, _on_message, acc, loop_state), do: handle_read_loop_timeout(acc, loop_state)
 
-  defp handle_read_loop_timeout(acc, %{turn_deadline: turn_deadline, post_completion_deadline: post_completion_deadline, label: label}) do
+  defp handle_read_loop_timeout(acc, %{turn_deadline: turn_deadline, post_completion_deadline: post_completion_deadline, label: label} = loop_state) do
     now = System.monotonic_time(:millisecond)
 
     cond do
@@ -433,7 +437,7 @@ defmodule SymphonyElixir.Harnesses.EventStream do
         {:error, :turn_timeout}
 
       true ->
-        {:error, :command_timeout}
+        {:error, {:command_timeout, Map.take(loop_state.command_deadline, [:command, :timeout_ms])}}
     end
   end
 
@@ -522,8 +526,12 @@ defmodule SymphonyElixir.Harnesses.EventStream do
        when kind in [:tool_use, :tool_result],
        do: apply_command_tracking_event({kind, first}, active_tool_uses, command_deadline, timeout_ms, now)
 
-  defp apply_command_tracking_event({:tool_use, _}, active_tool_uses, _command_deadline, timeout_ms, now) do
-    {active_tool_uses + 1, now + timeout_ms}
+  # Several calls open at once share the latest of their deadlines: a quick call beside a long one never
+  # cuts it short.
+  defp apply_command_tracking_event({:tool_use, tool}, active_tool_uses, command_deadline, timeout_ms, now) do
+    timeout_ms = max(timeout_ms, longest_wait_ms(tool))
+    deadline = %{at: now + timeout_ms, command: tool, timeout_ms: timeout_ms}
+    {active_tool_uses + 1, Enum.max_by([deadline | List.wrap(command_deadline)], & &1.at)}
   end
 
   defp apply_command_tracking_event({:tool_result, _}, active_tool_uses, command_deadline, _timeout_ms, _now) do
@@ -559,6 +567,14 @@ defmodule SymphonyElixir.Harnesses.EventStream do
 
   defp apply_command_tracking_event(_event, active_tool_uses, command_deadline, _timeout_ms, _now),
     do: {active_tool_uses, command_deadline}
+
+  # A tool of Symphony's that ends its own commands at a limit answers then: the turn outlives it by a minute.
+  defp longest_wait_ms(tool) do
+    case tool |> ToolNames.source_name() |> McpServer.own_limit_ms() do
+      nil -> 0
+      limit_ms -> limit_ms + 60_000
+    end
+  end
 
   defp apply_event({:multi, events}, on_message, acc) when is_list(events) do
     Enum.reduce(events, acc, fn child, acc -> apply_event(child, on_message, acc) end)

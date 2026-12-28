@@ -21,6 +21,7 @@ defmodule SymphonyElixir.FailureCauseTest do
               {{:claude_prompt_write_failed, :enospc}, "no space left on device"},
               {{:agent_unreachable, "this sandbox has no host agent socket"}, "this sandbox has no host agent socket"},
               {{:relay_unanswered, :timeout}, "it gave no answer in the time it had"},
+              {{:command_timeout, %{command: "mcp__symphony__run_tests", timeout_ms: 1_320_000}}, "its call of run_tests had not ended after 22 minutes"},
               {{:relay_unanswered, :closed}, "it closed the connection before it answered"},
               {{:relay_unanswered, :enotconn}, "it gave no answer (socket is not connected)"},
               {{:relay_refused, 503, "no slot"}, "it answered HTTP 503: no slot"},

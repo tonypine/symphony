@@ -1044,18 +1044,20 @@ defmodule SymphonyElixir.McpServer do
   # The runner bounds each `ui_*` call itself (`SymphonyElixir.Runner.UiTools`).
   defp tool_timeout_ms("ui_" <> _rest, _context), do: :infinity
 
-  # `run_tests` stops its own commands at `TestRunner.timeout_ms/0`, so it outlives them by a minute
-  # and returns what they printed rather than being stopped first.
-  defp tool_timeout_ms("run_tests", _context), do: SymphonyElixir.TestRunner.timeout_ms() + 60_000
-  # `run_e2e_tests` gives its prepare commands and its desktop job `RunEndToEndTests.timeout_ms/0`.
-  defp tool_timeout_ms("run_e2e_tests", _context), do: RunEndToEndTests.timeout_ms() + 60_000
-
-  # `run_checks` likewise: its commands stop at `StaticChecks.timeout_ms/0`.
-  defp tool_timeout_ms("run_checks", _context), do: SymphonyElixir.StaticChecks.timeout_ms() + 60_000
-
-  defp tool_timeout_ms(_tool, context) do
-    Map.get_lazy(context, :mcp_tool_timeout_ms, &Config.mcp_tool_timeout_ms/0)
+  defp tool_timeout_ms(tool, context) do
+    own_limit_ms(tool) || Map.get_lazy(context, :mcp_tool_timeout_ms, &Config.mcp_tool_timeout_ms/0)
   end
+
+  @doc """
+  How long a call of `tool` may take when the tool ends its own commands at a limit (`run_tests`,
+  `run_e2e_tests`, `run_checks`), nil for any other. It outlives them by a minute and returns what
+  they printed rather than being stopped first.
+  """
+  @spec own_limit_ms(String.t()) :: pos_integer() | nil
+  def own_limit_ms("run_tests"), do: SymphonyElixir.TestRunner.timeout_ms() + 60_000
+  def own_limit_ms("run_e2e_tests"), do: RunEndToEndTests.timeout_ms() + 60_000
+  def own_limit_ms("run_checks"), do: SymphonyElixir.StaticChecks.timeout_ms() + 60_000
+  def own_limit_ms(_tool), do: nil
 
   defp tool_timeout_output(tool, timeout_ms) do
     Jason.encode!(

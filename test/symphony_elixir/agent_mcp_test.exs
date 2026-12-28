@@ -232,7 +232,7 @@ defmodule SymphonyElixir.AgentMcpUnsetPathTest do
 
     env = AgentMcp.symphony_claude_config(session, session.socket_path, "/tmp/shim")["env"]
 
-    assert env == %{"SYMPHONY_MCP_SESSION_TOKEN" => "session-token"}
+    assert env == %{"SYMPHONY_MCP_SESSION_TOKEN" => "session-token", "ERL_CRASH_DUMP_BYTES" => "0"}
     refute Map.has_key?(env, "PATH")
   end
 end

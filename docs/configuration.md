@@ -871,7 +871,8 @@ execution:
 - `limits.max_turns` caps how many back-to-back turns Symphony will run in a single worker
   invocation when a turn completes but the issue is still active. Codex reuses one `threadId`
   across these turns; Claude relaunches per turn (workspace + prompt provide continuation).
-- `timeouts.command_ms` caps a single shell command. Set `0` to disable.
+- `timeouts.command_ms` caps a single shell command or tool call. `run_tests`, `run_e2e_tests` and
+  `run_checks` end their own commands, so a turn waits for their limits when those are longer. Set `0` to disable.
 - `timeouts.stall_ms` (default `300000`, 5 minutes) restarts a run whose agent has not produced its
   first transcript event for that long. Like the watchdog, it acts only on a run whose silence is
   proven: one with no session id and no agent event is unobserved and never restarted (see
@@ -4822,7 +4823,7 @@ call could run again holds nothing: a file that is gone, holds no test any more,
 not be built here, and a test its file no longer declares. One that failed four times in a row no longer does: the step list runs it.
 
 `repeat` (2 to 50) runs the files and tests that many times, one after the other, to prove a flaky test fixed.
-The repeats share the 10 minutes of one call, and the call stops at the first that fails. The answer
+The repeats share the 20 minutes of one call, and the call stops at the first that fails. The answer
 adds `repeat`, `repeats_passed` and, when one failed, `failed_repeat` (its number, from 1); when a
 repeat reached no result (the time ran out) or skipped every test, the call stops and `repeats_message` says how far the call came. The call is
 one `tests.ran` with the same three fields. It runs whatever it is given, changed or not. The counts are the last repeat's, so one that gave no
@@ -4850,7 +4851,7 @@ The repository's manifest (`.symphony/manifest.yml`) names the test runners: a f
 `test_files` of one of its `tests` entries, else it is refused, and a file whose only runner runs on
 another host (or none of whose runners has it under its `dir`) is refused as `no_test_runner`. The
 files run as the manifest's `changed` tier: each runner that has some of them under its `dir` runs
-its `run` once, from its `dir`, after its `before` steps, all within 10 minutes. A runner with none
+its `run` once, from its `dir`, after its `before` steps, all within 20 minutes. A runner with none
 of them never runs, even when its `when` matched: a whole suite runs only in the `wider` tier. A
 runner the host lacks (exit status 127) or that ran out of time is an error, never a failed test. Symphony keeps only the readers of each framework's results, picked by the
 entry's `tool`, and adds the arguments its reader needs (a report file) after the command:

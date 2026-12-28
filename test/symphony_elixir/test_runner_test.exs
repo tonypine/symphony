@@ -266,7 +266,7 @@ defmodule SymphonyElixir.TestRunnerTest do
 
     assert {:ok, %{files_without_result: ["test/app_test.exs"]}} = run.({:timeout, ""}, [@exunit])
 
-    assert {:ok, %{counts: nil, ran: [], errors: [%{reason: "stopped after 600 s with no result", lines: ["compiling"], ended: :no_result}]}} =
+    assert {:ok, %{counts: nil, ran: [], errors: [%{reason: "stopped after 1200 s with no result", lines: ["compiling"], ended: :no_result}]}} =
              run.({:timeout, "compiling\n"}, [@exunit])
 
     assert {:ok, %{errors: [%{reason: "could not run: no such file or directory", lines: [], ended: :no_result}]}} = run.({:error, :enoent}, [@exunit])
@@ -342,7 +342,7 @@ defmodule SymphonyElixir.TestRunnerTest do
     runner = recording(fn _command -> {:error, :stopped} end)
     TestRunner.run(toolchain([]), :changed, ["test/it's_test.exs"], host: :linux, workspace: ctx.workspace, command_runner: runner)
     assert [{"mix test 'test/it'\\''s_test.exs'", _dir, _env}] = ran()
-    assert TestRunner.timeout_ms() == 600_000
+    assert TestRunner.timeout_ms() == 1_200_000
   end
 
   test "test_file? says whether a file is a test of one of the runners on this host" do

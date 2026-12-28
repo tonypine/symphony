@@ -138,7 +138,9 @@ defmodule SymphonyElixir.AgentMcp do
   end
 
   defp symphony_shim_env(%{token: token}) when is_binary(token) do
-    %{"SYMPHONY_MCP_SESSION_TOKEN" => token}
+    # The shim is an Erlang process in the agent's workspace: stopped with its agent, it would leave a crash
+    # dump there, which the run's work was then committed with.
+    %{"SYMPHONY_MCP_SESSION_TOKEN" => token, "ERL_CRASH_DUMP_BYTES" => "0"}
     |> maybe_put_runtime_path()
   end
 
