@@ -209,6 +209,19 @@ defmodule SymphonyElixir.Pauses.BackfillTest do
       assert Questions.open(ticket("issue-1")) == []
     end
 
+    test "a decision that answered a question asked live has its question already; the same question answered otherwise is one of its own" do
+      options = [%{label: "Yes", effect: "It may.", recommended: true}, %{label: "No", effect: "It may not."}]
+      request = %{title: "Allow it", question: "May it?", why: "It asks.", if_unanswered: "It waits.", recommendation_reason: "It must.", options: options}
+      put_record("issue-1", %{})
+      {:ok, asked} = Questions.ask(ticket("issue-1"), request, [])
+      {:ok, _question} = Questions.answer(ticket("issue-1"), asked.id, "Yes")
+      live = %{key: "c-1", date: ~D[2026-10-20], title: "Allow it", question: "May it?", answer: "Yes"}
+      :ok = RunStore.update_ticket_state("issue-1", %{decisions: [live, %{live | key: "c-0", answer: "No"}]})
+
+      run!()
+      assert ["No", "Yes"] = record("issue-1").questions |> Enum.map(& &1.answer.text) |> Enum.sort()
+    end
+
     test "a record whose write fails is skipped and left unmarked; the next run converts it without asking twice" do
       put_record("issue-7", %{holds: [blocked("dispatch_loop", ["implementation"])]})
 

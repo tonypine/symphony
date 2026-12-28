@@ -380,12 +380,18 @@ defmodule SymphonyElixir.GitHub.CiLog do
   # Each job with its log. One whose log cannot be read (it was cancelled before it ran, say) says why
   # and leaves the others' readable; the read fails when no log can be.
   defp read_jobs(jobs, repo, failed_only, limits, opts) do
-    logs = for job <- jobs, do: {job, PullRequest.job_log(repo.repo, job.job_id, opts)}
+    logs = for job <- jobs, do: {job, job_log(job, repo, opts)}
 
     case Enum.all?(logs, &match?({_job, {:error, _reason}}, &1)) and hd(logs) do
       {job, {:error, reason}} -> {:error, {:ci_log_unavailable, job.job_id, reason}}
       false -> {:ok, for({job, log} <- logs, do: read_job(job, log, repo, failed_only, limits, opts))}
     end
+  end
+
+  # GitHub has no log of a job that has not ended, and answers a storage error for it.
+  defp job_log(job, repo, opts) do
+    with {:error, _reason} = refused <- PullRequest.job_log(repo.repo, job.job_id, opts),
+         do: if(job.conclusion, do: refused, else: {:error, :job_not_ended})
   end
 
   defp read_job(job, {:ok, log}, repo, failed_only, limits, opts) do

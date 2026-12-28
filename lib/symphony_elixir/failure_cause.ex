@@ -16,6 +16,7 @@ defmodule SymphonyElixir.FailureCause do
 
   alias SymphonyElixir.ErrorSentence
   alias SymphonyElixir.GitHub.CiRefusal
+  alias SymphonyElixir.ToolNames
 
   @command_errors [:gh_failed, :git_failed, :gh_unavailable, :git_unavailable, :ci_log_unavailable, :no_failed_jobs]
   @max_text 500
@@ -52,6 +53,10 @@ defmodule SymphonyElixir.FailureCause do
   defp words({:turn_failed, said}) when is_binary(said) and said != "", do: end_of(said)
   defp words({:turn_failed, %{"error" => %{"message" => said}}}) when is_binary(said), do: end_of(said)
   defp words({:turn_failed, %{"turn" => %{"error" => %{"message" => said}}}}) when is_binary(said), do: end_of(said)
+
+  defp words({:command_timeout, %{command: command, timeout_ms: timeout_ms}}) when is_binary(command),
+    do: "its call of #{ToolNames.source_name(command)} had not ended after #{ceil(timeout_ms / 60_000)} minutes"
+
   defp words({:qa_tool, code, message}) when is_binary(message), do: "#{code}: #{describe(message)}"
   defp words({_ended, _status, %{stderr: printed}} = reason) when is_binary(printed), do: with_text(sentence_or_name(reason), printed)
   defp words({_tag, %{message: message}} = reason) when is_binary(message), do: with_text(sentence_or_name(reason), message)

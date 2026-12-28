@@ -135,6 +135,18 @@ defmodule SymphonyElixir.TestRunner.JavaScriptTests do
 
   defp pattern(title), do: String.replace(title, ~r{[\\^$.*+?()\[\]\{\}|/]}, "\\\\\\0")
 
+  @doc """
+  The test of `tests` that `name` names: by its title, or by its title after the describes it is in, as the runner
+  prints it (`totals > adds`). A title may hold the separator too, so the longest one that ends `name` is taken.
+  """
+  @spec named_test(String.t(), [Adapter.test()]) :: Adapter.test() | nil
+  def named_test(name, tests) do
+    Enum.find(tests, &(&1.name == name)) ||
+      tests
+      |> Enum.filter(&String.ends_with?(name, [" > " <> &1.name, " › " <> &1.name]))
+      |> Enum.max_by(&byte_size(&1.name), fn -> nil end)
+  end
+
   @doc "The one test whose title ends the failed test's full name; nil when two do, or the file computes a title, which could be it."
   @spec failed_test(Adapter.failure(), [Adapter.test()]) :: Adapter.test() | nil
   def failed_test(%{test: failed}, tests) do

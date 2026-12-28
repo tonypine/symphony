@@ -7103,7 +7103,9 @@ Timeouts:
 - `execution.timeouts.read_ms`: request/response timeout during startup and sync requests
 - `execution.timeouts.turn_ms`: total turn stream timeout
 - `execution.timeouts.stall_ms`: enforced by orchestrator for runs that have not emitted a first event
-- `execution.timeouts.command_ms`: Claude command/tool-use timeout after a streamed tool-use event
+- `execution.timeouts.command_ms`: Claude command/tool-use timeout after a streamed tool-use event. A
+  tool of Symphony's that ends its own commands at a limit (`run_tests`, `run_e2e_tests`,
+  `run_checks`) has at least that limit, and the failure names the call that had not ended
 - `watchdog.no_progress_threshold_ms`: enforced by orchestrator based on last transcript event time
 
 Codex app-server implementations SHOULD classify repeated consecutive identical failed

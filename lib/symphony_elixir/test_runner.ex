@@ -65,7 +65,8 @@ defmodule SymphonyElixir.TestRunner do
   alias SymphonyElixir.TestRunner.{Playwright, PythonUnittest, SwiftPackage, Vitest}
   alias SymphonyElixir.Workspace
 
-  @timeout_ms 600_000
+  # A product's whole gallery walked in a browser takes 7 minutes and more, after its build.
+  @timeout_ms 1_200_000
   @error_line_limit 40
   @named_failures 5
   # What a ticket's event keeps of the tests that did not run (`SymphonyElixir.TicketEvents.Types`).

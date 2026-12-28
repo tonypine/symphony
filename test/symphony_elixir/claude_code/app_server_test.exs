@@ -4080,7 +4080,42 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
 
         {:ok, session} = AppServer.start_session(workspace)
 
-        assert {:error, :command_timeout} = AppServer.run_turn(session, "do the thing", %{}, [])
+        assert {:error, {:command_timeout, %{command: "bash", timeout_ms: 30}}} = AppServer.run_turn(session, "do the thing", %{}, [])
+      after
+        File.rm_rf(test_root)
+      end
+    end
+
+    # MA-93: a test run of 10 minutes ended the agent's turn, whose limit was the same 10 minutes.
+    test "a call of a Symphony tool that ends its own commands outlives the command timeout, whatever is called beside it" do
+      test_root = Path.join(System.tmp_dir!(), "symphony-elixir-claude-code-own-limit-#{System.unique_integer([:positive])}")
+
+      try do
+        workspace_root = Path.join(test_root, "workspaces")
+        workspace = Path.join(workspace_root, "ACME-OWNLIMIT")
+        fake_claude = Path.join(test_root, "fake-claude")
+        File.mkdir_p!(workspace)
+
+        File.write!(fake_claude, """
+        #!/bin/sh
+        printf '%s\\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"t-1","name":"mcp__symphony__run_tests","input":{"files":["a.spec.ts"]}},{"type":"tool_use","id":"t-2","name":"read","input":{"file_path":"README.md"}}]}}'
+        sleep 0.3
+        printf '%s\\n' '{"type":"result","subtype":"success","duration_ms":100,"duration_api_ms":80,"is_error":false,"num_turns":1,"result":"done","session_id":"sess-own","total_cost_usd":0.0,"usage":{"input_tokens":7,"output_tokens":3}}'
+        exit 0
+        """)
+
+        File.chmod!(fake_claude, 0o755)
+
+        write_workflow_file!(Workflow.workflow_file_path(),
+          workspace_root: workspace_root,
+          agent_kind: "claude",
+          agent_command: fake_claude,
+          agent_turn_timeout_ms: 5_000,
+          agent_command_timeout_ms: 30
+        )
+
+        {:ok, session} = AppServer.start_session(workspace)
+        assert {:ok, %{output_tokens: 3}} = AppServer.run_turn(session, "do the thing", %{}, [])
       after
         File.rm_rf(test_root)
       end
@@ -4161,7 +4196,8 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
 
         {:ok, session} = AppServer.start_session(workspace)
 
-        assert {:error, :command_timeout} = AppServer.run_turn(session, "do the thing", %{}, [])
+        assert {:error, {:command_timeout, timeout}} = AppServer.run_turn(session, "do the thing", %{}, [])
+        assert timeout.timeout_ms == 30
       after
         File.rm_rf(test_root)
       end

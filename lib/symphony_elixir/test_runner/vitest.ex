@@ -24,6 +24,9 @@ defmodule SymphonyElixir.TestRunner.Vitest do
   def pick(entry, file, picked), do: JavaScriptTests.pick(entry, file, picked.tests)
 
   @impl true
+  def named_test(name, tests), do: JavaScriptTests.named_test(name, tests)
+
+  @impl true
   def failed_test(failure, _file, tests), do: JavaScriptTests.failed_test(failure, tests)
 
   @impl true
