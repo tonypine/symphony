@@ -653,8 +653,13 @@ YAML
   # The set-up of a new VM leaves it with no machine id, for the copy's sake; this machine goes on, and keeps its own.
   machine_id="$(cat /etc/machine-id)"
   # Sysbox's package restarts Docker and wants no container running, as in a new VM: not on this machine.
-  sudo timeout 600 /usr/local/bin/symphony-agent set-up -without-sysbox \
-    || { log "the host's set-up did not end well in 600 s (exit $?)"; exit 1; }
+  # The set-up says what it did only as each step ends, so what still runs just before the limit is written down.
+  { sleep 590 >/dev/null 2>&1; log "the host's set-up still runs after 590 s:"; ps -eo pid,ppid,etimes,stat,args --sort=etimes | grep -E "symphony-agent|apt|dpkg|systemctl|docker|needrestart" | cut -c1-200; sudo tail -5 /var/log/apt/term.log /var/log/dpkg.log; } >&2 &
+  setup_watch=$!
+  setup_status=0
+  sudo timeout 600 /usr/local/bin/symphony-agent set-up -without-sysbox || setup_status=$?
+  kill "$setup_watch" 2>/dev/null || true
+  [ "$setup_status" = 0 ] || { log "the host's set-up did not end well in 600 s (exit $setup_status)"; exit 1; }
   log "host set up"
   [ ! -s /etc/machine-id ] || { log "the set-up left a machine id"; exit 1; }
   printf '%s\n' "$machine_id" | sudo tee /etc/machine-id >/dev/null
