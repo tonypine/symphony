@@ -28,8 +28,8 @@ and dark (step 5); (c) the console check (step 6).
    page the change touches (from the acceptance criteria and the changed files) and use the
    controls it adds or changes. Find elements with `{{tool:ui_find}}` (the first 20, with `more` when others
    match: narrow it with `within`, `test_id` or `name`) and act with `{{tool:ui_click}}`, `{{tool:ui_type}}` and
-   `{{tool:ui_key}}`. Choose in a select with `{{tool:ui_select}}`; give a file input or a drop zone files you wrote
-   in the workspace with `{{tool:ui_upload}}`; answer a dialog the page opens (alert, confirm, prompt) with
+   `{{tool:ui_key}}`. Choose in a select with `{{tool:ui_select}}`; give a file input, a button that
+   opens the file picker or a drop zone files you wrote in the workspace with `{{tool:ui_upload}}`; answer a dialog the page opens (alert, confirm, prompt) with
    `{{tool:ui_dialog}}`, as every other tool is refused while it is open; reach a tab a link opened with
    `{{tool:ui_tabs}}`; go back with `{{tool:ui_open}}` and `back: true`. `{{tool:ui_requests}}` lists the page's API requests,
    with the body a save or delete sent; to judge a page under reduced motion, call `{{tool:ui_appearance}}`

@@ -55,7 +55,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   `vm_size`. The first one, chosen on the machine's setup page before there is a VM, waits on the machine
   (`vm_settings`) and is its first VM's from when its row is made: the machine makes the VM with it. A later change
   (`change_size/5`, from the machine's page or the Mac app) is kept as the VM's `vm_size_change` and drains
-  the VM: placement puts no new run on it (`draining?/1`) until the change is settled, no run is
+  the VM: placement puts no new run on it (`draining?/1`) until the change is settled, a run no other host
+  takes waits for it (`resizing?/1`, "Host resizing"), no run is
   stopped, and when the last run's spec is gone (`apply_size_when_drained/1`, at the change, at
   each run's end and at each machine report) `vm.reconfigure` goes to the machine with the wanted
   settings. The machine's agent stops the VM, sets them, grows the disk and starts it, and says how
@@ -850,7 +851,13 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   it is settled or failed, sent or not, since `vm.reconfigure` stops the VM; or a person stopped it, or deletes it.
   """
   @spec draining?(map()) :: boolean()
-  def draining?(host), do: being_deleted?(host) or Map.get(host, :stopped_by) != nil or waiting?(Map.get(host, :vm_size_change)) or HostVmReplace.draining?(host)
+  def draining?(host), do: leaving?(host) or waiting?(Map.get(host, :vm_size_change))
+
+  @doc "Whether the host VM `host` takes no new run only until it runs with its new size: it is not stopped, deleted or replaced."
+  @spec resizing?(map()) :: boolean()
+  def resizing?(host), do: not leaving?(host) and waiting?(Map.get(host, :vm_size_change))
+
+  defp leaving?(host), do: being_deleted?(host) or Map.get(host, :stopped_by) != nil or HostVmReplace.draining?(host)
 
   defp waiting?(%{"wanted" => _wanted} = change), do: not is_map_key(change, "failed")
   defp waiting?(_change), do: false

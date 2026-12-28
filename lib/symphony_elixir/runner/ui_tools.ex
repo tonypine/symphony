@@ -960,7 +960,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp run("ui_write_workspace_file", arguments, state), do: write_workspace_file(state, arguments)
 
-  # Files to a target (a file input, a drop zone), else into the device's Downloads.
+  # Files to a target (a file input, a button that opens the file picker, a drop zone), else into the Downloads.
   defp run("ui_upload", %{"from" => [_ | _] = paths} = arguments, state) when length(paths) <= @max_upload_files do
     destination = if is_map(arguments["target"]), do: %{"target" => arguments["target"]}, else: %{"to" => "downloads"}
 
@@ -3518,7 +3518,8 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_key",
-        "A key press with modifiers. key is one character or a key's name in any usual spelling (space, enter, esc, up, page down, f5, shift alone, Android's back), or a chord such as ctrl+a.",
+        "A key press with modifiers. key is one character or a key's name in any usual spelling (space, enter, esc, up, page down, f5, shift alone, Android's back), or a chord such as ctrl+a. " <>
+          "On a web page it answers focused, the element that has the keyboard focus after it (null: none), so pressing Tab needs no look to see where the focus went.",
         %{"key" => %{"type" => "string"}, "modifiers" => %{"type" => "array", "items" => %{"type" => "string", "enum" => ~w(shift control alt meta)}}},
         [
           "key"
@@ -3703,9 +3704,9 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_upload",
-        "Give the app files you wrote in {{evidence_folder}}/: to a file input, as a person picks them, or dropped onto an element that takes dropped files (target); with no target, into the device's shared Downloads, where the system file picker lists them, so an import step picks them there (they stay until the pass ends). Each a regular file of at most 1 MB; its type comes from its extension.",
+        "Give the app files you wrote in {{evidence_folder}}/: to a file input or the button that opens the file picker, as a person picks them, or dropped onto an element that takes dropped files (target); with no target, into the device's shared Downloads, where the system file picker lists them, so an import step picks them there (they stay until the pass ends). Each a regular file of at most 1 MB; its type comes from its extension.",
         %{
-          "target" => Map.put(@target, "description", "The file input or the drop zone: a handle or a locator."),
+          "target" => Map.put(@target, "description", "The file input, the button that opens the file picker or the drop zone: a handle or a locator."),
           "from" => %{"type" => "array", "minItems" => 1, "maxItems" => @max_upload_files, "items" => %{"type" => "string"}, "description" => "The files' paths."}
         },
         ["from"]

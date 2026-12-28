@@ -599,7 +599,8 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
             {{:mac_place_for_github, "mac"}, "run-jobs", "GitHub jobs before it in the queue"},
             {{:low_memory, "linux-1", 1843, 3072}, "run-low", "linux-1 is low on memory"},
             # A host whose agent updates to the build Symphony serves: the run waits for it, never failed.
-            {{:host_updating, "linux-2"}, "run-updating", "host linux-2 is updating its agent"}
+            {{:host_updating, "linux-2"}, "run-updating", "host linux-2 is updating its agent"},
+            {{:host_resizing, "linux-2"}, "run-resizing", "host linux-2 takes no new run until it has its new size"}
           ] do
         assert send_down(pid, run_id, "In Progress", {:shutdown, {:host_held, hold}}) =~ words
         assert {"run.ended", %{counted: false}} = List.last(ticket_events(@repo_key, @issue_id, "run.ended"))

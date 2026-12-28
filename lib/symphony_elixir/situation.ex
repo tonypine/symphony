@@ -1033,6 +1033,9 @@ defmodule SymphonyElixir.Situation do
   defp skipped(:host_updating, skip, _ctx),
     do: base("waiting_for_build", "Host updating", skip_cause(skip), "It starts once the host runs the agent build Symphony serves.", skip[:since])
 
+  defp skipped(:host_resizing, skip, _ctx),
+    do: base("waiting_for_slot", "Host resizing", skip_cause(skip), "It starts once the host runs with its new size.", skip[:since])
+
   defp skipped(:no_platform, skip, _ctx) do
     base("paused_by_rule", "No host platform", skip_cause(skip), "It starts once its host reports the platform its sandboxes run.", skip[:since])
   end

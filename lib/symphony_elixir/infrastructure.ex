@@ -1095,6 +1095,13 @@ defmodule SymphonyElixir.Infrastructure do
   def held_for_agent?(host) when is_map(host), do: not HostVm.draining?(host) and AgentUpdate.updating?(host)
 
   @doc """
+  Whether `host` takes no new run for its VM's new size, from the change until it is settled, and nothing else keeps it
+  from coming back (`HostVm.resizing?/1`). A run waits for such a host ("Host resizing") rather than be refused.
+  """
+  @spec held_for_size?(record()) :: boolean()
+  def held_for_size?(host) when is_map(host), do: HostVm.resizing?(host)
+
+  @doc """
   After a run on host `host_id` finished (its spec forgotten): a settings change its machine waits
   to apply is sent when that was its last run, and so is an update of its agent
   (`SymphonyElixir.Infrastructure.AgentUpdate`).

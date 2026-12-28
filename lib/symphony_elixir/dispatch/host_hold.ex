@@ -15,7 +15,8 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   declined a start permanently (`:start_refused`, until the agent restarts or Symphony runs another
   build), while a person has the only host that would take it stopped (`:host_stopped`), while the hosts that would take it
   update their agent, or run another build than the one Symphony serves (`:host_updating`, never a failure: it starts
-  once the host reports the served build), while the host reports no platform (`:no_platform`), while Symphony does not hold the
+  once the host reports the served build), while the VM of the only hosts that would take it takes a new size
+  (`:host_resizing`), while the host reports no platform (`:no_platform`), while Symphony does not hold the
   runner tarball of its build for the host's platform, which the host would fetch: Symphony is
   building it (`:runner_building`, from a source checkout,
   `SymphonyElixir.Infrastructure.RunnerBuild`), its build failed and is tried again later
@@ -30,7 +31,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   a sandbox reaches Symphony only through its egress proxy, which tunnels HTTPS), and while Symphony has
   no Claude token to hand to the run (`:claude_not_connected`) or only an expired one
   (`:claude_connection_expired`, `SymphonyElixir.Infrastructure.claude_connection/0`). The status reads the gate (`SymphonyElixir.Situation`): "No clone", "Clone missing", "No manifest", "Invalid manifest",
-  "No host for linux", "No host with android-emulator", "Host full", "Room kept for GitHub jobs", "Host low on memory", "Mac full", "GitHub jobs first", "Host refuses runs", "Host stopped", "Host updating", "No host platform", "Building the runner", "Runner build
+  "No host for linux", "No host with android-emulator", "Host full", "Room kept for GitHub jobs", "Host low on memory", "Mac full", "GitHub jobs first", "Host refuses runs", "Host stopped", "Host updating", "Host resizing", "No host platform", "Building the runner", "Runner build
   failed", "No runner in this build", "No Claude
   Code", "Claude Code checksum mismatch", "No image pull credential", "Image pull
   credential refused", "Symphony not on HTTPS", "Claude not connected", "Claude connection expired". A run of any other kind starts on the Mac and is never held here.
@@ -43,7 +44,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   alias SymphonyElixir.RemoteRuns.{Dispatcher, HostRun, Placement}
 
   @gates ~w(no_clone clone_missing no_manifest invalid_manifest no_linux_host no_macos_host no_capable_host no_free_slot place_kept_for_github
-             low_memory mac_full mac_place_for_github start_refused host_stopped host_updating no_platform runner_building runner_build_failed no_runner no_claude_code
+             low_memory mac_full mac_place_for_github start_refused host_stopped host_updating host_resizing no_platform runner_building runner_build_failed no_runner no_claude_code
              claude_code_mismatch no_pull_credential pull_credential_refused pull_credential_unreadable symphony_not_https
              claude_not_connected claude_connection_expired)a
 
@@ -71,6 +72,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
           | :start_refused
           | :host_stopped
           | :host_updating
+          | :host_resizing
           | :no_platform
           | :runner_building
           | :runner_build_failed
@@ -139,6 +141,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   defp line({:start_refused, host, reason}), do: {"host #{host} refuses its runs: #{reason}", :start_refused}
   defp line({:host_stopped, host, who}), do: {"host #{host} is stopped, by #{who}", :host_stopped}
   defp line({:host_updating, host}), do: {"host #{host} is updating its agent to the build Symphony serves", :host_updating}
+  defp line({:host_resizing, host}), do: {"host #{host} takes no new run until it has its new size, once the runs on it end", :host_resizing}
   defp line(:no_platform), do: {"its host reports no platform to fetch the runner for", :no_platform}
 
   defp line({:no_runner, platform, {:building, nil}}), do: {"Symphony is building the #{RunnerTarball.platform_name(platform)} runner for this version", :runner_building}

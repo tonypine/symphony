@@ -317,8 +317,9 @@ globalThis.DragEvent ??= class {
 };
 
 // A browser with tabs whose elements are fakes the driver's in-page functions run on: a file
-// input (id 1), a drop zone (2), a select (3), a button that opens a confirm dialog (4), and one
-// whose confirm opens an alert when it is accepted and finds the page gone when it is dismissed (5).
+// input (id 1), a drop zone (2), a select (3), a button that opens a confirm dialog (4), one
+// whose confirm opens an alert when it is accepted and finds the page gone when it is dismissed (5), a
+// button that opens the file picker (7) and an area that takes no files (8).
 function tabbedPlaywright() {
   const calls = [];
   const contextListeners = {};
@@ -346,7 +347,21 @@ function tabbedPlaywright() {
       throw new Error("Target page, context or browser has been closed");
     },
   };
-  const dropZone = { dispatched: [], dispatchEvent: (event) => dropZone.dispatched.push(event) };
+  // An area's `takes`: whether it cancels a dragover, as an area that takes dropped files does.
+  const area = (takes) => {
+    const dom = {
+      dispatched: [],
+      closest: () => null,
+      dispatchEvent: (event) => {
+        dom.dispatched.push(event);
+        return !(takes && event.type === "dragover");
+      },
+    };
+    return dom;
+  };
+  const [dropZone, plainArea] = [area(true), area(false)];
+  const button = { dispatched: [], closest: () => button, dispatchEvent: (event) => button.dispatched.push(event) };
+  const filePicker = { setFiles: async (files) => calls.push(["setFiles", files.map((file) => [file.name, file.mimeType, file.buffer.toString()])]) };
   const select = Object.assign(new HTMLSelectElement(), { options: [{ value: "s", label: "Small" }, { value: "l", label: "Large" }] });
   const disabledButton = { getRootNode: () => ({ elementsFromPoint: () => [disabledButton] }) };
   const handleOf = (dom, extra = {}) => ({ evaluate: async (inPage, argument) => inPage(dom, argument), ...extra });
@@ -397,6 +412,16 @@ function tabbedPlaywright() {
         },
       ),
     ],
+    [
+      "0.7",
+      handleOf(button, {
+        click: async ({ trial } = {}) => {
+          calls.push([trial ? "trial click" : "click"]);
+          if (!trial) tabs[0].waiting.filechooser(filePicker);
+        },
+      }),
+    ],
+    ["0.8", handleOf(plainArea, { click: async ({ trial } = {}) => calls.push([trial ? "trial click" : "click"]) })],
   ]);
 
   function openTab(url) {
@@ -405,6 +430,8 @@ function tabbedPlaywright() {
       listeners,
       address: url,
       on: (event, listener) => (listeners[event] = listener),
+      waiting: {},
+      waitForEvent: (event) => new Promise((answer) => (tab.waiting[event] = answer)),
       mainFrame: () => "main",
       url: () => tab.address,
       title: async () => `Title of ${tab.address}`,
@@ -433,7 +460,7 @@ function tabbedPlaywright() {
 
   const context = { setDefaultTimeout: () => {}, newCDPSession: openProtocolSession, on: (event, listener) => (contextListeners[event] = listener), newPage: async () => openTab("about:blank"), pages: () => [...tabs], close: async () => {} };
   const browser = { newBrowserCDPSession: openProtocolSession, newContext: async ({ viewport }) => (viewport === null ? unsized : context), close: async () => {} };
-  return { calls, tabs, dropZone, openTab, selectors: { setTestIdAttribute: () => {}, register: async () => {} }, chromium: { launch: async () => browser } };
+  return { calls, tabs, dropZone, plainArea, button, openTab, selectors: { setTestIdAttribute: () => {}, register: async () => {} }, chromium: { launch: async () => browser } };
 }
 
 async function startedTabbed() {
@@ -457,6 +484,24 @@ test("upload gives the files to a file input, or drops them onto a drop zone", a
   const [dropped] = playwright.dropZone.dispatched.at(-1).dataTransfer.files;
   assert.equal(dropped.name, "notes.txt");
   assert.equal(await dropped.text(), "hello");
+});
+
+test("upload picks the files in the file picker a button opens, and drops nothing onto it", async () => {
+  const { playwright, driver } = await startedTabbed();
+  const files = [{ name: "photo.jpg", content_base64: base64("jpeg"), mime_type: "image/jpeg" }];
+
+  assert.deepEqual(await driver.upload({ target: { handle: "0.7" }, files }), { uploaded: [{ name: "photo.jpg", size: 4 }] });
+  assert.deepEqual(playwright.calls.slice(-2), [["click"], ["setFiles", [["photo.jpg", "image/jpeg", "jpeg"]]]]);
+  assert.deepEqual(playwright.button.dispatched, []);
+});
+
+test("upload to an element that takes no file and opens no file picker says the app got none", async () => {
+  const { playwright, driver } = await startedTabbed();
+  const files = [{ name: "photo.jpg", content_base64: base64("jpeg") }];
+
+  await assert.rejects(driver.upload({ target: { handle: "0.8" }, files }), (error) => error.code === "not_shown" && /opened no file picker/.test(error.detail));
+  assert.deepEqual(playwright.plainArea.dispatched.map((event) => event.type), ["dragenter", "dragover", "dragleave"]);
+  assert.deepEqual(playwright.calls.at(-1), ["click"]);
 });
 
 test("upload refuses a point, a name that is not a file's and a file over 1 MB", async () => {
@@ -644,9 +689,9 @@ function queriedPlaywright(answers) {
     ...scoped(""),
     locator: (selector) => ({ ...locator(selector), ...scoped(`${selector} > `), locator: (inner) => locator(`${selector} > ${inner}`) }),
   };
-  const context = { setDefaultTimeout: () => {}, newCDPSession: openProtocolSession, on: (_event, listener) => listener(page), newPage: async () => page, close: async () => {} };
+  const context = { setDefaultTimeout: () => {}, newCDPSession: openProtocolSession, on: (_event, listener) => listener(page), newPage: async () => page, pages: () => [page], close: async () => {} };
   const browser = { newBrowserCDPSession: openProtocolSession, newContext: async ({ viewport }) => (viewport === null ? unsized : context), close: async () => {} };
-  return { queries, evaluated, selectors: { setTestIdAttribute: () => {}, register: async () => {} }, chromium: { launch: async () => browser } };
+  return { page, queries, evaluated, selectors: { setTestIdAttribute: () => {}, register: async () => {} }, chromium: { launch: async () => browser } };
 }
 
 const save = { role: "button", name: "Save", test_id: "save", text: "Save", value: null, states: ["enabled", "visible"], frame: { x: 0, y: 0, width: 10, height: 10 }, handle: "0.4" };
@@ -814,4 +859,19 @@ test("an entry whose page does not load is answered with why", async () => {
   const { driver } = await storybookDriver([], { onGoto });
   const { drawn } = await driver.catalog_draw({ width: 600, entries: [{ component: "button", state: "default", appearance: "light" }] });
   assert.equal(drawn[0].error.detail, "http://site.test/iframe.html?id=button--default did not open: net::ERR_CONNECTION_REFUSED");
+});
+
+test("a key answers the element that has the focus after it, null when none has, and nothing the page does not say", async () => {
+  const answers = { "*:focus": [{ ...save, role: "group", name: null, handle: "0.3" }, save] };
+  const playwright = queriedPlaywright(answers);
+  const pressed = [];
+  Object.assign(playwright.page, { keyboard: { press: async (key) => pressed.push(key) }, screenshot: async () => PNG });
+  const driver = await driverWith(playwright);
+  await driver.start({ target: { base_url: "http://app.test" } });
+  assert.equal((await driver.key({ key: "Tab" })).focused, save, "in a shadow tree the innermost element has it");
+  answers["*:focus"] = [];
+  assert.equal((await driver.key({ key: "Tab" })).focused, null);
+  playwright.page.locator = () => ({ evaluateAll: async () => { throw new Error("Execution context was destroyed"); } });
+  assert.ok(!("focused" in (await driver.key({ key: "Enter" }))));
+  assert.deepEqual(pressed, ["Tab", "Tab", "Enter"]);
 });

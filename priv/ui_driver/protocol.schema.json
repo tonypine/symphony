@@ -38,7 +38,7 @@
     "update_feed": { "tool": "ui_update_feed", "group": "lifecycle", "description": "The update feed install serves: its mode, switched when asked, and the requests it answered." },
     "menu_bar": { "tool": "ui_menu_bar", "group": "system", "description": "The app's status-bar or menu-bar items." },
     "sample": { "tool": "ui_sample", "group": "perf", "description": "A CPU and hang sample of the app's process, written as a report file." },
-    "upload": { "tool": "ui_upload", "group": "files", "description": "Give the app files: to a file input, or dropped onto an element that takes dropped files (target), as a person picking or dragging them in; or into the device's shared Downloads, where the system file picker lists them (to: downloads)." },
+    "upload": { "tool": "ui_upload", "group": "files", "description": "Give the app files: to a file input, in the file picker an element's click opens, or dropped onto an element that takes dropped files (target), as a person picking or dragging them in; or into the device's shared Downloads, where the system file picker lists them (to: downloads)." },
     "dialog": { "tool": "ui_dialog", "group": "dialogs", "description": "The dialog the page opened (alert, confirm, prompt, beforeunload), accepted or dismissed when asked." },
     "select": { "tool": "ui_select", "group": "forms", "description": "Choose options in a select, by their value or label." },
     "tabs": { "tool": "ui_tabs", "group": "tabs", "description": "The browser's tabs, and a tab selected, opened or closed when asked." }
@@ -455,7 +455,15 @@
         "modifiers": { "type": "array", "uniqueItems": true, "description": "control_or_meta is the platform's own shortcut key: Command on a Mac, Control elsewhere.", "items": { "enum": ["shift", "control", "alt", "meta", "control_or_meta"] } }
       }
     },
-    "key_result": { "$ref": "#/definitions/acted" },
+    "key_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "changed": { "type": "boolean", "description": "As in acted." },
+        "page": { "$ref": "#/definitions/page", "description": "As in acted." },
+        "focused": { "anyOf": [{ "$ref": "#/definitions/element" }, { "type": "null" }], "description": "The element that has the keyboard focus after the key, null when none has it. Left out when the adapter does not know, or when the key led to another page or a dialog." }
+      }
+    },
     "scroll_params": {
       "description": "With no target, the page: a web page as a whole, or, where the page itself does not scroll (every native app, a web app laid out to the window), the scroll area at the middle of the window.",
       "oneOf": [
