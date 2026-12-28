@@ -63,10 +63,10 @@ public struct ConductorWatch: Decodable, Equatable {
         return steered ? "steered this run" : nil
     }
 
-    /// "at its next turn", "now"; nil when it says neither.
+    /// "at its next step", "now"; nil when it says neither.
     public var timing: String? {
         switch when {
-        case "next_turn": "at its next turn"
+        case "next_turn": "at its next step"
         case "now": "now"
         default: nil
         }

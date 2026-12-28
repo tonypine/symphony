@@ -51,6 +51,22 @@ defmodule SymphonyElixir.Conductor.SteerTest do
     assert Steer.turn_prompt(nil, false, fn -> "no run" end) == "no run"
   end
 
+  test "a tool's answer takes what waits for the run, once, and is recorded so; what an interrupt brings stays for the turn after it", ctx do
+    Steer.queue(ctx.run_id, ctx.steer)
+    assert Steer.take_guidance(ctx.run_id) == ""
+    watch_on!()
+    assert Steer.take_guidance(nil) == ""
+
+    assert Steer.take_guidance(ctx.run_id) =~ "<conductor_guidance>\nRead the build error before you change the code again.\n</conductor_guidance>"
+    assert [%{payload: %{delivered: %{how: "tool_answer", at: _at}}}] = steers(ctx.issue_id)
+    assert Steer.take_guidance(ctx.run_id) == ""
+
+    review = %{run_id: ctx.run_id, run_profile: %{kind: :code_review, harness: "claude"}}
+    assert Steer.deliver(review, %{ctx.steer | when: "now"}) == :ok
+    assert Steer.take_guidance(ctx.run_id) == ""
+    assert Steer.turn_prompt(ctx.run_id, true, fn -> flunk("the resumed turn carries the steer alone") end) =~ "Read the build error"
+  end
+
   test "a turn resumed after an interrupt is the steer alone, recorded as delivered now", ctx do
     watch_on!()
     Steer.queue(ctx.run_id, %{ctx.steer | when: "now"})

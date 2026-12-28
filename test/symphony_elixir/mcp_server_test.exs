@@ -1363,6 +1363,35 @@ defmodule SymphonyElixir.McpServerTest do
     end
   end
 
+  test "what waits for the agent goes with the answer of the tool it calls, after it, and never with the call that ends its step" do
+    server = unique_server()
+    start_supervised!({McpServer, name: server})
+    {:ok, waiting} = Agent.start_link(fn -> "Guidance: run one file." end)
+
+    context = %{
+      issue_id: "issue-1",
+      workspace: System.tmp_dir!(),
+      forward_tool: fn _tool, _arguments -> %{"output" => "the answer", "success" => true} end,
+      take_guidance: fn -> Agent.get_and_update(waiting, &{&1, ""}) end
+    }
+
+    session = start_transport_session!(context, server)
+    socket = connect_session!(session)
+    call = fn id, name, arguments -> request!(socket, id, "tools/call", %{"name" => name, "arguments" => arguments})["result"] end
+
+    try do
+      ended = call.(1, "ticket_record", %{"type" => "step.completed", "payload" => %{"step_id" => "code", "outcome" => "passed"}})
+      assert [%{"text" => _ended}] = ended["content"]
+      assert [%{"text" => _verdict}] = call.(2, "qa_verdict", %{})["content"]
+      assert [%{"text" => "the answer"}, %{"type" => "text", "text" => guidance}] = call.(3, "ticket_record", %{"type" => "note", "payload" => %{"text" => "n"}})["content"]
+      assert guidance =~ ~r/\AGuidance: run one file\.\n\nIf another agent started you as its helper/
+      assert [%{"text" => "the answer"}] = call.(4, "ticket_record", %{"type" => "note", "payload" => %{"text" => "n"}})["content"]
+    after
+      close_socket(socket)
+      McpServer.stop_session(session, server: server)
+    end
+  end
+
   test "run_checks outlives its own commands' timeout by a minute, whatever the operator's tool timeout" do
     server = unique_server()
     start_supervised!({McpServer, name: server})

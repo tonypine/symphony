@@ -21,6 +21,8 @@ defmodule SymphonyElixir.McpServer do
   # macOS `sun_path` is 104 bytes including the trailing NUL (Linux allows 108).
   @max_socket_path_bytes 103
   @shim_prefix "symphony-mcp-shim-"
+  # A helper the agent started calls the same tools, and the guidance is for the agent.
+  @for_a_helper "If another agent started you as its helper, that guidance is for it: put it, word for word, in your answer to it."
   @orphaned_socket_dir_grace_seconds 5
 
   # A remote run's tools (`SymphonyElixir.RemoteRuns`). The runner in the sandbox answers the tools
@@ -755,11 +757,13 @@ defmodule SymphonyElixir.McpServer do
 
     case run_tool(tool, arguments, context, request_meta, connection) do
       {{:ok, result}, buffer} ->
-        {tool_response(id, answer_text(result, context), Map.get(result, "success") != true, Map.get(result, "pictures", [])), buffer}
+        error? = Map.get(result, "success") != true
+        response = tool_response(id, answer_text(result, context), error?, Map.get(result, "pictures", []))
+        {add_guidance(response, tool, arguments, context), buffer}
 
       {{:timeout, timeout_ms}, buffer} ->
         called = ToolNames.call_name_or_given(harness(context), tool)
-        {tool_response(id, tool_timeout_output(called, timeout_ms), true), buffer}
+        {id |> tool_response(tool_timeout_output(called, timeout_ms), true) |> add_guidance(tool, arguments, context), buffer}
 
       {{:raised, kind, reason, stacktrace}, buffer} ->
         {handler_failure(kind, reason, stacktrace, payload, context, request_meta), buffer}
@@ -1074,6 +1078,24 @@ defmodule SymphonyElixir.McpServer do
   defp tool_response(id, text, error?, pictures \\ []) do
     response(id, %{"content" => [%{"type" => "text", "text" => text} | Enum.flat_map(pictures, &image_block/1)], "isError" => error?})
   end
+
+  # What the Conductor told the run while its agent works (the session's `:take_guidance`) goes with the answer of the
+  # next tool the agent calls, after it: a turn may last the whole run, and the agent reads nothing else before its
+  # end. The call that ends the agent's step takes none, since the agent may stop there: what still waits is the
+  # next turn's.
+  defp add_guidance(response, tool, arguments, %{take_guidance: take_guidance}) when is_function(take_guidance, 0) do
+    with false <- ends_step?(tool, arguments),
+         guidance when guidance != "" <- take_guidance.() do
+      update_in(response, ["result", "content"], &(&1 ++ [%{"type" => "text", "text" => guidance <> "\n\n" <> @for_a_helper}]))
+    else
+      _nothing_to_add -> response
+    end
+  end
+
+  defp add_guidance(response, _tool, _arguments, _context), do: response
+
+  defp ends_step?("ticket_record", %{"type" => "step.completed"}), do: true
+  defp ends_step?(tool, _arguments), do: tool in ["qa_verdict", "review_verdict"]
 
   # A tool's picture as its agent sees it. The text answers without one that cannot be read.
   defp image_block(path) do

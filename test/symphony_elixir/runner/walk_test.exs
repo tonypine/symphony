@@ -1050,6 +1050,36 @@ defmodule SymphonyElixir.Runner.WalkTest do
     for {:turn, _later_step, _session, prompt} <- messages, do: refute(prompt =~ "Guidance from the Conductor")
   end
 
+  # MA-93: guidance sent 11 minutes before the call it warned of waited for a turn the run never had.
+  test "a steer that comes down the socket while the agent works is read with its next tool's answer, and the work is not sent back for it", context do
+    test = self()
+    mcp_server = :"walk_mcp_#{System.unique_integer([:positive])}"
+    start_supervised!({McpServer, name: mcp_server})
+
+    script = fn
+      "code", _prompt, session, _turn_options ->
+        send_line(context.control, %{type: "steer", text: "Keep the README to one line."})
+        wait_for_steer(context.names.steers)
+        for _call <- 1..2, do: send(test, {:tool_answer, call_tool!(session, mcp_server, "list_tests", %{"files" => ["README.md"]})})
+        File.write!(Path.join(session.workspace, "README.md"), "one line\n")
+        commit!(session.workspace, "change")
+        record_step(session, "code", %{outcome: "passed"})
+
+      step, _prompt, session, _turn_options ->
+        record_step(session, step, %{outcome: "passed"})
+    end
+
+    assert context |> start_walk(script) |> Task.await(20_000) == {:done, :handed_off}
+    assert_received {:tool_answer, %{"content" => [_answer, %{"text" => guidance}]}}
+    assert guidance =~ "Guidance from the Conductor"
+    assert guidance =~ "<conductor_guidance>\nKeep the README to one line.\n</conductor_guidance>"
+    assert_received {:tool_answer, %{"content" => [_answer_alone]}}
+    {:messages, messages} = Process.info(self(), :messages)
+    assert [{"code", _prompt}, {"handoff", handoff}] = for({:turn, step, _session, prompt} <- messages, do: {step, prompt})
+    refute handoff =~ "Guidance from the Conductor"
+    refute Enum.any?(ReportBuffer.journal(context.names.buffer), &(&1["type"] == "note" and &1["payload"]["text"] =~ "never read it"))
+  end
+
   # The tests fail once, and a steer comes as they pass (`steer`, a line of the control socket); what
   # the turns of the walk got, in order: `{step, prompt}`.
   defp walk_steered_during_tests(context, steer, handoff \\ fn _turn -> %{outcome: "passed"} end) do
@@ -3652,7 +3682,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert reviewed =~ "<conductor_guidance>\nJudge the empty state too.\n</conductor_guidance>"
 
       notes = for %{"type" => "note", "payload" => %{"text" => text}} <- ReportBuffer.journal(context.names.buffer), do: text
-      assert ["The Conductor's guidance came after this run's last agent turn had started, so the agent never read it: Look at the footer."] = Enum.filter(notes, &(&1 =~ "guidance"))
+      assert ["The Conductor's guidance came too late in this run, so its agent never read it: Look at the footer."] = Enum.filter(notes, &(&1 =~ "guidance"))
     end
 
     test "a pass that cannot end, or cannot be read, fails the run", context do

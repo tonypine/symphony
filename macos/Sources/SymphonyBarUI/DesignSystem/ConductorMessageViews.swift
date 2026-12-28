@@ -401,7 +401,7 @@ public struct ConductorRunNote: View {
 
 extension ConductorRunNote: NamedComponent {}
 
-/// When the Conductor's guidance reaches the run: "at its next turn", "now".
+/// When the Conductor's guidance reaches the run: "at its next step", "now".
 private struct TimingChip: View {
     let text: String
 

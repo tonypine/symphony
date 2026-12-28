@@ -33,9 +33,10 @@ Write your answer as one JSON object and nothing else, with exactly these fields
 }
 
 The steer:
-- `next_turn` puts the message at the top of the run's next agent turn. `now` interrupts the turn the
-  run is in and resumes the same conversation with your message; use it only when every minute the
-  run goes on is wasted.
+- `next_turn` gives the run the message with the answer of the next Symphony tool it calls, or at the
+  top of its next agent turn, whichever comes first. `now` interrupts the turn the run is in and
+  resumes the same conversation with your message; use it only when every minute the run goes on is
+  wasted.
 - The run works on while you look. When it is a failed step that made Symphony look, your steer answers
   that step: if the step has passed by the time the steer arrives, the run is not sent back, and its
   next agent turn reads your words and goes on.

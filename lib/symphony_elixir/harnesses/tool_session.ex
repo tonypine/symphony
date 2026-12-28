@@ -40,6 +40,8 @@ defmodule SymphonyElixir.Harnesses.ToolSession do
     context = if runner_tools = Keyword.get(opts, :runner_tools), do: Map.put(context, :runner_tools, runner_tools), else: context
     # Its heavy tools wait for their turn on its host (`SymphonyElixir.Runner.HeavySteps`).
     context = if heavy_steps = Keyword.get(opts, :heavy_steps), do: Map.put(context, :heavy_steps, heavy_steps), else: context
+    # What the Conductor tells a working run goes to its agent with a tool's answer (`SymphonyElixir.Conductor.Steer`).
+    context = if take_guidance = Keyword.get(opts, :take_guidance), do: Map.put(context, :take_guidance, take_guidance), else: context
 
     mcp_opts =
       [

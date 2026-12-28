@@ -147,7 +147,7 @@ defmodule SymphonyElixir.Runner.Walk do
   @error_max 2_000
   # The most of the guidance no turn read that the run's note carries, under what a note may hold.
   @unread_guidance_max 3_500
-  @unread_guidance "The Conductor's guidance came after this run's last agent turn had started, so the agent never read it: "
+  @unread_guidance "The Conductor's guidance came too late in this run, so its agent never read it: "
 
   @typedoc "How a walk ends."
   @type result ::
@@ -398,11 +398,9 @@ defmodule SymphonyElixir.Runner.Walk do
     end
   end
 
-  # The host acknowledged guidance as it came; what no turn was left to read is said on the ticket. A run whose
-  # queue is gone still reports its end.
+  # The host acknowledged guidance as it came; what no turn was left to read is said on the ticket.
   defp note_unread_guidance(context) do
-    with pid when is_pid(pid) <- GenServer.whereis(context.steers),
-         [_ | _] = steers <- Steers.take(pid) do
+    with [_ | _] = steers <- take_steers(context) do
       guidance = steers |> Enum.map_join("\n\n", & &1.text) |> SecretRedaction.first_characters(@unread_guidance_max)
       RemoteSink.record_event(context, "note", %{text: @unread_guidance <> guidance}, [])
     end
@@ -1620,7 +1618,8 @@ defmodule SymphonyElixir.Runner.Walk do
           on_question: &asked(owner, &1, &2, context.answers),
           path_unlocks: context.path_unlocks,
           desktop_jobs: Keyword.get(context.e2e_tests_opts, :desktop_jobs),
-          heavy_steps: heavy_steps(context, hold_turn_clock(owner, context.run_id))
+          heavy_steps: heavy_steps(context, hold_turn_clock(owner, context.run_id)),
+          take_guidance: fn -> waiting_guidance(context) end
         ),
         context.session_options
       )
@@ -1819,13 +1818,21 @@ defmodule SymphonyElixir.Runner.Walk do
   @doc """
   The Conductor's guidance that came since the run's last agent turn, taken off the queue, as the words the
   next turn's prompt opens with: a step of the walk's, or of a stepped QA pass (`SymphonyElixir.Runner.QaSteps`).
-  Empty when none waits.
+  Empty when none waits. A tool the agent calls in the meantime takes it with its answer (`SymphonyElixir.McpServer`).
   """
   @spec waiting_guidance(map()) :: String.t()
   def waiting_guidance(context) do
-    case Steers.take(context.steers) do
+    case take_steers(context) do
       [] -> ""
       steers -> Steer.guidance(steers) <> "\n\n" <> passed_since_words(steers, context)
+    end
+  end
+
+  # A queue that is gone holds nothing: neither a run's end nor a tool's answer fails for it.
+  defp take_steers(context) do
+    case GenServer.whereis(context.steers) do
+      pid when is_pid(pid) -> Steers.take(pid)
+      _gone -> []
     end
   end
 

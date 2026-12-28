@@ -3683,25 +3683,27 @@ its newest lines, elapsed time and tokens, and `failed_step`, the newest step th
 with its `step_id`, `title`, `reason` and `output`, the start and the end, 3,000 characters
 in all, of its report, else of its `step_output` artifact) and may answer:
 
-- `steer` with `when: next_turn`: the message waits on the run and opens its next agent turn (the
-  next step's prompt, a stepped QA pass's included, or the next continuation turn), marked as
-  guidance from the Conductor and wrapped as untrusted data;
+- `steer` with `when: next_turn`: the message waits on the run and goes to its agent with the answer
+  of the next Symphony tool it calls, or opens its next agent turn (the next step's prompt, a stepped
+  QA pass's included, or the next continuation turn), whichever comes first, marked as guidance from
+  the Conductor and wrapped as untrusted data. The call that ends the agent's step, or gives its
+  verdict, never carries it, since the agent may stop there;
 - `steer` with `when: now`: on the Claude harness, the agent turn the run is in ends and the same
   session resumes with the message as a new turn, which counts as no turn of its own and spends no
   retry. A run in a machine step, between turns, on another harness, or in a QA or Code Review turn is
-  never interrupted: the message waits for its next turn instead;
+  never interrupted: the message goes with its next tool answer or turn instead;
 - `stop`, only with `allow_stop: true` and together with a question to the person (`ask_person`):
   the run ends through the run-stop path (the one behind `POST /api/v1/control/stop`, never the
   ticket cancel) and the ticket pauses on the question.
 
 A ticket's coding run works on a host, so its steer goes down the host's command stream (a
-`run.steer` command) to the run's runner, which opens the agent's next turn with it: on a host,
-`now` waits for the next turn as well. A steer still waiting when the work would be checked or handed
+`run.steer` command) to the run's runner, which hands it to the agent the same way: on a host,
+`now` interrupts nothing either. A steer still waiting when the work would be checked or handed
 off sends the run back to the step that writes the code. One that answers a failed step
 (`failed_step` on the command: a turn that looked at that failure sent it, with no new version of the plan)
 does not once that step passed: the walk goes on, and its next agent turn, at the latest the
 handoff's, reads the steer and that the step passed since, and may still send the work back to the code.
-A stepped QA pass's next step opens with it too. One that came after the run's last agent turn had started is
+A stepped QA pass's next step opens with it too. One that came after the last tool call of the run's last agent turn is
 read by nobody, and a note on the ticket says so with its text as the run ends. The steer is stored as pending when it is sent, so a restart
 does not lose it: it goes down the host's stream again at startup and whenever the host's agent
 connects, until the agent answers it. It is recorded as delivered once the agent acks it. The agent

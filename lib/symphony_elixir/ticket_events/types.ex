@@ -287,7 +287,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   `run_id`: its `text` (at most 24,000 characters: what the turn said and, for a plan the run was not told
   yet, the plan's summary and every check), when it asked for it (`when`: `next_turn`, `now`
   or `stop`), what made it look (`trigger`) and how and when it reached the run (`delivered`: `how`,
-  `next_turn`, `now` or `stopped`, and `at`), or why it never did (`undelivered`, at most 500
+  `tool_answer`, `next_turn`, `now` or `stopped`, and `at`), or why it never did (`undelivered`, at most 500
   characters: a run on a host whose agent declined it, or that ended first).
 
   `brief.written` is an agent's, in an implementation, rework or review-feedback run: what the ticket
@@ -1459,7 +1459,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       required: [text: {:string, 24_000}, when: {:enum, ~w(next_turn now stop)}, trigger: {:enum, @watch_triggers}],
       optional:
         [
-          delivered: {:map, how: {:enum, ~w(next_turn now stopped)}, at: :string},
+          delivered: {:map, how: {:enum, ~w(next_turn now stopped tool_answer)}, at: :string},
           undelivered: {:string, 500},
           plan_version: :non_neg_integer
         ] ++ @signal,

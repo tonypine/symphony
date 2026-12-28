@@ -2,15 +2,16 @@ defmodule SymphonyElixir.Conductor.Steer do
   @moduledoc """
   How the Conductor's guidance reaches a running run (`SymphonyElixir.Conductor.Watch`).
 
-  A steer is queued on the run (`queue/2`) and delivered at the top of the run's next agent turn,
-  its next step's prompt or its next continuation turn (`turn_prompt/3`), marked as guidance from
-  the Conductor and wrapped as untrusted data. A steer asked for `now` also interrupts the agent turn
+  A steer is queued on the run (`queue/2`) and delivered with the answer of the next Symphony tool its
+  agent calls (`take_guidance/1`, `SymphonyElixir.McpServer`), or at the top of the run's next agent turn,
+  its next step's prompt or its next continuation turn (`turn_prompt/3`), whichever comes first, marked
+  as guidance from the Conductor and wrapped as untrusted data. A steer asked for `now` also interrupts the agent turn
   the run is in (`interrupt/1`): the run registers each agent turn while it runs (`during_turn/2`),
   the turn's event stream ends on the interrupt (`SymphonyElixir.Harnesses.EventStream`), and the
   run resumes the same session with the steer as a new turn. A run in no agent turn (a machine step,
   or between turns) is never interrupted: the steer waits for the next turn. Each steer is recorded
-  as it reaches the run, a `conductor.steer` event under the run's `run_id` saying how (`now` or
-  `next_turn`) and when; one the run never reached is recorded with no `delivered` once the run ends
+  as it reaches the run, a `conductor.steer` event under the run's `run_id` saying how (`now`,
+  `next_turn` or `tool_answer`) and when; one the run never reached is recorded with no `delivered` once the run ends
   (`drop/1`). Every steer to a coding run names the version of the ticket's plan the run works from
   once it read it (`plan_version`), and carries that plan when the run was not told it yet: its summary
   and checks always, whole, and its text when all of it fits; when it does not, the steer says so and
@@ -20,7 +21,7 @@ defmodule SymphonyElixir.Conductor.Steer do
 
   A run on a host (`SymphonyElixir.RunKind.host_kinds/0`) has no queue here: `deliver/2` sends its
   steer down the host's command stream (`SymphonyElixir.RemoteRuns.Control.send_steer/2`), and its
-  runner opens the agent's next turn with it; a steer for one that ended is refused, saying so. It
+  runner hands it to the agent the same way; a steer for one that ended is refused, saying so. It
   is recorded once its host answers it: delivered at the run's next turn, or undelivered with the
   reason (`record_undelivered/3`) when the host declines it or the run ends first; a steer that names
   the Conductor turn that asked for it (`asked_by`) is then also said on the ticket as not done
@@ -66,6 +67,7 @@ defmodule SymphonyElixir.Conductor.Steer do
           required(:issue_id) => String.t(),
           optional(:plan_version) => non_neg_integer(),
           optional(:failed_step) => String.t(),
+          optional(:interrupts) => boolean(),
           optional(:asked_by) => %{junction: String.t(), run_id: String.t()}
         }
 
@@ -148,8 +150,9 @@ defmodule SymphonyElixir.Conductor.Steer do
     if host_run?(run) do
       Control.send_steer(run_id, steer)
     else
-      queue(run_id, steer)
-      if steer.when == "now" and claude_run?(run), do: interrupt(run_id)
+      interrupts? = steer.when == "now" and claude_run?(run)
+      queue(run_id, Map.put(steer, :interrupts, interrupts?))
+      if interrupts?, do: interrupt(run_id)
       :ok
     end
   end
@@ -235,6 +238,23 @@ defmodule SymphonyElixir.Conductor.Steer do
         Enum.each(steers, &record(&1, run_id, %{how: how, at: DateTime.to_iso8601(DateTime.utc_now())}))
         section = guidance(steers)
         if now?, do: section, else: PromptBuilder.open_message(default.(), section <> "\n\n")
+    end
+  end
+
+  @doc """
+  The guidance waiting for the run `run_id`, as the answer of the tool its agent just called carries it
+  (`SymphonyElixir.McpServer`), recorded as delivered; empty when none waits. Behind a steer that interrupts the
+  turn all of it stays queued: the turn ends with that answer unread, and the turn after it opens with them.
+  """
+  @spec take_guidance(String.t() | nil) :: String.t()
+  def take_guidance(run_id) do
+    with true <- is_binary(run_id) and enabled?(),
+         false <- Enum.any?(waiting(run_id), &Map.get(&1, :interrupts, false)),
+         [_ | _] = steers <- take(run_id) do
+      Enum.each(steers, &record(&1, run_id, %{how: "tool_answer", at: DateTime.to_iso8601(DateTime.utc_now())}))
+      guidance(steers)
+    else
+      _none -> ""
     end
   end
 
