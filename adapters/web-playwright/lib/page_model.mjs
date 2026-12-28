@@ -10,7 +10,8 @@
 // and their children lifted, unless they carry the target's test id attribute or text of their
 // own. Each element gets a handle the page keeps for as long as its document lives: the number the
 // document got from the driver the first time it was read (`document`), and the element's own.
-export function inPage(element, { mode, attribute, document: number, within = null, depth = null, limit = null }) {
+// An element of a page inside the page is said where the window shows it: `place` is that page's (frames.mjs).
+export function inPage(element, { mode, attribute, document: number, within = null, depth = null, limit = null, place = null }) {
   const state = (window.__symphonyElements ??= { document: number, handles: new WeakMap(), elements: new Map(), next: 1 });
 
   const explicitRoles = {
@@ -80,12 +81,14 @@ export function inPage(element, { mode, attribute, document: number, within = nu
 
   const isNeverShown = (node) => ["script", "style", "template", "noscript", "head", "meta", "link"].includes(node.tagName.toLowerCase());
 
-  // The role the element has of its own, explicit or implicit, in the protocol's list; null for one with none.
+  // The role the element has of its own, explicit or implicit, in the protocol's list; null for one with none. An
+  // iframe is a group whatever hides its role: it holds the elements of the page it shows (driver.mjs, treeOf).
   function ownRoleOf(node) {
     if (node === document.documentElement) return "window";
     if (isNeverShown(node)) return null;
     const explicit = (node.getAttribute("role") ?? "").trim().split(/\s+/)[0];
     if (explicit && !transparentRoles.has(explicit)) return explicitRoles[explicit] ?? "other";
+    if (node.tagName === "IFRAME") return "group";
     return transparentRoles.has(explicit) ? null : implicitRole(node);
   }
 
@@ -180,10 +183,10 @@ export function inPage(element, { mode, attribute, document: number, within = nu
     return said;
   }
 
-  // "visible" when some of the node is in view, "out_of_view" when a scroll would bring it there, null when it
-  // is hidden: not laid out, or cut off by what does not scroll.
-  function viewStateOf(node) {
-    if (!node.isConnected) return null;
+  // The node's state, "visible" when some of it is in view and "out_of_view" when a scroll would bring it there, and
+  // the `box` that is seen of it; null when it is hidden: not laid out, or cut off by what does not scroll.
+  function viewOf(node) {
+    if (!node.isConnected || place?.hidden) return null;
     const style = getComputedStyle(node);
     if (style.visibility === "hidden" || style.display === "none") return null;
     const rect = node.getBoundingClientRect();
@@ -216,7 +219,30 @@ export function inPage(element, { mode, attribute, document: number, within = nu
     const locked = [root, document.body].some((each) => each && /(hidden|clip)/.test(getComputedStyle(each).overflowY));
     const onPage = () =>
       !isFixed && !locked && box.right + window.scrollX > 0 && box.bottom + window.scrollY > 0 && box.left + window.scrollX < root.scrollWidth && box.top + window.scrollY < root.scrollHeight;
-    return cutTo({ left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }, onPage) ? state : null;
+    if (!cutTo({ left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight }, onPage)) return null;
+    // What this page has in its own window and the window around it does not show, a scroll there brings into view.
+    if (place && !(place.seen && cutTo(place.seen, () => false))) state = "out_of_view";
+    return { state, box };
+  }
+
+  const viewStateOf = (node) => viewOf(node)?.state ?? null;
+
+  const inWindow = ({ x, y, width, height }) =>
+    place ? { x: place.x + x * place.scale, y: place.y + y * place.scale, width: width * place.scale, height: height * place.scale } : { x, y, width, height };
+
+  // Where the window shows the page an iframe holds (frames.mjs).
+  function framePlaceOf(iframe) {
+    const view = viewOf(iframe);
+    if (!view || iframe.offsetWidth === 0) return { hidden: true };
+    const rect = iframe.getBoundingClientRect();
+    const { paddingLeft, paddingTop } = getComputedStyle(iframe);
+    const scale = rect.width / iframe.offsetWidth;
+    const corner = { x: rect.left + (iframe.clientLeft + parseFloat(paddingLeft)) * scale, y: rect.top + (iframe.clientTop + parseFloat(paddingTop)) * scale };
+    const across = (value) => (value - corner.x) / scale;
+    const down = (value) => (value - corner.y) / scale;
+    const { left, top, right, bottom } = view.box;
+    const { x, y } = inWindow({ ...corner, width: 0, height: 0 });
+    return { x, y, scale: scale * (place?.scale ?? 1), seen: view.state === "visible" ? { left: across(left), top: down(top), right: across(right), bottom: down(bottom) } : null, hidden: false };
   }
 
   // A control the page draws nowhere is in view where its label is, as a click on it goes to the label: a radio
@@ -257,7 +283,7 @@ export function inPage(element, { mode, attribute, document: number, within = nu
       value: valueOf(node),
       ...optionalFieldsOf(node),
       states: statesOf(node),
-      frame: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+      frame: inWindow(rect),
       handle: handleOf(node),
     };
   }
@@ -290,6 +316,8 @@ export function inPage(element, { mode, attribute, document: number, within = nu
     // What a refusal says is in the way: one with no role of its own is said by its `tag`.
     case "describe_obstacle":
       return { ...describe(element), tag: ownRoleOf(element) ? null : element.tagName.toLowerCase() };
+    case "frame_place":
+      return framePlaceOf(element);
     case "describe_all":
       return { elements: (limit === null ? element : element.slice(0, limit)).map((node) => describe(node)), matched: element.length };
     case "tree": {

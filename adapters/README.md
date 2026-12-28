@@ -112,6 +112,9 @@ to `registry.yml`.
   platform tells that from hidden: web and macOS by what cuts it off, a scroll area or something that does not scroll;
   Android only says it is not displayed, so an element says neither. A wait takes both as shown. A control the web
   draws nowhere, a radio or a checkbox drawn as its label, says what its label is, since that is where it is clicked.
+- A page the app shows inside another (an iframe) is part of it: `look` gives its elements under the iframe, a `group`
+  named by its title, a find looks in it, and every frame counts from the window's corner, at the size it is drawn.
+  A handle or a point in it is acted on and scrolled as any other. One whose iframe is not shown is left out.
 - `current` is `aria-current` alone (a navigation's link to the open page): web-playwright says it, and the other
   platforms, which have nothing like it, never do. What a native app marks as picked is `selected`.
 - `x` and `y` are a position everywhere but in a scroll's `by` and `moved`, its distances.

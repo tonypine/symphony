@@ -15,14 +15,18 @@ const unsized = { newPage: async () => ({ evaluate: async () => ({ width: 1256, 
 // The browser's protocol, which answers every command.
 const openProtocolSession = async () => ({ send: async () => ({ targetInfo: { browserContextId: "context" } }), detach: async () => {} });
 
+// A page with no page inside it: its one frame answers what the page does.
+function withOwnFrameOnly(page) {
+  const frame = Object.assign(Object.create(page), { childFrames: () => [], parentFrame: () => null });
+  return Object.assign(page, { mainFrame: () => frame, frames: () => [frame] });
+}
+
 // A Playwright stand-in that records the calls the driver makes, in order.
 function fakePlaywright({ launchError, closing = {}, launched, evaluate = () => new Promise(() => {}) } = {}) {
   const calls = [];
   const listeners = {};
-  const page = {
+  const page = withOwnFrameOnly({
     on: (event, listener) => (listeners[event] = listener),
-    mainFrame: () => ({}),
-    frames: () => [{ evaluate }],
     // By default a page whose main thread never yields: no evaluate is ever answered.
     evaluate,
     viewportSize: () => ({ width: 1280, height: 800 }),
@@ -36,7 +40,7 @@ function fakePlaywright({ launchError, closing = {}, launched, evaluate = () => 
     },
     emulateMedia: async (media) => calls.push(["emulateMedia", media]),
     setViewportSize: async () => {},
-  };
+  });
   const contextListeners = {};
   const context = {
     setDefaultTimeout: () => {},
@@ -426,13 +430,12 @@ function tabbedPlaywright() {
 
   function openTab(url) {
     const listeners = {};
-    const tab = {
+    const tab = withOwnFrameOnly({
       listeners,
       address: url,
       on: (event, listener) => (listeners[event] = listener),
       waiting: {},
       waitForEvent: (event) => new Promise((answer) => (tab.waiting[event] = answer)),
-      mainFrame: () => "main",
       url: () => tab.address,
       title: async () => `Title of ${tab.address}`,
       goto: async (location) => {
@@ -452,7 +455,7 @@ function tabbedPlaywright() {
       emulateMedia: async (media) => calls.push(["emulateMedia", tabs.indexOf(tab), media]),
       waitForLoadState: async () => {},
       close: async () => tabs.splice(tabs.indexOf(tab), 1),
-    };
+    });
     tabs.push(tab);
     contextListeners.page?.(tab);
     return tab;
@@ -591,7 +594,6 @@ test("tabs lists the tab a link opened, selects it as a new view, and closes it 
 // A tab whose document is its root element alone, read by the page model itself: `shows` puts another document in it.
 function documentsPlaywright() {
   const listeners = [];
-  const mainFrame = { url: () => "http://app.test/" };
   let shown;
   const inShown = (read) => {
     const outside = { window: globalThis.window, document: globalThis.document };
@@ -603,9 +605,8 @@ function documentsPlaywright() {
     }
   };
   const nodeOf = (root) => ({ evaluate: async (inPage, args) => inShown(() => inPage(root, args)) });
-  const page = {
+  const page = withOwnFrameOnly({
     on: (event, listener) => listeners.push([event, listener]),
-    mainFrame: () => mainFrame,
     url: () => "http://app.test/",
     title: async () => "App",
     goto: async () => ({ status: () => 200 }),
@@ -615,7 +616,7 @@ function documentsPlaywright() {
       return { asElement: () => (node ? nodeOf(node) : null) };
     },
     locator: () => ({ evaluateAll: async (inPage, args) => inShown((root) => inPage([root], args)) }),
-  };
+  });
   const context = { setDefaultTimeout: () => {}, newCDPSession: openProtocolSession, on: (_event, listener) => listener(page), newPage: async () => page, pages: () => [page], close: async () => {} };
   const browser = { newBrowserCDPSession: openProtocolSession, newContext: async ({ viewport }) => (viewport === null ? unsized : context), close: async () => {} };
   const shows = () => {
@@ -624,7 +625,7 @@ function documentsPlaywright() {
     return shown;
   };
   shows();
-  const navigated = () => listeners.filter(([event]) => event === "framenavigated").forEach(([, listener]) => listener(mainFrame));
+  const navigated = () => listeners.filter(([event]) => event === "framenavigated").forEach(([, listener]) => listener(page.mainFrame()));
   return { shows, navigated, page, selectors: { setTestIdAttribute: () => {}, register: async () => {} }, chromium: { launch: async () => browser } };
 }
 
@@ -679,16 +680,16 @@ function queriedPlaywright(answers) {
     getByLabel: (label) => locator(`${prefix}label(${label})`),
     getByTitle: (title) => locator(`${prefix}title(${title})`),
   });
-  const page = {
+  const page = withOwnFrameOnly({
     on: () => {},
-    mainFrame: () => ({}),
     goto: async () => ({ status: () => 200 }),
     evaluate: async () => {
       throw new Error("a find never reads the page model");
     },
+    evaluateHandle: async (_inPage, handle) => ({ asElement: () => (answers[`symphony-element=${handle}`] ? { ownerFrame: async () => page.mainFrame() } : null) }),
     ...scoped(""),
     locator: (selector) => ({ ...locator(selector), ...scoped(`${selector} > `), locator: (inner) => locator(`${selector} > ${inner}`) }),
-  };
+  });
   const context = { setDefaultTimeout: () => {}, newCDPSession: openProtocolSession, on: (_event, listener) => listener(page), newPage: async () => page, pages: () => [page], close: async () => {} };
   const browser = { newBrowserCDPSession: openProtocolSession, newContext: async ({ viewport }) => (viewport === null ? unsized : context), close: async () => {} };
   return { page, queries, evaluated, selectors: { setTestIdAttribute: () => {}, register: async () => {} }, chromium: { launch: async () => browser } };

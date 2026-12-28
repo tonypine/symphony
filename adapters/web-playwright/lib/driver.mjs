@@ -5,6 +5,9 @@
 // page or chained from the element it is found within. Only look reads the whole page, since
 // reporting the whole page is its job.
 //
+// The pages a page shows in its iframes are read as part of it: look puts each one's elements under its iframe, a find
+// asks every one shown, and each element's frame counts from the window's corner (frames.mjs).
+//
 // Handles are "<document>.<id>", given by the page (page_model.mjs), which keeps each mapped to the
 // element itself. A handle is good for as long as its element is in the page: a change of the address
 // that keeps the document (history.pushState, a hash) keeps its handles too. The document's number is
@@ -26,6 +29,7 @@ import { entryAddress, known, listEntries, requireKnown, storyDrawn } from "./ca
 import { describeObstacle, inPageElementHit, inPageIsDrawnAt, inPageRevealLabel, inPageRevealLabelled } from "./click_obstacle.mjs";
 import { grantClipboardPermissions } from "./clipboard_permissions.mjs";
 import { AdapterError } from "./errors.mjs";
+import { convertPointToPage, convertRegionToWindow, isGone, placeOf, shownFrames } from "./frames.mjs";
 import { pressKey } from "./keys.mjs";
 import { ELEMENT_ENGINE_NAME, elementEngine, elementLocator, locatorOf } from "./locators.mjs";
 import { goBack, originOf, watchNavigation } from "./navigation.mjs";
@@ -34,7 +38,7 @@ import { captureMagnified, keepMagnifierSized } from "./magnified_picture.mjs";
 import { withDensity } from "./picture_density.mjs";
 import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
 import { changedBy } from "./screen_change.mjs";
-import { inPageScrollBy, inPageScrollToEdge, inPageWindowScrollArea } from "./scroll_edge.mjs";
+import { inPageScrollBy, inPageScrollsAt, inPageScrollToEdge, inPageWindowScrollArea } from "./scroll_edge.mjs";
 import { TEXT_ENGINE_NAME, textEngine } from "./text_engine.mjs";
 
 // The colour scheme Playwright gives a context that names none.
@@ -421,10 +425,34 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     return { attribute, document: lastDocument, ...args };
   }
 
-  // The page model of the whole page: page.evaluate hands a function only its argument, so the
+  // The page model of a whole page: evaluate hands a function only its argument, so the
   // model is sent as an expression that calls it with no element.
-  function pageModel(args) {
-    return answered(running().evaluate(`(${inPage})(null, ${JSON.stringify(model(args))})`));
+  function pageModel(frame, args) {
+    return answered(frame.evaluate(`(${inPage})(null, ${JSON.stringify(model(args))})`));
+  }
+
+  const placeOn = (iframe, place) => answered(iframe.evaluate(inPage, model({ mode: "frame_place", place })));
+
+  // Where the window shows the page an element is in; null for the window's own page.
+  async function placeAround(node) {
+    return running().frames().length === 1 ? null : placeOf(await node.ownerFrame(), placeOn);
+  }
+
+  // The pages shown now, the window's own first, and those an element of `frame` holds, itself an iframe or not.
+  const framesShown = async () => [{ frame: running().mainFrame(), place: null }, ...(await shownFrames(running().mainFrame(), null, placeOn))];
+  const framesWithin = async (node, frame) => shownFrames(frame, await placeOf(frame, placeOn), placeOn, (iframe) => answered(iframe.evaluate((inner, outer) => outer.contains(inner), node)));
+
+  // What `read` answers of each page shown, without one that left meanwhile.
+  async function ofEach(shown, read) {
+    const answers = await Promise.all(
+      shown.map((each) =>
+        read(each).catch((error) => {
+          if (each.place && isGone(error)) return null;
+          throw error;
+        }),
+      ),
+    );
+    return answers.filter((answer) => answer !== null);
   }
 
   function checkHandle(handle) {
@@ -433,21 +461,50 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   }
 
   async function element(handle) {
-    const live = running();
+    const frames = running().frames();
     checkHandle(handle);
-    const found = await answered(
-      live.evaluateHandle((wanted) => {
-        const node = window.__symphonyElements?.elements.get(wanted);
-        return node?.isConnected ? node : null;
-      }, handle),
-    );
-    const node = found.asElement();
-    if (!node) throw new AdapterError("stale", `${handle} is no longer in the view; find the element again`);
-    return node;
+    for (const frame of frames) {
+      const found = await answered(
+        frame.evaluateHandle((wanted) => {
+          const node = window.__symphonyElements?.elements.get(wanted);
+          return node?.isConnected ? node : null;
+        }, handle),
+      ).catch((error) => {
+        if (frame.parentFrame() && isGone(error)) return null;
+        throw error;
+      });
+      const node = found?.asElement();
+      if (node) return node;
+    }
+    throw new AdapterError("stale", `${handle} is no longer in the view; find the element again`);
   }
 
   async function describe(node, mode = "describe") {
-    return answered(node.evaluate(inPage, model({ mode })));
+    return answered(node.evaluate(inPage, model({ mode, place: await placeAround(node) })));
+  }
+
+  // The tree of a page, or of the element `within` it, each iframe in it holding the elements of the page it shows.
+  async function treeOf(frame, place, { within = null, depth = null }) {
+    const tree = await pageModel(frame, { mode: "tree", within, depth, place });
+    if (!tree) return null;
+    for (const child of await shownFrames(frame, place, placeOn)) {
+      const { handle } = await answered(child.iframe.evaluate(inPage, model({ mode: "describe", place })));
+      const holder = nodeOf(tree, handle, depth);
+      if (!holder?.node.children) continue;
+      const [shown] = await ofEach([child], (each) => pageModel(each.frame, { mode: "tree", depth: holder.depth, place: each.place }));
+      if (shown) holder.node.children = shown.children;
+    }
+    return tree;
+  }
+
+  // The node of `handle` in a tree cut at `depth`, and the depth left at it.
+  function nodeOf(node, handle, depth) {
+    if (node.handle === handle) return { node, depth };
+    for (const child of node.children ?? []) {
+      const found = nodeOf(child, handle, depth === null ? null : depth - 1);
+      if (found) return found;
+    }
+    return null;
   }
 
   // An action Playwright has REACHABLE_WITHIN_MS to find possible, by its own checks: it waits for the element
@@ -479,19 +536,22 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     if (enabled && !(await node.isEnabled(bound))) return { reason: "disabled" };
     if (edits && !(await node.isEditable(bound))) return { reason: "read_only" };
     if (!pointer) return {};
-    const answer = await node.evaluateHandle(inPageElementHit, shownMiddle(viewport, label ? await label.boundingBox(bound) : box));
+    const place = await placeAround(node);
+    const answer = await node.evaluateHandle(inPageElementHit, convertPointToPage(place, shownMiddle(viewport, label ? await label.boundingBox(bound) : box)));
     if ((await answer.jsonValue()) === null) return {};
     const hit = (await answer.getProperty("element")).asElement();
     if (!hit) return { reason: "off_screen" };
     const [holdsAsked, position] = await Promise.all(["holdsAsked", "position"].map(async (name) => (await answer.getProperty(name)).jsonValue()));
     const labelHit = (await answer.getProperty("label")).asElement();
-    return { reason: holdsAsked ? "passed_through" : "covered", hit: await describe(hit, "describe_obstacle"), label: byLabel && labelHit ? { node: labelHit, at: { position } } : null };
+    const scale = place?.scale ?? 1;
+    const at = position && { position: { x: position.x * scale, y: position.y * scale } };
+    return { reason: holdsAsked ? "passed_through" : "covered", hit: await describe(hit, "describe_obstacle"), label: byLabel && labelHit ? { node: labelHit, at } : null };
   }
 
   // The label a page shows in place of a control it draws nowhere (hidden, clipped away, or with no size), brought
   // into the window; null for a control that is drawn, and for one with no label shown.
   async function labelInPlaceOf(node, box) {
-    if (box && (await node.evaluate(inPageIsDrawnAt, shownMiddle(viewport, box)))) return null;
+    if (box && (await node.evaluate(inPageIsDrawnAt, convertPointToPage(await placeAround(node), shownMiddle(viewport, box))))) return null;
     return (await node.evaluateHandle(inPageRevealLabel)).asElement();
   }
 
@@ -540,7 +600,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     await node.focus();
     // The page as a whole takes its keys with nothing focused; the document says of a shadow root's own only its host.
     if (await answered(node.evaluate((each) => each.contains(document.activeElement) || each.matches(":focus-within")))) return;
-    const { elements } = await describeElements(elementLocator(running(), checkHandle(handle)).locator(TYPED_INTO), NAMED_FIELDS);
+    const { elements } = await describeElements(await scopesOf(handle), (scope) => scope.locator(TYPED_INTO), NAMED_FIELDS);
     const fields = elements.map(({ handle: field, role, name }) => `${field}, ${JSON.stringify(name ? { role, name } : { role })}`);
     const next = fields.length > 0 ? `name the field in it: ${fields.join("; ")}` : "name the field itself, or click what opens it and type with no target";
     throw new AdapterError("invalid_params", `${handle} takes no keyboard focus, so nothing was typed: ${next}`);
@@ -584,28 +644,31 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     });
   }
 
-  // The first `limit` (null: all) of the elements Playwright's query finds, described in the page
+  // The first `limit` (null: all) of the elements Playwright's query finds in the scopes, described in each page
   // in one call, and how many it found.
-  async function describeElements(query, limit = FIND_LIMIT) {
-    return answered(query.evaluateAll(inPage, model({ mode: "describe_all", limit })));
+  async function describeElements(scopes, query, limit = FIND_LIMIT) {
+    const found = await ofEach(scopes, ({ scope, place }) => answered(query(scope).evaluateAll(inPage, model({ mode: "describe_all", limit, place }))));
+    const elements = found.flatMap((each) => each.elements);
+    return { elements: limit === null ? elements : elements.slice(0, limit), matched: found.reduce((sum, each) => sum + each.matched, 0) };
   }
 
   // The element that has the keyboard focus, the innermost one where it is in a shadow tree: null when none
   // has it, undefined when the page does not say.
   async function focusedElement() {
     try {
-      return (await describeElements(page.locator("*:focus"))).elements.at(-1) ?? null;
+      return (await describeElements(await scopesOf(), (scope) => scope.locator("*:focus"))).elements.at(-1) ?? null;
     } catch {
       return undefined;
     }
   }
 
-  // Where a find starts: the page, or the element of the handle it is found within.
-  async function scopeOf(within) {
-    if (within === undefined) return running();
-    const scope = elementLocator(running(), checkHandle(within));
-    if ((await answered(scope.count())) === 0) throw new AdapterError("stale", `${within} is no longer in the view; find the element again`);
-    return scope;
+  // Where a find looks: every page shown, or the element of the handle it is found within and the pages that one holds.
+  async function scopesOf(within) {
+    if (within === undefined) return (await framesShown()).map(({ frame, place }) => ({ scope: frame, place }));
+    const node = await element(within);
+    const frame = await node.ownerFrame();
+    const held = running().frames().length === 1 ? [] : await framesWithin(node, frame);
+    return [{ scope: elementLocator(frame, within), place: await placeAround(node) }, ...held.map((each) => ({ scope: each.frame, place: each.place }))];
   }
 
   // A point the mouse can be at: Chromium drops, without a word, what is sent to one outside the window.
@@ -647,9 +710,10 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
   // The images in the window drawn, as a visitor soon sees them: a page loads one marked lazy only once it is scrolled near,
   // and until then its place is empty. One that does not load in time is pictured as it is.
-  const imagesDrawn = () =>
+  const imagesDrawn = async () => ofEach(await framesShown(), ({ frame }) => imagesDrawnIn(frame));
+  const imagesDrawnIn = (frame) =>
     answered(
-      running().evaluate(async (withinMs) => {
+      frame.evaluate(async (withinMs) => {
         const isInWindow = (image) => {
           const box = image.getBoundingClientRect();
           return box.width > 0 && box.height > 0 && box.right > 0 && box.bottom > 0 && box.left < innerWidth && box.top < innerHeight;
@@ -766,11 +830,31 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
   const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
-  // The scroll offset of the scroll area under a point: the innermost element there that scrolls,
+  // The pages at a point of the window, the innermost first, each with the point as it counts it.
+  async function framesAt(point) {
+    const at = [];
+    for (const { frame, place, iframe } of await framesShown()) {
+      const around = at.find((each) => each.frame === frame.parentFrame());
+      const isThere = !iframe || (around && (await answered(iframe.evaluate((node, { x, y }) => node.getRootNode().elementFromPoint(x, y) === node, around.point))));
+      if (isThere) at.unshift({ frame, place, point: convertPointToPage(place, point) });
+    }
+    return at;
+  }
+
+  // The innermost page at a point that has something to scroll there, else the window's own.
+  async function scrolledFrameAt(point) {
+    const at = await framesAt(point);
+    for (const each of at.slice(0, -1)) {
+      if (await answered(each.frame.evaluate(inPageScrollsAt, each.point))) return each;
+    }
+    return at.at(-1);
+  }
+
+  // The scroll offset of the scroll area under a page's point: the innermost element there that scrolls,
   // else the page.
-  function scrollOffsetAt(point) {
+  function scrollOffsetAt({ frame, point }) {
     return answered(
-      running().evaluate(({ x, y }) => {
+      frame.evaluate(({ x, y }) => {
         const scrolls = (node) => /(auto|scroll|overlay)/.test(getComputedStyle(node).overflowY + getComputedStyle(node).overflowX) && (node.scrollHeight > node.clientHeight || node.scrollWidth > node.clientWidth);
         let node = document.elementFromPoint(x, y);
         while (node && node !== document.body && node !== document.documentElement && !scrolls(node)) node = node.parentElement;
@@ -781,32 +865,51 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   }
 
   // The offset once two reads a frame apart agree, within SCROLL_STOP_MS.
-  async function stoppedScrollOffsetAt(point) {
+  async function stoppedScrollOffsetAt(scrolled) {
     const until = Date.now() + SCROLL_STOP_MS;
-    let last = await scrollOffsetAt(point);
+    let last = await scrollOffsetAt(scrolled);
     for (;;) {
       await answered(running().evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve()))));
-      const now = await scrollOffsetAt(point);
+      const now = await scrollOffsetAt(scrolled);
       if ((now.x === last.x && now.y === last.y) || Date.now() >= until) return now;
       last = now;
     }
   }
 
-  const windowScrollArea = async (sideways) => (await answered(running().evaluateHandle(inPageWindowScrollArea, { sideways }))).asElement();
+  // The page's scroll area, else that of the pages at the middle of the window, the outermost first.
+  async function windowScrollArea(sideways) {
+    const middle = { x: viewport.width / 2, y: viewport.height / 2 };
+    const areaOf = async (frame) => (await answered(frame.evaluateHandle(inPageWindowScrollArea, { sideways }))).asElement();
+    const own = await areaOf(running().mainFrame());
+    if (own) return own;
+    for (const { frame } of (await framesAt(middle)).reverse().slice(1)) {
+      const area = await areaOf(frame);
+      if (area) return area;
+    }
+    return (await answered(running().evaluateHandle(() => document.scrollingElement ?? document.documentElement))).asElement();
+  }
+
+  // What a scroll at an element scrolls from: an iframe stands for the page it shows.
+  async function scrolledFrom(node) {
+    const inner = await node.contentFrame();
+    return inner ? (await answered(inner.evaluateHandle(() => document.documentElement))).asElement() : node;
+  }
 
   // The scroll area at the target, or the page with none, at its edge for good, or as near as it got before the call's budget
   // passed or Symphony gave up on it.
   async function scrollToEdge(scrollTarget, edge, signal) {
     const until = Date.now() + callBudgetMs;
-    const turn = { point: scrollTarget?.point ?? null, edge, restMs: EDGE_REST_MS, turnMs: EDGE_TURN_MS, pollMs: EDGE_POLL_MS };
+    const scrolled = scrollTarget?.point ? await scrolledFrameAt(scrollTarget.point) : null;
+    const turn = { point: scrolled?.point ?? null, edge, restMs: EDGE_REST_MS, turnMs: EDGE_TURN_MS, pollMs: EDGE_POLL_MS };
     let rounds = 0;
     for (;;) {
       let node = null;
       if (!scrollTarget) node = await windowScrollArea(false);
-      else if (scrollTarget.handle) node = await element(scrollTarget.handle);
-      const reached = await answered(node ? node.evaluate(inPageScrollToEdge, turn) : running().evaluate(`(${inPageScrollToEdge})(null, ${JSON.stringify(turn)})`));
+      else if (scrollTarget.handle) node = await scrolledFrom(await element(scrollTarget.handle));
+      const reached = await answered(node ? node.evaluate(inPageScrollToEdge, turn) : scrolled.frame.evaluate(`(${inPageScrollToEdge})(null, ${JSON.stringify(turn)})`));
       rounds += reached.rounds;
-      if (reached.rested || signal?.aborted || Date.now() >= until) return { at_edge: reached.rested, rounds, scroll_area: reached.scroll_area, visible: reached.visible };
+      const place = node ? await placeAround(node) : scrolled.place;
+      if (reached.rested || signal?.aborted || Date.now() >= until) return { at_edge: reached.rested, rounds, scroll_area: convertRegionToWindow(place, reached.scroll_area), visible: reached.visible };
     }
   }
 
@@ -984,15 +1087,16 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     // (capabilities.json). crop is cut to the page, so the frame is what the picture shows.
     async look({ target: pictured, within, depth, crop, preview, least_pixel_density: leastDensity = 0 }) {
       await imagesDrawn();
-      const tree = await pageModel({ mode: "tree", within: within ? checkHandle(within) : null, depth: depth ?? null });
+      const frame = within ? await (await element(within)).ownerFrame() : page.mainFrame();
+      const tree = await treeOf(frame, await placeOf(frame, placeOn), { within, depth });
       if (!tree) throw new AdapterError("stale", `${within} is no longer in the view; find the element again`);
       const taken = pictured === "crop" ? await shotOf(crop) : { frame: { x: 0, y: 0, ...viewport }, shot: {} };
-      const { frame, shot } = taken;
+      const { frame: pictureFrame, shot } = taken;
       const density = await answered(page.evaluate(() => window.devicePixelRatio));
-      if (pictured === "crop" && leastDensity > density) return { ...(await magnifiedPicture(taken, leastDensity)), frame, pixel_density: leastDensity, tree };
+      if (pictured === "crop" && leastDensity > density) return { ...(await magnifiedPicture(taken, leastDensity)), frame: pictureFrame, pixel_density: leastDensity, tree };
       const inPictures = (length) => Math.max(1, Math.round(length * density));
-      const size = { width: inPictures(frame.width), height: inPictures(frame.height) };
-      const answer = { picture: await picture("look", shot), frame, pixel_density: density, picture_size: size, tree };
+      const size = { width: inPictures(pictureFrame.width), height: inPictures(pictureFrame.height) };
+      const answer = { picture: await picture("look", shot), frame: pictureFrame, pixel_density: density, picture_size: size, tree };
       // The same shot at one pixel a CSS px, when one is asked for and the picture is too large to be shown as it is.
       if (preview && density > 1 && Math.max(size.width, size.height) > SHOWN_WHOLE_SIDE) answer.preview = await picture("look-preview", { ...shot, scale: "css" }, page, 1);
       return answer;
@@ -1000,8 +1104,9 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
     async find({ role, name, test_id: testId, text, whole_text_only: isWholeTextOnly, within }) {
       const wanted = { role, name, test_id: testId, text, whole_text_only: isWholeTextOnly };
-      const scope = await scopeOf(within);
-      const query = (fields, options) => describeElements(locatorOf(scope, fields, { testIdAttribute: attribute, ...options }));
+      // The window's own page alone is the window.
+      const scopes = (await scopesOf(within)).filter(({ place }) => role !== "window" || !place);
+      const query = (fields, options) => describeElements(scopes, (scope) => locatorOf(scope, fields, { testIdAttribute: attribute, ...options }));
       let found = await query(wanted);
       // A text no element has is a name's, whole, else a part of it: a row, a field and a dialog have a name and no text.
       if (found.matched === 0 && text?.trim() && name === undefined && !isWholeTextOnly) {
@@ -1074,10 +1179,11 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       if (!scrollTarget) return { moved: await answered((await windowScrollArea(y === 0)).evaluate(inPageScrollBy, { x, y })) };
       checkInWindow(scrollTarget);
       const point = await center(scrollTarget);
-      const before = await scrollOffsetAt(point);
+      const scrolled = await scrolledFrameAt(point);
+      const before = await scrollOffsetAt(scrolled);
       await page.mouse.move(point.x, point.y);
       await page.mouse.wheel(x, y);
-      const after = await stoppedScrollOffsetAt(point);
+      const after = await stoppedScrollOffsetAt(scrolled);
       return { moved: { x: after.x - before.x, y: after.y - before.y } };
     },
 
@@ -1128,7 +1234,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
         await mouse.click(menuTarget.point.x, menuTarget.point.y, { button: "right" });
       }
       const until = Date.now() + MENU_WAIT_MS;
-      const shown = async () => (await describeElements(locatorOf(running(), { role: "menuitem" }, { testIdAttribute: attribute }), null)).elements.filter((item) => item.states.includes("visible"));
+      const shown = async () => (await describeElements(await scopesOf(), (scope) => locatorOf(scope, { role: "menuitem" }, { testIdAttribute: attribute }), null)).elements.filter((item) => item.states.includes("visible"));
       let items = await shown();
       while (items.length === 0 && Date.now() < until) items = await shown();
       if (items.length === 0) throw new AdapterError("not_found", `the right click opened no menu within ${MENU_WAIT_MS} ms: the page draws no context menu for this element`);
