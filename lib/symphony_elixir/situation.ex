@@ -1653,12 +1653,16 @@ defmodule SymphonyElixir.Situation do
     run = %{id: started && Map.get(started.payload, :run_id), kind: run_kind, number: started && Map.get(started.payload, :run_number), label: label}
 
     working =
-      base("working", word, "#{label} is #{Map.get(@doing, run_kind, "working on it")}.", hand_off(run_kind, ctx), (step && step.at) || running[:started_at], step && %{step: step.id, run_id: run.id})
+      base("working", word, "#{label} is #{doing(run_kind, ctx.record)}.", hand_off(run_kind, ctx), (step && step.at) || running[:started_at], step && %{step: step.id, run_id: run.id})
 
     working
     |> Map.merge(waiting_for_waivers(waivers_waited_for(step, ctx.events, run.id), label))
     |> Map.merge(%{run: run, step: step && Map.take(step, [:id, :title])})
   end
+
+  # A CI Fix run sent for a merge conflict alone has no check to repair.
+  defp doing("ci_fix", %{pr_watch: %{fix: %{pr_conflict: %{} = conflict, ci_failure: nil}}}), do: "merging #{conflict[:base_ref] || "the base branch"} into its PR"
+  defp doing(run_kind, _record), do: Map.get(@doing, run_kind, "working on it")
 
   # The requests to waive a check the run's plan-checks step waits for the Conductor's answer to.
   defp waivers_waited_for(%{id: "plan_checks"}, events, run_id), do: WaiverRequests.waiting(events, run_id)

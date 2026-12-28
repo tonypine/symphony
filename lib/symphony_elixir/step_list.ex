@@ -237,7 +237,7 @@ defmodule SymphonyElixir.StepList do
   defp ci_fix_steps(manifest, conflict?) do
     {before_changed_tests, changed_tests_on} = "fix" |> check_steps() |> Enum.split_while(&(&1.id != "tests_changed"))
 
-    [%Step{id: "fix", title: "Fix the failed check", mode: "delegated"} | before_changed_tests] ++
+    [%Step{id: "fix", title: if(conflict?, do: "Resolve the merge conflict", else: "Fix the failed check"), mode: "delegated"} | before_changed_tests] ++
       [%Step{id: "failed_check", title: "The failed check", mode: "machine", timeout_ms: 3_600_000, on_fail: "fix"}] ++
       Enum.map(changed_tests_on, &leave_to_ci(&1, conflict?)) ++
       e2e_tests(manifest, "fix") ++ [handoff("Hand off: push the fix", "fix")]

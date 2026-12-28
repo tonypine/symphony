@@ -1669,6 +1669,17 @@ defmodule SymphonyElixir.SituationTest do
       assert %{cause: "Run is working on it.", next: "It hands off when it ends.", run: %{id: nil, number: nil, label: "Run"}} = situation
     end
 
+    test "a CI Fix sent for a merge conflict alone says what it merges" do
+      running = live(%{running: %{@id => %{run_kind: "ci_fix", started_at: @at}}})
+      watch = &watch(%{phase: :ci_fix}, %{fix: &1})
+      cause = &compute(record(%{pr_watch: watch.(&1)}), [started(1, "ci_fix")], running).cause
+
+      assert cause.(%{pr_conflict: %{base_ref: "main"}, ci_failure: nil}) == "CI fix #1 is merging main into its PR."
+      assert cause.(%{pr_conflict: %{base_ref: nil}, ci_failure: nil}) == "CI fix #1 is merging the base branch into its PR."
+      assert cause.(%{pr_conflict: %{base_ref: "main"}, ci_failure: %{}}) == "CI fix #1 is repairing the checks."
+      assert cause.(%{pr_conflict: nil, ci_failure: %{}}) == "CI fix #1 is repairing the checks."
+    end
+
     test "a CI Fix hands back where it came from" do
       running = live(%{running: %{@id => %{run_kind: "ci_fix", started_at: @at}}})
 
