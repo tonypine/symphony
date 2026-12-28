@@ -900,6 +900,21 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
                {"host #{name} is stopped, by Tony", :host_stopped}
     end
 
+    test "a host VM that takes a new size takes no run until it has it: the ticket is held naming the host" do
+      host_id = host!("linux", 2, 0)
+      [%{name: name}] = Infrastructure.list_hosts()
+      resize = fn change -> with {:ok, host} <- Store.update(Host, host_id, %{vm_size_change: change}, DateTime.utc_now()), do: {:ok, host, []} end
+      {:ok, _host, []} = Store.write(fn -> resize.(%{"wanted" => %{"memory_gb" => 13}}) end)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, {:host_resizing, name}}
+
+      assert HostHold.reason(%Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}, "web") ==
+               {"host #{name} takes no new run until it has its new size, once the runs on it end", :host_resizing}
+
+      {:ok, _host, []} = Store.write(fn -> resize.(nil) end)
+      assert Dispatcher.hold(@ticket) == nil
+    end
+
     test "the gate reads the manifest at the base commit its caller read for the poll, and none read is no hold", %{clone: clone, base_commit: base_commit} do
       _host_id = host!("linux", 2, 0)
       on_exit(fn -> :persistent_term.erase({Dispatcher, :manifest, clone}) end)
