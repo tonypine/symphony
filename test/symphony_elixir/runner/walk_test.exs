@@ -3534,6 +3534,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
     test "walks Symphony's steps with the run's tools, its app put on the place a check starts from, and its end rides on run.finished", context do
       verdict = %{"verdict" => "pass", "summary" => "Saved.", "steps" => [%{"name" => "Open it", "status" => "pass", "details" => "shown"}]}
       test = self()
+      mcp_server = :"walk_mcp_#{System.unique_integer([:positive])}"
+      start_supervised!({McpServer, name: mcp_server})
       folder = QaEvidence.folder(context.workspace, context.spec["ticket"]["issue_id"])
 
       script = fn step, prompt, session, turn_options ->
@@ -3543,7 +3545,10 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
         case step do
           "plan" ->
-            send(test, {:planned, prompt})
+            # What the Conductor says while the step works is read with its next tool's answer, and opens no later step.
+            send_line(context.control, %{type: "steer", text: "Walk the phone too."})
+            wait_for_steer(context.names.steers)
+            send(test, {:planned, prompt, call_tool!(session, mcp_server, "ui_places", %{})})
             brief = %{step: 1, where: "Other", do: "Open it", expect: "It shows", screenshots: []}
             answer.("plan", %{needs_app: true, walk: [brief], screens: []})
 
@@ -3587,13 +3592,15 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
       # Each step is told the folder the ticket's files are in, which Symphony could not know.
       ticket_files = Path.join(context.root, "ticket-files-issue-1")
-      assert_received {:planned, planned}
+      assert_received {:planned, planned, %{"content" => [_places, %{"text" => guidance}]}}
+      assert guidance =~ "<conductor_guidance>\nWalk the phone too.\n</conductor_guidance>"
       assert planned =~ "They are in `#{ticket_files}/`."
 
       # The walk's session finds the app there.
       assert_received {:walked, prompt, %{"showing" => showing}}
       assert "other" in Enum.map(showing, & &1["place"])
       assert prompt =~ "Symphony put it on the place your step starts from"
+      refute prompt =~ "Walk the phone too."
       assert prompt =~ "Files: `#{ticket_files}/`."
       # On the check's fixture, in the setting the site declares for it.
       assert prompt =~ "in this step's setting: on the fixture `fixtures/shop`"

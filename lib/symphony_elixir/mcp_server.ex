@@ -763,7 +763,8 @@ defmodule SymphonyElixir.McpServer do
 
       {{:timeout, timeout_ms}, buffer} ->
         called = ToolNames.call_name_or_given(harness(context), tool)
-        {id |> tool_response(tool_timeout_output(called, timeout_ms), true) |> add_guidance(tool, arguments, context), buffer}
+        response = tool_response(id, tool_timeout_output(called, timeout_ms), true)
+        {add_guidance(response, tool, arguments, context), buffer}
 
       {{:raised, kind, reason, stacktrace}, buffer} ->
         {handler_failure(kind, reason, stacktrace, payload, context, request_meta), buffer}
