@@ -27,7 +27,9 @@ The form of a plan:
 }
 
 A `test` check is for something the list below names. A `qa_step` covers appearance: a `test` check
-about appearance is wrong.
+about appearance is wrong, and a `qa_step` that needs a condition none of QA's tools makes, such as a
+slow or failing network, is one too: a test that makes the condition proves it. The `map`'s `qa_tools`
+lists QA's tools on each platform.
 
 {{what_gets_tested}}
 

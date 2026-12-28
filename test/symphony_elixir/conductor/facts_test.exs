@@ -542,6 +542,9 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       assert app.window_sizes == %{macos: [minimum, %{name: "desktop", width: 2460, height: 1360}]}
       assert app.appearances == %{macos: ["dark", "light"]}
       assert app.fixture_folders == %{macos: ["macos/Tests/Fixtures/director-app"]}
+      # What a QA check may ask: the tools QA has on the platforms of the map's clients.
+      assert %{macos: tools} = facts.map.qa_tools
+      assert "ui_menu_bar" in tools
 
       draft!(ctx, %{parts: ["runner"]})
       facts = Facts.build(ctx.record, "grooming", token_cap: nil, map: ctx.map)
@@ -565,6 +568,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       for junction <- ["message", "final_check", "before_merge"] do
         facts = Facts.build(ctx.record, junction, token_cap: nil, map: ctx.map, records: [])
         assert %{id: "mac-app", kind: "client", platforms: ["macos"], uses: _uses, window_sizes: %{macos: [%{name: "minimum"} | _sizes]}} = Enum.find(facts.map.parts, &(&1.id == "mac-app")), junction
+        assert %{macos: ["ui_start_app" | _tools]} = facts.map.qa_tools
         refute Map.has_key?(facts.map, :connections)
       end
 

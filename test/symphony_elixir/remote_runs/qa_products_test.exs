@@ -38,6 +38,15 @@ defmodule SymphonyElixir.RemoteRuns.QaProductsTest do
              ~w(ui_appearance.reduced_motion ui_device ui_dialog ui_logs ui_look.app_report ui_open.back ui_open.request ui_requests ui_select ui_tabs ui_upload ui_upload.downloads)
   end
 
+  test "a platform's QA tools are the runner's less those its adapter cannot run; one no adapter drives has none" do
+    web = QaProducts.tools_on(:web)
+    assert "ui_look" in web
+    assert "ui_places" in web
+    refute "ui_menu_bar" in web
+    assert "ui_menu_bar" in QaProducts.tools_on(:macos)
+    assert QaProducts.tools_on(:linux) == []
+  end
+
   test "a product's QA root lifts the limited gaps of the parts it names, and only those" do
     manifest =
       manifest!("""

@@ -2372,6 +2372,8 @@ of its own, the Mac app's `app.needs` starts it first, and the Mac app's `ui.lau
 the choice (`environment: fixture` or `live`, with the fixture set, appearance and start page),
 which the agent passes to `ui_start_app`. The Conductor reads which folders of fixtures a client takes on the
 map (`fixture_folders`, from its launch settings); a check of a client that lists none is set to `live`, its own server.
+The map it reads also lists the tools QA has on each platform (`qa_tools`), so that a plan gives what none of them can do, such
+as slowing the network, to a test and not to a QA check.
 
 A pass is live when the ticket's plan has a QA check that QA still walks (not waived, and no
 recorded test proves it) whose `setting` names the live server (`source: live`). No word in a step
