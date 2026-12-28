@@ -6362,6 +6362,10 @@ A command of a static check that ends non-zero MUST fail its step, also when it 
 says "`<name>` ended with status <n> and printed nothing". One that printed lines no reader finds a finding in is one
 finding holding those lines, never one per line.
 
+The related tests step whose newest pass on the ticket's branch, by the same commands and on a clean head, is of an earlier head
+MUST run only for the files changed since that head, and MUST be `skipped` when no test relates to them, unless the
+branch stands on another commit of the base branch since or an input every step reads changed: then it runs for every changed file.
+
 A machine step whose last run in the same run, of the same commands, passed on an earlier clean
 head MUST NOT run again when none of the files changed since that head is one of its inputs: it is
 `skipped`, with a reason naming the pass ("passed on these inputs at <head>; nothing it reads changed

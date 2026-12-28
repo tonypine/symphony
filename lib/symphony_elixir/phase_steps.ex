@@ -52,6 +52,10 @@ defmodule SymphonyElixir.PhaseSteps do
     earlier clean head is `skipped` too when none of the files changed since that head (`git diff`
     in the workspace) is one it reads (`SymphonyElixir.StepList.Inputs`): "passed on these inputs at
     <head>; nothing it reads changed since";
+  - the related tests, once they passed on a clean head of the ticket's branch, by the same commands, in this run
+    or an earlier one, run only for the files changed since that head, and are `skipped` when no
+    test relates to those: a small fix after a later step failed never pays for the whole tier again. They run for
+    every changed file again once the base branch was merged in, or an input every step reads changed;
   - a step that ends `failed` says why on its `step.completed` (`reason`, `failure_reason/1`): the
     command that ended it, how it ended and the last line it printed. A test or checks step of the
     central list says it from what its runners read (`SymphonyElixir.PhaseSteps.StepSentence`):
@@ -166,6 +170,12 @@ defmodule SymphonyElixir.PhaseSteps do
   @back_to_code "Send it back to the code"
   # The files changed between the head a step passed on and the workspace's head, both sides of a rename.
   @changed_since_script ~S(git diff --name-only --no-renames -z "$SYMPHONY_PASSED_HEAD" HEAD)
+  # The same, without the ones that are gone, when both heads stand on the same commit of the base branch.
+  @changed_on_same_base_script """
+  base=$(git merge-base HEAD "origin/$SYMPHONY_BASE_BRANCH") &&
+    [ "$(git merge-base "$SYMPHONY_PASSED_HEAD" "origin/$SYMPHONY_BASE_BRANCH")" = "$base" ] &&
+    git diff --name-only --no-renames --diff-filter=d -z "$SYMPHONY_PASSED_HEAD" HEAD
+  """
   # What the changed-files script prints: one `<status>\t<path>` line a change (`D` a deletion),
   # then `T\t<path>` for each test file the workspace tracks,
   # `Y\t<base64>` with each of its GitHub workflow files, which the failed-check step reads,
@@ -562,17 +572,65 @@ defmodule SymphonyElixir.PhaseSteps do
   defp run_machine(%_{} = step, context, attempt) do
     cond do
       reason = empty_reason(step, context) ->
-        record(context, "step.completed", Map.merge(step_payload(step), %{outcome: "empty", reason: reason}), [], head_sha: clean_head(context))
-        {:skipped, context}
+        skip(step, "empty", reason, context)
 
       reason = skip_reason(step, context) || builtin_skip_reason(step, context) || passed_reason(step, context) ->
-        record(context, "step.completed", Map.merge(step_payload(step), %{outcome: "skipped", reason: reason}), [], head_sha: clean_head(context))
-        {:skipped, context}
+        skip(step, "skipped", reason, context)
 
       true ->
-        execute(step, context, attempt)
+        run_since_pass(step, context, attempt)
     end
   end
+
+  # The related tests that passed before run for what changed since (`changed_since_pass/2`); any other step, whole.
+  defp run_since_pass(step, context, attempt) do
+    with {:ok, passed_head, files} <- changed_since_pass(step, context),
+         since_pass = Map.put(context, :changed_since_pass, %{head: passed_head, files: files}),
+         nil <- unrelated_reason(step, since_pass),
+         nil <- passed_reason(step, since_pass) do
+      {outcome, context} = execute(step, since_pass, attempt)
+      {outcome, Map.delete(context, :changed_since_pass)}
+    else
+      :whole ->
+        execute(step, context, attempt)
+
+      reason when is_binary(reason) ->
+        skip(step, "skipped", reason, context)
+    end
+  end
+
+  defp unrelated_reason(step, %{changed_since_pass: %{head: head}} = context),
+    do: if(manifest_skip_reason(step, context), do: "passed on #{String.slice(head, 0, 8)}; no test relates to what changed since")
+
+  defp skip(step, outcome, reason, context) do
+    record(context, "step.completed", Map.merge(step_payload(step), %{outcome: outcome, reason: reason}), [], head_sha: clean_head(context))
+    {:skipped, context}
+  end
+
+  # The head the related tests last passed on, by the commands they have now, and the files changed since: that pass,
+  # and the one it rested on when it ran for less than every changed file, stand for the others. Not once the base
+  # branch was merged in, which changes what the branch's files are tested with, nor when an input every step reads
+  # changed.
+  defp changed_since_pass(%ListStep{tier: :related} = step, context) when not is_map_key(context, :conflicted_files) or context.conflicted_files in [nil, []] do
+    events = Enum.sort_by(step_events(context), &event_order/1)
+    command = step |> commands(context) |> command_line()
+
+    pass? = fn event ->
+      match?(%{type: "step.completed", head_sha: <<_sha::binary>>, payload: %{outcome: "passed"}}, event) and
+        event.payload.step_id == step.id and started_command(events, event) == command
+    end
+
+    with head when is_binary(head) <- clean_head(context),
+         %{head_sha: passed_head} <- events |> Enum.filter(pass?) |> List.last(),
+         {:ok, files} <- changed_files(@changed_on_same_base_script, passed_head, context),
+         false <- Enum.any?(files, &Inputs.shared?/1) do
+      {:ok, passed_head, files}
+    else
+      _whole -> :whole
+    end
+  end
+
+  defp changed_since_pass(_step, _context), do: :whole
 
   # A step of the central list whose box the repository's manifest leaves empty ends as `empty`:
   # never passed, and not skipped for what changed (`StepList.empty_reason/2`).
@@ -639,7 +697,7 @@ defmodule SymphonyElixir.PhaseSteps do
   # Whether none of the files changed since `passed_head` is an input of the step; an input that
   # can't be read (a step the manifest states none for, a head git no longer has) never is.
   defp inputs_unchanged?(%ListStep{} = step, passed_head, %{manifest: %RepoManifest{} = manifest} = context) do
-    case Inputs.stated?(step) && files_changed_since(passed_head, context) do
+    case Inputs.stated?(step) && changed_files(@changed_since_script, passed_head, context) do
       {:ok, files} -> not Inputs.reads_any?(step, manifest, files)
       _unstated_or_unread -> false
     end
@@ -647,8 +705,11 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp inputs_unchanged?(_step, _passed_head, _context), do: false
 
-  defp files_changed_since(passed_head, context) do
-    case runner(context).(@changed_since_script, %{"SYMPHONY_PASSED_HEAD" => passed_head}, 60_000) do
+  # The files `script` names as changed since `passed_head`.
+  defp changed_files(script, passed_head, context) do
+    env = %{"SYMPHONY_PASSED_HEAD" => passed_head, "SYMPHONY_BASE_BRANCH" => Map.get(context, :base_branch) || "main"}
+
+    case runner(context).(script, env, 60_000) do
       {:ok, {output, 0}} -> {:ok, String.split(output, <<0>>, trim: true)}
       _unread -> :error
     end
@@ -698,6 +759,7 @@ defmodule SymphonyElixir.PhaseSteps do
   # whose conflicted files are known (`conflicted_files`), the related tests are those files' alone, and the changed
   # tests take in a conflicted test file that ended as the base branch has it, which the branch no longer changes.
   defp files_for(%ListStep{tier: :related}, %{conflicted_files: [_ | _] = files}), do: files
+  defp files_for(%ListStep{tier: :related}, %{changed_since_pass: %{files: files}}), do: files
   defp files_for(%ListStep{tier: :changed}, %{conflicted_files: [_ | _] = files, changes: changes}), do: Enum.uniq(changes.existing ++ files)
   defp files_for(_step, context), do: context.changes.existing
 
@@ -892,8 +954,11 @@ defmodule SymphonyElixir.PhaseSteps do
     opts = [start_services: Map.get(context, :start_test_services)] ++ box_opts(step, context, env, deadline_ms)
     {:ok, outcome} = TestRunner.run(toolchain(context), tier, files_for(step, context), opts)
 
-    with {:failed, report, %{failed_files: _files} = details} <- tests_result(outcome),
-         do: {:failed, report, put_failed_tests(details, outcome, context)}
+    case tests_result(outcome) do
+      {:failed, report, %{failed_files: _} = details} -> {:failed, report, put_failed_tests(details, outcome, context)}
+      {:passed, report, details} -> {:passed, report, put_since_pass(details, context)}
+      no_result -> no_result
+    end
   end
 
   defp run_box(%ListStep{box: :fast} = step, context, env, deadline_ms) do
@@ -1073,6 +1138,12 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp passed_reason(nil), do: %{}
   defp passed_reason(reason), do: %{reason: reason}
+
+  # A pass of what changed since the tier passed says so: its tests are not the whole tier's.
+  defp put_since_pass(details, %{changed_since_pass: %{head: head}}),
+    do: Map.put_new(details, :reason, "what changed since #{String.slice(head, 0, 8)}, where the rest passed")
+
+  defp put_since_pass(details, _context), do: details
 
   defp tests_report(%{counts: counts, failures: failures, errors: errors}) do
     counted = if counts, do: "#{counts.passed} passed, #{counts.failed} failed, #{counts.skipped} skipped\n", else: ""

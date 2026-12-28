@@ -109,7 +109,9 @@ defmodule SymphonyElixir.StepList.Inputs do
   defp ignored(%RepoManifest{toolchains: [%Toolchain{ignore: ignore} | _rest]}), do: ignore
   defp ignored(%RepoManifest{}), do: []
 
-  defp shared?(file), do: file == @manifest_path or Path.basename(file) in @lockfile_names or Path.basename(file) in @tool_versions_files
+  @doc "Whether `file` (relative to the workspace) is an input every step reads: the manifest, a lockfile or a tool versions file."
+  @spec shared?(String.t()) :: boolean()
+  def shared?(file), do: file == @manifest_path or Path.basename(file) in @lockfile_names or Path.basename(file) in @tool_versions_files
 
   defp box_reads_any?(step, manifest, files) do
     suite_files = StepList.e2e_test_files(manifest)

@@ -4069,7 +4069,10 @@ code (**Send it back to the code**, or the person's own words) gives the agent t
 run in the same run, of the same commands, passed on an earlier head (from a clean workspace, as
 it is now) is `skipped` when none of the files changed since that head is one it reads, with the
 reason "passed on these inputs at <head>; nothing it reads changed since": the same inputs never pay
-twice. What a step reads comes from the manifest, never from its command text
+twice. The **related tests** that passed on a clean head of the ticket's branch, in this run or an earlier one, run again
+only for the files changed since that head ("what changed since <head>, where the rest passed"), and are `skipped`
+when no test relates to those. They run for every changed file again once the base branch was merged in, or when a file every step
+reads changed. What a step reads comes from the manifest, never from its command text
 (`SymphonyElixir.StepList.Inputs`): every step reads `.symphony/manifest.yml`, any lockfile and any
 tool versions file (`mise.toml`, `.tool-versions`, `.xcode-version`, ...); a box step reads what its
 entries name (`files`, `test_files`, `when`), every file directly in an entry's `dir` (not in a folder
