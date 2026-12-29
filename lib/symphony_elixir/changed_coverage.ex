@@ -54,7 +54,7 @@ defmodule SymphonyElixir.ChangedCoverage do
   # What a module's coverage needs when the tests that run its lines don't name it: a lasting map,
   # which a coding run's step list reads too, never a one-off argument.
   @covering_hint "map the lib/ file to those test files in mix.exs `cover_changed` `covering_tests` " <>
-                   "(they then run whenever the file changes; `mix cover.changed <test files>` checks it once by hand)"
+                   "(they then run whenever its modules are checked; `mix cover.changed <test files>` checks it once by hand)"
   @tail_lines 60
   @numbered ~r/^ {2,}\d+\) (?:test |.+: failure on setup_all callback)/
 
@@ -89,7 +89,8 @@ defmodule SymphonyElixir.ChangedCoverage do
   Runs the check. `opts`: `:base` (default `origin/main`), `:files` (the `lib/` files to check in
   place of the changed ones: a CI Fix run's failed-check step names the modules CI found below 100%), `:ignore_modules` (modules or regexes),
   `:extra_tests` (test files to run as well), `:covering_tests` (a map from a `lib/` file to
-  the test files that cover it without naming its modules, run whenever that file changes),
+  the test files that cover it without naming its modules, run whenever that file changes or a
+  module of it is checked for a test file that names it),
   `:parts` (the number of `mix test` processes, in place of the one `part_count/2` picks),
   `:max_parts` (its ceiling) and `:all` (run every test file `deps.test_files` lists, in `:max_parts`
   parts unless `:parts` says). Returns `:ok`, or `{:error, message}` naming what failed.
@@ -109,7 +110,7 @@ defmodule SymphonyElixir.ChangedCoverage do
 
       Enum.each(ignored, fn {module, _file} -> deps.info.("skipped #{inspect(module)}: in mix.exs test_coverage ignore_modules") end)
       covering = Keyword.get(opts, :covering_tests, %{})
-      extra_tests = Keyword.get(opts, :extra_tests, []) ++ Enum.flat_map(files, &Map.get(covering, &1, []))
+      extra_tests = Keyword.get(opts, :extra_tests, []) ++ Enum.flat_map(Enum.uniq(files ++ Enum.map(checked, &elem(&1, 1))), &Map.get(covering, &1, []))
       check(checked, files, extra_tests, opts, deps)
     end
   end

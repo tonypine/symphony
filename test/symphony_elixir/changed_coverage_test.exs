@@ -172,6 +172,27 @@ defmodule SymphonyElixir.ChangedCoverageTest do
     assert_received {:run_parts, [{"part-1", ["test/symphony_elixir/bar_test.exs", "test/symphony_elixir/foo_reach_test.exs", "test/symphony_elixir/foo_test.exs"]}], _modules}
   end
 
+  test "runs the covering tests of an unchanged file whose module an edited test names" do
+    source = fn
+      "test/symphony_elixir/foo_test.exs" -> "SymphonyElixir.Other.run()"
+      _other_file -> ""
+    end
+
+    covering = %{"lib/symphony_elixir/other.ex" => ["test/symphony_elixir/other_reach_test.exs"]}
+
+    git = fn
+      ["merge-base" | _] -> {:ok, "abc123\n"}
+      ["diff", "--name-only", "--diff-filter=ACMR", "abc123"] -> {:ok, "test/symphony_elixir/foo_test.exs\n"}
+      ["diff", "--name-only", "--diff-filter=D", "abc123"] -> {:ok, ""}
+      ["ls-files" | _] -> {:ok, ""}
+    end
+
+    assert :ok = ChangedCoverage.run([covering_tests: covering], deps(%{git: git, read_file: source}))
+
+    assert_received {:run_parts, [{"part-1", files}], [SymphonyElixir.Other]}
+    assert "test/symphony_elixir/other_reach_test.exs" in files
+  end
+
   test "checks the unchanged modules a deleted test named, with the tests left that name them" do
     git = fn
       ["merge-base" | _] -> {:ok, "abc123\n"}
