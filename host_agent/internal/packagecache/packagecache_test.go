@@ -383,10 +383,18 @@ func TestRequestsForOneFileShareOneFetch(t *testing.T) {
 	}
 }
 
+// copiesOnceRead is the cache's copies once its reads are over: a request that comes as a read ends shares that read, and a
+// copy that is gone by then is passed on from the registry without being kept again.
+func copiesOnceRead(cache *Cache) []copyOnDisk {
+	cache.running.Wait()
+	copies, _ := cache.copies()
+	return copies
+}
+
 // damage changes the last byte of every copy in the cache.
 func damage(t *testing.T, cache *Cache) {
 	t.Helper()
-	copies, _ := cache.copies()
+	copies := copiesOnceRead(cache)
 	if len(copies) == 0 {
 		t.Fatal("no copy is kept")
 	}
@@ -412,8 +420,7 @@ func TestADamagedCopyIsDroppedAndReadAgain(t *testing.T) {
 		t.Fatalf("asked %d times, logs %q", len(asked), logs.text.String())
 	}
 	for _, left := range []string{"", "short", strings.Repeat("0", digestLine), strings.Repeat("0", digestLine) + "not json\n"} {
-		copies, _ := cache.copies()
-		if err := os.WriteFile(copies[0].path, []byte(left), 0o600); err != nil {
+		if err := os.WriteFile(copiesOnceRead(cache)[0].path, []byte(left), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		wantBody(t, get(t, cache, alphaFile), "alpha's bytes")
