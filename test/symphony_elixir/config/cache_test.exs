@@ -608,9 +608,11 @@ defmodule SymphonyElixir.Config.CacheTest do
   # exactly as long as the test. Watch state is shared through
   # `:persistent_term`, which setup and `on_exit` clear.
   # Writes `content` with its own mtime, so each write is a new stamp even within one second.
+  # Written beside the file and moved over it, so a poll sees one edit, never the content before its stamp.
   defp write_stamped!(path, content, n) do
-    File.write!(path, content)
-    File.touch!(path, 1_700_000_000 + n)
+    File.write!(path <> ".new", content)
+    File.touch!(path <> ".new", 1_700_000_000 + n)
+    File.rename!(path <> ".new", path)
   end
 
   # The cached `symphony.yml` entry for `path`, or nil.
