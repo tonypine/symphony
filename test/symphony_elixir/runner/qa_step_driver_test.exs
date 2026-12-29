@@ -1009,6 +1009,12 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       kept = Agent.get(sets, &Map.keys(&1["abc^{tree}"]))
       assert kept == for(name <- ~w(entries.json gone-off@-1.png gone-on@-1.png label-off@-1.png label-on@-1.png menu-off@-1.png menu-on@-1.png), do: name)
 
+      # One that compares an entry kept and one that is not has only that one drawn of the base.
+      both = [Card: "other", Gone: "b", Label: "other", Menu: "d"]
+      assert {%{"same" => [_, _, _, _]}, asked, true, told} = compared.(both, for(n <- 1..4, do: {"b#{n}.png", red}), two)
+      assert asked == [head: ["Card", "Label"], base: ["Card"]]
+      assert %{"read" => %{"pictures" => 2}, "drawn" => %{"pictures" => 2, "missed" => "base abc at 1400 px wide: of those to compare it keeps 2"}} = told
+
       # One whose gallery is drawn from the same as the base's draws nothing.
       nothing = %{"changed" => [], "new" => [], "removed" => [], "same" => [], "left_out" => 8}
       assert {^nothing, [], false, %{"read" => %{"pictures" => 0}}} = compared.([Card: "a", Gone: "b", Label: "c", Menu: "d"], [], [])
