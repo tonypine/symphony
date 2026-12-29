@@ -653,9 +653,15 @@ YAML
   # The set-up of a new VM leaves it with no machine id, for the copy's sake; this machine goes on, and keeps its own.
   machine_id="$(cat /etc/machine-id)"
   # Sysbox's package restarts Docker and wants no container running, as in a new VM: not on this machine.
-  # The set-up says what it did only as each step ends, so what still runs just before the limit is written down.
-  { sleep 590 >/dev/null 2>&1; log "the host's set-up still runs after 590 s:"; ps -eo pid,ppid,etimes,stat,args --sort=etimes | grep -E "symphony-agent|apt|dpkg|systemctl|docker|needrestart" | cut -c1-200; sudo tail -5 /var/log/apt/term.log /var/log/dpkg.log; } >&2 &
+  # What still runs just before the limit is written down.
+  { sleep 590 >/dev/null 2>&1; log "the host's set-up still runs after 590 s:"; ps -eo pid,ppid,etimes,stat,args --sort=etimes | grep -E "symphony-agent|apt|dpkg|systemctl|docker|needrestart" | cut -c1-200; sudo tail -n 5 /var/log/apt/term.log /var/log/dpkg.log; } >&2 &
   setup_watch=$!
+  # Every update of Ubuntu's takes most of the set-up, and its mirrors may stall: one part installs them, and the others'
+  # machine is one that has them (linuxsetup.go's installUpdatesOnce).
+  takes tickets || {
+    sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer
+    sudo touch /etc/apt/apt.conf.d/99-symphony-no-automatic-updates
+  }
   setup_status=0
   sudo timeout 600 /usr/local/bin/symphony-agent set-up -without-sysbox || setup_status=$?
   kill "$setup_watch" 2>/dev/null || true

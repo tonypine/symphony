@@ -1746,6 +1746,13 @@ defmodule SymphonyElixir.SituationTest do
       assert compute(record(%{phase: "Canceled"}), [with_note]).cause == "Symphony cancelled it. Its test is fixed."
     end
 
+    test "by the Conductor of its parent, says so and why" do
+      note = "The Conductor of MA-115 cancelled this sub-ticket: MA-131's plan already holds this fix."
+      cancel = event("ticket.cancelled", %{from: "Todo", to: "Canceled", note: note}, %{actor: %{kind: :agent, run_id: "run-1", run_kind: "conductor"}})
+
+      assert compute(record(%{phase: "Canceled"}), [cancel]).cause == note
+    end
+
     test "a closed PR with no number in its link names none" do
       odd = event("ticket.cancelled", %{from: "QA", to: "Canceled", pull_requests_closed: ["not a link"]}, %{actor: %{kind: :person, name: "Director"}})
 

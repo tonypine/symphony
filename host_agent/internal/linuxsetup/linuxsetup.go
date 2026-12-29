@@ -51,7 +51,8 @@ type SetUp struct {
 	HTTP                                             *http.Client
 }
 
-// Run runs each step and says on progress what it did; the first that fails ends it, named, with what it printed.
+// Run runs each step and says on progress when it begins and what it did, as one may take minutes; the first that fails ends
+// it, named, with what it printed.
 func (s SetUp) Run(ctx context.Context, progress io.Writer) error {
 	for _, step := range []struct {
 		name string
@@ -62,6 +63,7 @@ func (s SetUp) Run(ctx context.Context, progress io.Writer) error {
 		{"Sysbox", s.ensureSysbox},
 		{"the machine id", s.forgetMachineID},
 	} {
+		fmt.Fprintf(progress, "started: %s\n", step.name)
 		did, err := step.run(ctx)
 		if err != nil {
 			return fmt.Errorf("%s: %w", step.name, err)

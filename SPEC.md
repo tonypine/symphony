@@ -645,7 +645,7 @@ each marked `closed`, `partly` or `open`), and QA's its summary,
 steps and findings, all as typed fields, beside the open `details` of Symphony's own bookkeeping,
 which a verdict stored before them still reads from), `decision.requested`,
 `decision.recorded`, `decision.withdrawn` (legacy), `person.action` (`stop`, `move`, `unblock`,
-`restart`; `force` is legacy), `ticket.cancelled` (the Director's cancel, with its note, or Symphony's own of a ticket it filed and no longer needs, with why), `ticket.moved` (the
+`restart`; `force` is legacy), `ticket.cancelled` (the Director's cancel, with its note, the Conductor's of a sub-ticket of its ticket, or Symphony's own of a ticket it filed and no longer needs, with why), `ticket.moved` (the
 Director's free move into any phase, with its note, or the Conductor's own move of its ticket made
 through it, whose actor is the Conductor's turn and whose note is its reason), `step.started` and `step.completed` (the step
 model below), `evidence`, `tests.ran` (a run's test result as data: how many `passed` and
@@ -6039,8 +6039,8 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   from them), is not run again and no person is asked: `infrastructure.github_job_not_rerun` (`github_job_id`,
   `repository_id`, `name`, `cause`, the 404 or the last read's error) is recorded on the infrastructure stream.
 - A GitHub job on a Linux VM has two disks of its own, for its Docker and for its caches. One the repository's last job in the
-  place left is used again only while it has room: 40% of the Docker disk's bytes and of its files free, 20% of the cache
-  disk's. Otherwise, or when it can't be read, the job MUST start on an empty one. A disk its job filled (less than 5% of its
+  place left is used again only while it has room: 40% of the Docker disk's bytes and of its files free and never less than
+  8 GB and 400,000 files, 20% of the cache disk's and never less than 2 GB and 70,000. Otherwise, or when it can't be read, the job MUST start on an empty one. A disk its job filled (less than 5% of its
   bytes or files left at any time) goes with the runner. The runner's end carries what each disk held at the start, at most and
   at the end, whether it was reused, and whether it was full (`disks`, absent from an older agent), and Symphony keeps it on
   the runner's row and logs it.

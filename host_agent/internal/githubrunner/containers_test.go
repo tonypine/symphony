@@ -366,13 +366,13 @@ func summary(freeBlocks, freeInodes int) string {
 	return fmt.Sprintf(`Filesystem volume name:   <none>
 Filesystem features:      has_journal ext_attr resize_inode dir_index filetype extent 64bit flex_bg metadata_csum
 Filesystem state:         clean
-Inode count:              1000
+Inode count:              1000000
 Block count:              1060000
 Reserved block count:     50000
 Overhead clusters:        10000
 Free blocks:              %d
-Free inodes:              %d
-Block size:               4096
+Free inodes:              %d000
+Block size:               16384
 `, freeBlocks+50000, freeInodes)
 }
 
@@ -424,7 +424,7 @@ exit 0
 		"losetup --find --show " + docker,
 		"docker volume create --label symphony.github-runner=rnr_1 --label symphony.github-disk=" + docker +
 			` --label symphony.github-disk-start={"name":"docker","size_bytes":12884901888,"reused":false,"made_why":"none was kept",` +
-			`"start":{"used_bytes":40960000,"size_bytes":4096000000,"used_inodes":10,"inodes":1000}}` +
+			`"start":{"used_bytes":163840000,"size_bytes":16384000000,"used_inodes":10000,"inodes":1000000}}` +
 			" --driver local --opt type=ext4 --opt device=/dev/loop7 symphony-github-rnr_1-docker",
 		"type=volume,src=symphony-github-rnr_1-docker,dst=/var/lib/docker",
 		"type=volume,src=symphony-github-rnr_1-cache,dst=/opt/cache",

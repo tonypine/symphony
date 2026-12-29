@@ -1483,12 +1483,14 @@ defmodule SymphonyElixir.Conductor.Tree do
     end
   end
 
-  # A sub-ticket that is no longer needed: cancelled as the Director cancels one, and off the plan.
+  # A sub-ticket that is no longer needed: cancelled as the Director cancels one, but by the
+  # Conductor's turn, and off the plan.
   defp operate(%{op: "cancel", ticket: name} = operation, acc, ctx, opts) do
-    cancel = Keyword.get(opts, :cancel, &DirectorMoves.move(:cancel, &1, %{note: &2}))
+    cancel = Keyword.get(opts, :cancel, &DirectorMoves.move(:cancel, &1, %{note: &2}, by: &3))
+    note = "The Conductor of #{by(ctx)} cancelled this sub-ticket: #{operation.reason}"
 
     with {:ok, child} <- open_child(name, acc, ctx),
-         {:ok, _moved} <- cancel.(child.identifier, "The Conductor of #{by(ctx)} cancelled this sub-ticket: #{operation.reason}") do
+         {:ok, _moved} <- cancel.(child.identifier, note, {:conductor, ctx.run_id}) do
       intervene(child, "canceled", operation.reason, ctx)
       {:ok, %{acc | entries: Enum.reject(acc.entries, &(Map.get(&1, :identifier) == child.identifier))}}
     else

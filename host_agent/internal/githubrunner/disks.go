@@ -54,13 +54,14 @@ var cacheVariables = []struct{ name, folder string }{
 }
 
 // diskParts are a job's disks, where they are mounted in its container, the quarters of its place's share each takes, and the
-// share of its bytes and of its files that has to be free for the next job to start from it (prepareDisk). How much an image
-// build needs is not known: 40% of the Docker disk leaves it 18 GB of a 60 GB place's 45. The cache disk's tools write less.
+// room the next job needs to start from it (prepareDisk). Of 736 jobs measured, the one that wrote most put 6.1 GB and 320,000
+// files on the Docker disk (an image build) and 1.4 GB and 53,000 files on the cache disk. The shares leave a larger place's
+// jobs more.
 var diskParts = []struct {
 	name, mountedAt string
 	quarters        int64
-	keptFreePercent int64
-}{{"docker", "/var/lib/docker", 3, 40}, {"cache", cacheMount, 1, 20}}
+	needs           neededRoom
+}{{"docker", "/var/lib/docker", 3, neededRoom{percent: 40, bytes: 8 << 30, files: 400_000}}, {"cache", cacheMount, 1, neededRoom{percent: 20, bytes: 2 << 30, files: 70_000}}}
 
 func (c *Containers) disks() string {
 	if c.Disks != "" {
@@ -235,7 +236,7 @@ func (c *Containers) attachDisks(ctx context.Context, id, volumes string, shareG
 		if err := detachLoops(ctx, file); err != nil {
 			return nil, err
 		}
-		disk, err := prepareDisk(ctx, part.name, file, size, part.keptFreePercent)
+		disk, err := prepareDisk(ctx, part.name, file, size, part.needs)
 		if err != nil {
 			return nil, err
 		}
@@ -263,11 +264,11 @@ func (c *Containers) attachDisks(ctx context.Context, id, volumes string, shareG
 }
 
 // prepareDisk has the disk of name and size bytes in file for a job that starts, and answers what is known of it. The one the
-// repository's last job in the place left is kept only when keptFreePercent of its bytes and of its files are free: nothing on
-// it is needed, as the job's tools fetch or make it again, and a job must not fail for what the ones before it left.
-func prepareDisk(ctx context.Context, name, file string, size, keptFreePercent int64) (manifest.GitHubRunnerDisk, error) {
+// repository's last job in the place left is kept only when it has the room the job needs: nothing on it is needed, as the
+// job's tools fetch or make it again, and a job must not fail for what the ones before it left.
+func prepareDisk(ctx context.Context, name, file string, size int64, needs neededRoom) (manifest.GitHubRunnerDisk, error) {
 	disk := manifest.GitHubRunnerDisk{Name: name, SizeBytes: size}
-	start, why := readKeptUse(ctx, file, size, keptFreePercent)
+	start, why := readKeptUse(ctx, file, size, needs)
 	if why == "" {
 		disk.Reused, disk.Start = true, start
 		return disk, nil
@@ -285,7 +286,7 @@ func prepareDisk(ctx context.Context, name, file string, size, keptFreePercent i
 }
 
 // readKeptUse is what the disk kept in file holds, or why a job of size can't start from it (prepareDisk).
-func readKeptUse(ctx context.Context, file string, size, keptFreePercent int64) (use *manifest.DiskUse, why string) {
+func readKeptUse(ctx context.Context, file string, size int64, needs neededRoom) (use *manifest.DiskUse, why string) {
 	info, err := os.Stat(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, "none was kept"
@@ -299,7 +300,7 @@ func readKeptUse(ctx context.Context, file string, size, keptFreePercent int64) 
 	if err != nil {
 		return nil, "the one kept could not be read: " + err.Error()
 	}
-	if lack := getLackOfRoom(*use, keptFreePercent); lack != "" {
+	if lack := needs.getLack(*use); lack != "" {
 		return nil, "the one kept " + lack
 	}
 	return use, ""
