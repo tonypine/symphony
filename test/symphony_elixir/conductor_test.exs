@@ -1941,7 +1941,7 @@ defmodule SymphonyElixir.ConductorTest do
       :ok = RunStore.delete_run_spec(run_id)
       assert Conductor.watch(run, "step_failed", turn: turn) == :ok
       refute_receive {CommandStream, :command, _command}
-      assert Enum.any?(status_notes(ctx.issue_id), &(&1 =~ "`steer` was not delivered: run #{run_id} has ended on its host"))
+      assert Enum.any?(status_notes(ctx.issue_id), &(&1 =~ "`steer` was not delivered: run #{run_id} is on no host now"))
 
       :ok = RunStore.put_run_spec(run_id, %{run_id: run_id, host_id: nil, ticket: ticket})
       assert Conductor.watch(run, "step_failed", turn: turn) == :ok

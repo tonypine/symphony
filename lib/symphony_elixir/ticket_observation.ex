@@ -49,6 +49,7 @@ defmodule SymphonyElixir.TicketObservation do
     LinearCopy,
     Orchestrator,
     RunStore,
+    TicketDescription,
     TicketIssuer,
     TicketRecord,
     TicketSignals,
@@ -56,6 +57,7 @@ defmodule SymphonyElixir.TicketObservation do
     Tracker
   }
 
+  alias SymphonyElixir.AgentTools.Linear, as: LinearTools
   alias SymphonyElixir.Linear.{Issue, Usage, Webhook}
   alias SymphonyElixir.Pauses.Projector
   alias SymphonyElixir.Routing.{PollScope, Resolver}
@@ -194,12 +196,15 @@ defmodule SymphonyElixir.TicketObservation do
     created now (`SymphonyElixir.LinearCopy.create/2`), so it is tried at every poll, and at the
     first poll after a start, until Linear answers. A title Symphony gave a ticket whose Linear write
     failed (its `:title` mark) is written again (`Tracker.update_issue_title/2`) until Linear holds it.
+    The summary block and the review brief a run wrote while Linear could not be reached (the
+    `:description` and `:review_brief` marks) are written from the record, once the issue exists.
   - the repo's records no read observed yet (no `observed_at`, not removed, never found
     missing) and the poll did not return are read by id, at most 50 a run, and filed (counted
     under `unobserved_filled`). One Linear does not return (archived or deleted) is marked
     `not_found_at` and not read again.
 
-  `opts`: `:tracker` (default `SymphonyElixir.Tracker`), `:task_supervisor` (default
+  `opts`: `:tracker` (default `SymphonyElixir.Tracker`), `:linear_client` (what sends the review
+  brief, `SymphonyElixir.AgentTools.Linear.write_pending_review_brief/2`), `:task_supervisor` (default
   `SymphonyElixir.TaskSupervisor`), and those of `observe/3`.
   """
   @spec reconcile_all(String.t(), [Issue.t()], keyword()) :: counts()
@@ -315,7 +320,7 @@ defmodule SymphonyElixir.TicketObservation do
         for record <- records,
             mark <- record.pending_projection,
             mark.type != :question_comment,
-            do: reproject(repo_key, record.issue_id, TicketState.projection_of(mark), Map.get(polled, record.issue_id), tracker)
+            do: reproject(repo_key, record.issue_id, TicketState.projection_of(mark), Map.get(polled, record.issue_id), opts)
 
         fill_unobserved(repo_key, records, polled, tracker, opts)
 
@@ -330,13 +335,14 @@ defmodule SymphonyElixir.TicketObservation do
   # no longer applies, and drops its mark once Linear holds it. The record is read again right before
   # the write, so a move or a pause since the run listed the records is the one written; and only that
   # read's mark is dropped, so a mark written while Linear is written stays for the next run.
-  defp reproject(repo_key, issue_id, projection, polled, tracker) do
+  defp reproject(repo_key, issue_id, projection, polled, opts) do
     with %{} = stored <- RunStore.get_ticket_state(issue_id),
          record = TicketState.normalize(stored),
          %{} = mark <- Enum.find(record.pending_projection, &(TicketState.projection_of(&1) == projection)) do
       case projection_write(record, projection, polled) do
         :none -> TicketSignals.clear_projection(repo_key, issue_id, mark)
-        write -> project_again(record, mark, write, tracker)
+        :later -> :ok
+        write -> project_again(record, mark, write, opts)
       end
     else
       # The record is gone or can't be read, or another run dropped the mark: nothing to project now.
@@ -344,8 +350,8 @@ defmodule SymphonyElixir.TicketObservation do
     end
   end
 
-  defp project_again(record, mark, write, tracker) do
-    case project_write(write, record, tracker) do
+  defp project_again(record, mark, write, opts) do
+    case project_write(write, record, opts) do
       :ok ->
         bump(:reconcile_reapplied)
         TicketSignals.clear_projection(record.repo_key, record.issue_id, mark)
@@ -358,7 +364,8 @@ defmodule SymphonyElixir.TicketObservation do
     end
   end
 
-  # The write a mark asks for, or `:none` when there is nothing to write.
+  # The write a mark asks for, `:none` when there is nothing to write, or `:later` while the ticket's
+  # Linear issue is not created yet: the mark stays.
   defp projection_write(%{removed_at: %DateTime{}}, _projection, _polled), do: :none
 
   defp projection_write(record, :phase, polled) do
@@ -390,13 +397,21 @@ defmodule SymphonyElixir.TicketObservation do
     if match?(%Issue{title: ^title}, polled), do: :none, else: {:title, title}
   end
 
-  defp project_write(write, %{issue_id: issue_id} = record, tracker) do
+  # What a run's summary and review brief tools kept while Linear could not be reached.
+  defp projection_write(record, kept, _polled) when kept in [:description, :review_brief],
+    do: if(TicketState.linear_behind?(record), do: :later, else: kept)
+
+  defp project_write(write, %{issue_id: issue_id} = record, opts) do
+    tracker = Keyword.get(opts, :tracker, Tracker)
+
     case write do
       {:state, phase} -> tracker.update_issue_state(issue_id, phase)
       {:answer, question_id, comment_id} -> project_answer(record, question_id, comment_id, tracker)
       :projector -> Projector.apply(record, tracker: tracker)
       :linear_issue -> LinearCopy.create(issue_id, tracker: tracker)
       {:title, title} -> tracker.update_issue_title(issue_id, title)
+      :description -> TicketDescription.write_kept(issue_id, tracker)
+      :review_brief -> LinearTools.write_pending_review_brief(issue_id, Keyword.take(opts, [:linear_client]))
     end
   catch
     kind, reason -> {:error, {kind, reason}}

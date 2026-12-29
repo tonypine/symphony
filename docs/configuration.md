@@ -3047,7 +3047,8 @@ slot over `issues.poll_interval_ms`, and a poll that fails is tried again after
   ticket gets its record, and drift on a phase Symphony owns is moved back;
 - makes again each write to Linear that failed: a move of Symphony's or the Director's whose Linear
   write failed leaves the record moved and marked (`pending_projection`), and so does a hold's label
-  that could not be set or cleared; the run reads the record again just before the write, writes its
+  that could not be set or cleared, and the summary block or review brief a run wrote while Linear
+  could not be reached; the run reads the record again just before the write, writes its
   phase, or sets or clears the label as it holds the hold, and drops that mark (a newer one, from a
   write that failed meanwhile, stays for the next run). A ticket the poll already shows as the record says
   is not written again; a mark whose phase is no longer Symphony's, or whose ticket was removed, is
@@ -5022,8 +5023,9 @@ installed with `runtime_add`, or by the next command that needs it when it is on
 
 ### The `run_checks` tool
 
-A coding run (not the reviewer, not QA) formats and checks its own change with `run_checks`, which
-takes no argument. It works on the files the step list gives its own steps: what the workspace
+A coding run (not the reviewer, not QA) formats and checks its own change with `run_checks`. Its one
+argument, `slow`, also runs the entries with `cost: slow` (a whole repository's type check, say), which
+the step list otherwise runs after the code step. It works on the files the step list gives its own steps: what the workspace
 changed against the merge-base with the repository's base branch, committed or not, the files nobody
 tracks yet included and the deleted ones left out. It runs on Symphony's host in the run's workspace
 (a workspace on an SSH worker is refused).
@@ -5043,8 +5045,8 @@ and any other file `git status --porcelain` lists only afterwards), which the ru
 findings as `check: file:line: message` lines read from what the tool printed (one finding
 with its last 30 lines when nothing reads; a check that failed and printed nothing says so, with its exit status), `not_run` when its checks checked nothing, or `empty` when the manifest has
 nothing in that box for the files, which is never a pass. A check that did not run (the host lacks
-its tool, a timeout, a command that cannot start) is listed in `not_run` with why, never as a
-finding.
+its tool, a timeout, a command that cannot start, a slow one the call did not ask for) is listed in
+`not_run` with why, never as a finding.
 At most 30 findings are returned over all the checks, plus `more_findings`; never the full output. A
 run with no manifest is refused (`no_manifest`).
 

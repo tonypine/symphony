@@ -13,7 +13,7 @@ defmodule SymphonyElixir.TicketDescription do
   of the base to `remember/3`, so neither writes between the other's.
   """
 
-  alias SymphonyElixir.{RunStore, TicketState}
+  alias SymphonyElixir.{DescriptionLock, RunStore, TicketState}
 
   @doc """
   The text the next write of the ticket whose record this is starts from: what Symphony last wrote,
@@ -41,4 +41,17 @@ defmodule SymphonyElixir.TicketDescription do
   @spec remember(String.t(), String.t(), module()) :: :ok | {:error, term()}
   def remember(issue_id, text, store \\ RunStore) when is_binary(issue_id) and is_binary(text),
     do: store.update_ticket_state(issue_id, %{shown_description: text})
+
+  @doc """
+  Writes the description the record of `issue_id` keeps to Linear, through `tracker`: the text a
+  run's tool kept while Linear could not be reached (its `:description` mark,
+  `SymphonyElixir.TicketState.mark_projection/4`).
+  """
+  @spec write_kept(String.t(), module()) :: :ok | {:error, term()}
+  def write_kept(issue_id, tracker) when is_binary(issue_id) do
+    DescriptionLock.locked(issue_id, fn ->
+      with {:ok, text} <- issue_id |> RunStore.get_ticket_state() |> base(),
+           do: tracker.update_issue_description(issue_id, text)
+    end)
+  end
 end

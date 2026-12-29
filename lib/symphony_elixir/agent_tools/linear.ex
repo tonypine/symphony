@@ -577,6 +577,10 @@ defmodule SymphonyElixir.AgentTools.Linear do
   description has the block; `update_issue_summary/3` writes the same link with the block. The
   description's lock (`SymphonyElixir.DescriptionLock`) is held throughout, so two calls at once
   write one brief. The answer is the comment's `url` and whether it was `created` or `edited`.
+
+  A brief Linear could not be given (Linear out of reach, or the ticket's Linear issue not created
+  yet) is `kept`: the record holds its text (`pending_body`) with a `:review_brief` mark, and the
+  reconciler writes it (`write_pending_review_brief/2`).
   """
   @spec write_review_brief(context(), String.t() | nil, keyword()) :: {:ok, map()} | {:error, term()}
   def write_review_brief(context, body, opts \\ []) do
@@ -584,24 +588,81 @@ defmodule SymphonyElixir.AgentTools.Linear do
          :ok <- require_review_brief_body(body),
          :ok <- reject_truncated_body(body),
          :ok <- reject_ruling(body),
-         :ok <- SecretScanner.reject_fields_if_secret_pattern([body: body], context, "linear_write_review_brief", opts),
-         {:ok, linear_id} <- linear_issue(issue_id) do
-      DescriptionLock.locked(issue_id, fn -> write_review_brief_comment(issue_id, linear_id, body, opts) end)
+         :ok <- SecretScanner.reject_fields_if_secret_pattern([body: body], context, "linear_write_review_brief", opts) do
+      DescriptionLock.locked(issue_id, fn -> write_or_keep_review_brief(issue_id, body, opts) end)
     end
+  end
+
+  @doc """
+  Writes the review brief the record of `issue_id` keeps for Linear (`pending_body`), as
+  `write_review_brief/3` does. `:ok` once Linear has it, or when none is kept.
+  """
+  @spec write_pending_review_brief(String.t(), keyword()) :: :ok | {:error, term()}
+  def write_pending_review_brief(issue_id, opts \\ []) when is_binary(issue_id) do
+    DescriptionLock.locked(issue_id, fn -> issue_id |> RunStore.get_ticket_state() |> write_pending_brief(opts) end)
+  end
+
+  defp write_pending_brief(%{issue_id: issue_id, review_brief: %{pending_body: body}}, opts) do
+    with {:ok, _written} <- write_review_brief_comment(issue_id, body, opts), do: :ok
+  end
+
+  defp write_pending_brief({:error, _reason} = error, _opts), do: error
+  defp write_pending_brief(_none_kept, _opts), do: :ok
+
+  defp write_or_keep_review_brief(issue_id, body, opts) do
+    with {:error, reason} = error <- write_review_brief_comment(issue_id, body, opts) do
+      if keep_for_linear?(issue_id, reason), do: keep_review_brief(issue_id, body, reason, opts), else: error
+    end
+  end
+
+  defp keep_review_brief(issue_id, body, reason, opts) do
+    store = Keyword.get(opts, :store, RunStore)
+    record = issue_id |> store.get_ticket_state() |> TicketState.normalize()
+    brief = record.review_brief || %{comment_id: LinearCopy.new_linear_id(), url: nil}
+
+    with :ok <- store.update_ticket_state(issue_id, %{review_brief: Map.put(brief, :pending_body, body)}),
+         do: {:ok, kept_for_linear(issue_id, :review_brief, reason)}
+  end
+
+  # Whether Linear could not be given a write for a reason that passes: it can't be reached, or the
+  # ticket's Linear issue is not created yet. Anything Linear refused is the agent's to read.
+  defp keep_for_linear?(issue_id, :no_linear_reference) do
+    case RunStore.get_ticket_state(issue_id) do
+      %{} = record -> TicketState.linear_behind?(record)
+      _none -> false
+    end
+  end
+
+  defp keep_for_linear?(_issue_id, reason), do: TransientRetry.transient?(reason)
+
+  # The record holds the text: its mark has the reconciler write it once Linear can be given it.
+  defp kept_for_linear(issue_id, projection, reason) do
+    %{repo_key: repo_key} = RunStore.get_ticket_state(issue_id)
+    TicketSignals.mark_projection(repo_key, issue_id, projection, reason)
+
+    %{
+      "result" => "kept",
+      "message" =>
+        "Linear could not be reached. Symphony keeps this text and writes it to Linear itself once Linear answers, " <>
+          "so don't write it again."
+    }
   end
 
   defp require_review_brief_body(body) do
     if is_binary(body) and String.trim(body) != "", do: :ok, else: {:error, :invalid_review_brief_body}
   end
 
-  defp write_review_brief_comment(issue_id, linear_id, body, opts) do
+  defp write_review_brief_comment(issue_id, body, opts) do
     store = Keyword.get(opts, :store, RunStore)
     record = store.get_ticket_state(issue_id)
     keep = &store.update_ticket_state(issue_id, %{review_brief: &1})
-    create = fn -> create_review_brief(linear_id, body, keep, opts) end
 
     with {:ok, description} <- TicketDescription.base(record),
+         {:ok, linear_id} <- linear_issue(issue_id),
          stored = TicketState.normalize(record).review_brief,
+         # The text kept for Linear stays on the record until Linear has it.
+         keep_new = &keep.(Map.merge(&1, Map.take(stored || %{}, [:pending_body]))),
+         create = fn -> create_review_brief(linear_id, body, keep_new, opts) end,
          {:ok, result, %{url: url} = brief} <- edit_or_create_review_brief(stored, body, create, opts),
          :ok <- keep.(brief),
          :ok <- link_review_brief(issue_id, description, url, store, opts) do
@@ -612,8 +673,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
   defp edit_or_create_review_brief(nil, _body, create, _opts), do: create.()
 
   defp edit_or_create_review_brief(%{comment_id: comment_id}, body, create, opts) do
-    with {:error, _reason} = error <- edit_review_brief(comment_id, body, opts) do
-      if comment_gone?(comment_id, opts), do: create.(), else: error
+    with {:error, reason} = error <- edit_review_brief(comment_id, body, opts) do
+      if not TransientRetry.transient?(reason) and comment_gone?(comment_id, opts), do: create.(), else: error
     end
   end
 
@@ -657,8 +718,8 @@ defmodule SymphonyElixir.AgentTools.Linear do
         :ok
 
       linked ->
-        case write_description(issue_id, linked, store, opts) do
-          {:ok, _response} -> :ok
+        case write_or_keep_description(issue_id, linked, store, opts) do
+          {:ok, _written_or_kept} -> :ok
           {:error, reason} -> {:error, {:review_brief_link_failed, url, reason}}
         end
     end
@@ -1553,7 +1614,9 @@ defmodule SymphonyElixir.AgentTools.Linear do
   (`SymphonyElixir.TicketDescription`), and the whole text is written and kept on the record. That
   build and write hold the description's lock (`SymphonyElixir.DescriptionLock`), so the projector,
   which writes the same description, never writes between them. Fields holding a
-  secret pattern are refused before any Linear call.
+  secret pattern are refused before any Linear call. A description Linear could not be given (Linear
+  out of reach, or the ticket's Linear issue not created yet) is `kept`: the record holds it with a
+  `:description` mark, and the reconciler writes it.
   """
   @spec update_issue_summary(context(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def update_issue_summary(context, attrs, opts \\ []) when is_map(attrs) do
@@ -1574,13 +1637,28 @@ defmodule SymphonyElixir.AgentTools.Linear do
     with {:ok, base} <- TicketDescription.base(record),
          summary = %{summary | review_brief: review_brief_url(record)},
          {:ok, description} <- IssueSummary.put(base, summary, Keyword.get_lazy(opts, :today, &Date.utc_today/0), IssueSummary.history(issue_id)),
-         {:ok, response} <- write_description(issue_id, description, store, opts) do
-      {:ok, %{"issue" => get_in(response, ["data", "issueUpdate", "issue"]), "descriptionLength" => String.length(description)}}
+         {:ok, written} <- write_or_keep_description(issue_id, description, store, opts) do
+      case written do
+        %{"result" => "kept"} -> {:ok, written}
+        response -> {:ok, %{"issue" => get_in(response, ["data", "issueUpdate", "issue"]), "descriptionLength" => String.length(description)}}
+      end
     end
   end
 
   defp review_brief_url(record) do
     with %{url: url} <- TicketState.normalize(record).review_brief, do: url
+  end
+
+  # Linear's answer to the write, or, when Linear could not be given it, that Symphony keeps it.
+  defp write_or_keep_description(issue_id, description, store, opts) do
+    with {:error, reason} = error <- write_description(issue_id, description, store, opts) do
+      if keep_for_linear?(issue_id, reason), do: keep_description(issue_id, description, reason, store), else: error
+    end
+  end
+
+  defp keep_description(issue_id, description, reason, store) do
+    with :ok <- TicketDescription.remember(issue_id, description, store),
+         do: {:ok, kept_for_linear(issue_id, :description, reason)}
   end
 
   defp write_description(issue_id, description, store, opts) do

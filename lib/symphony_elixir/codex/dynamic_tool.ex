@@ -79,7 +79,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "description" =>
         "Write the ticket's review brief, the one comment that tells a person what to review. The first call creates the comment; every later call, from any run of the ticket, " <>
           "edits that same comment in place, so pass the whole brief each time. Symphony keeps which comment it is and points the review brief link of the issue's summary block at it. " <>
-          "Returns the comment's `url` and `result`: `created` or `edited`.",
+          "Returns the comment's `url` and `result`: `created` or `edited`, or `kept` when Linear could not be reached and Symphony writes the brief there later.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -694,7 +694,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     "run_tests" => ["files", "tests", "repeat", "runner"],
     "list_tests" => ["files"],
     "run_e2e_tests" => ["scenario", "tests"],
-    "run_checks" => [],
+    "run_checks" => ["slow"],
     "manifest_check" => ["show", "sections"],
     "manifest_write_entry" => ["section", "name", "entry"],
     "review_verdict" => Verdict.tool_arguments(),
@@ -899,7 +899,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp execute_tool("list_tests", context, args, _opts), do: ListTests.run(context, args)
   defp execute_tool("run_e2e_tests", context, args, opts), do: RunEndToEndTests.run(context, args, opts)
   defp execute_tool("infrastructure_" <> _rest = tool, context, args, _opts), do: InfrastructureTools.call(tool, context, args)
-  defp execute_tool("run_checks", context, _args, opts), do: RunChecks.run(context, opts)
+  defp execute_tool("run_checks", context, args, opts), do: RunChecks.run(context, args, opts)
   defp execute_tool("manifest_check", context, args, _opts), do: ManifestCheck.run(context, args)
   defp execute_tool("manifest_write_entry", context, args, _opts), do: ManifestWriteEntry.run(context, args)
   defp execute_tool("code_search", context, args, _opts), do: CodeLookup.search(context, args)

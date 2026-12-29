@@ -96,6 +96,7 @@ defmodule SymphonyElixir.PhaseSteps.ToolRowsTest do
     assert ToolRows.summary("run_tests", json.(%{"passed" => 10, "failed" => 2})) == "10 passed, 2 failed"
     assert ToolRows.summary("run_tests", json.(%{"ran" => false})) == "no test reached a result"
     assert ToolRows.summary("run_checks", json.(%{"checks" => []})) == "nothing to check"
+    assert ToolRows.summary("run_checks", json.(%{"checks" => [%{"result" => "not_run"}]})) == "nothing checked"
     assert ToolRows.summary("run_checks", json.(%{"checks" => [%{"result" => "ok"}]})) == "all clear"
     assert ToolRows.summary("run_checks", json.(%{"checks" => [%{"result" => "findings"}]})) == "1 check with findings"
     assert ToolRows.summary("run_checks", json.(%{"checks" => [%{"result" => "findings"}, %{"result" => "findings"}]})) == "2 checks with findings"

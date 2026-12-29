@@ -6712,6 +6712,10 @@ Scoped Linear tool extension contract:
   Linear no longer has is replaced by a new one. The body MUST pass the same checks as a comment's.
   The tool also points the summary block's review brief link at the comment, and returns the
   comment's `url` and whether it was `created` or `edited`.
+- What `linear_write_review_brief` and `linear_update_issue_summary` write MUST NOT be lost while Linear
+  can't be reached, or while the ticket's Linear issue is not created yet: the record keeps the text
+  with a mark (`pending_projection`), the tool answers `result: kept`, and the repository poll writes
+  it once Linear answers. What Linear refuses is an error the agent reads.
 - No Linear tool an agent is given MUST return or change the title or description of a filed
   ticket, at any depth of a response. A run reads its ticket's ask and plan from Symphony's record (`ticket_plan`).
   `linear_create_subissue` is the one tool taking a ticket title and description, for the ticket it
@@ -7049,7 +7053,8 @@ Scoped GitHub tool extension contract:
 - A test step whose command passes MUST pass when it was given no test file, saying when no test ran
   or no result was read, and MUST fail when it was given test files and ran none of their tests.
 - `run_checks`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's) and MUST
-  take no argument: it works on the files the workspace changed against its base, the ones the step
+  take no argument but `slow`, which also runs the slow checks; without it, its answer MUST name the
+  slow checks that apply and did not run. It works on the files the workspace changed against its base, the ones the step
   list gives its own steps, deleted ones left out. It MUST find what to run from the workspace (the
   nearest project marker at or above each file) and MUST NOT run a formatter or a check the project
   does not declare. It runs the formatters in write mode, then the static checks, and MUST return

@@ -264,6 +264,10 @@ defmodule SymphonyElixir.ErrorSentence do
   defp sentence({:linear_api_status, status, _body}, _context) when is_integer(status), do: "Linear refused the request (HTTP status #{status})."
   defp sentence({:linear_api_request, _reason}, _context), do: "Linear could not be reached."
 
+  # A request that got no answer: the connection failed, not Symphony's own code.
+  defp sentence(%connection{reason: reason}, context) when connection in [Req.TransportError, Req.HTTPError],
+    do: reason |> sentence(context) |> known() || "The connection failed before an answer came."
+
   # A task that crashed on an exception of Symphony's own code, not on a run's error.
   defp sentence({%{__exception__: true}, _stacktrace}, _context), do: "Symphony hit an error in its own code; its log has the details."
   defp sentence(%{__exception__: true}, _context), do: "Symphony hit an error in its own code; its log has the details."

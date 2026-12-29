@@ -151,8 +151,8 @@ defmodule SymphonyElixir.RemoteRuns.Control do
 
   @doc """
   Sends the Conductor's `steer` to run `run_id` down its host's command stream, stored as pending
-  until the host's agent answers it: `:ok`, or `{:refused, why}` when the run has ended (Symphony
-  keeps no spec of it) or no host holds it yet.
+  until the host's agent answers it: `:ok`, or `{:refused, why}` when Symphony keeps no spec of the run
+  (it has ended, or was not sent to a host yet) or no host holds it yet.
   """
   @spec send_steer(String.t(), Steer.steer()) :: :ok | {:refused, String.t()}
   def send_steer(run_id, %{text: _text} = steer) when is_binary(run_id) do
@@ -163,7 +163,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
       send_pending_steer(host_id, run_id, pending)
     else
       %{} -> {:refused, "run #{run_id} is on no host yet"}
-      nil -> {:refused, "run #{run_id} has ended on its host"}
+      nil -> {:refused, "run #{run_id} is on no host now: it has ended there, or was not sent to one yet"}
       {:error, reason} -> {:refused, "Symphony could not keep it: #{FailureCause.describe(reason)}"}
     end
   end
