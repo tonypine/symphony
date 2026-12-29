@@ -1796,14 +1796,19 @@ defmodule SymphonyElixir.PhaseSteps do
     ]
   end
 
-  defp failure(%{base_conflict: %{branch: branch, files: files, base_files: base_files}}) do
+  defp failure(%{step: %_{id: id}, base_conflict: %{branch: branch, files: files, base_files: base_files}}) do
+    {done, next} =
+      if id == "handoff",
+        do: {"done and checked", "runs again the steps that read what changed"},
+        else: {"done", "runs the checks"}
+
     changed = named_files(base_files, "`git diff --name-only HEAD...origin/#{branch}` lists them")
 
     [
-      "- Your work is done and checked, but #{branch} moved while you worked, and the two conflict in #{Enum.join(files, ", ")}. " <>
+      "- Your work is #{done}, but #{branch} moved while you worked, and the two conflict in #{Enum.join(files, ", ")}. " <>
         "Nothing is pushed yet. Run `git merge origin/#{branch}`, resolve the conflict keeping both sides' work, and commit the merge.",
       "- #{branch} changed #{changed}. `git diff HEAD...origin/#{branch} -- #{Enum.join(files, " ")}` shows its side of the conflict.",
-      "- After this turn Symphony runs again the steps that read what changed, then pushes the branch."
+      "- After this turn Symphony #{next}, then pushes the branch."
     ]
   end
 

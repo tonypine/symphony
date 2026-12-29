@@ -3831,6 +3831,10 @@ run of the same commands passed on the workspace's current head, with nothing un
 now, MUST NOT run again: it is `skipped`, naming that pass, and the walk goes on (a restarted run on
 the same head). A step of Symphony's own commands, which read the ticket, always runs.
 
+In a run on a host with something to push, the runner MUST merge a base branch that moved into the branch before the
+checks that follow an agent's turn, and again before the push for what moved during them; one that conflicts goes to the
+run's agent, with the files named.
+
 When a step that runs tests the change did not write (`tests_last_failures`, `tests_related`,
 `tests_wider`, `e2e_tests`) fails in a run on a host and the base branch moved since the run took it in,
 the runner MUST merge the base branch in and MUST hand the failure to the agent in that same turn, before

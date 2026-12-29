@@ -43,6 +43,8 @@ defmodule SymphonyElixir.Runner.Walk do
         * the dependencies are installed again when the files an install reads are not what they were as the last
           one ran (`SymphonyElixir.Runner.Prepare.dependency_files/2`), so the checks run on what the branch
           depends on now. Why they did not install goes to the agent.
+    * As the checks of an agent's turn start, a base branch that moved is merged into work that is to be pushed, so
+      they run on what the push will hold; one that conflicts goes back to the agent then, not after minutes of checks.
     * A heavy step (a build, the tests, the end-to-end tests), of the walk or a tool of the agent's, waits for its
       turn on the host (`SymphonyElixir.Runner.HeavySteps`), recorded as `heavy_step.waiting` and
       `heavy_step.started`; the wait counts against no time limit.
@@ -54,7 +56,7 @@ defmodule SymphonyElixir.Runner.Walk do
       the QA pass after the run finds them made.
     * Before the `handoff` step the walk settles the branch: files left uncommitted, or a conflict with
       GitHub's side of the branch, go back to the agent; GitHub's commits that merge cleanly are taken
-      in. A base branch that moved is merged in too, so the pull request does not open in conflict; one that
+      in. A base branch that moved during the checks is merged in too, so the pull request does not open in conflict; one that
       conflicts goes to the agent in the same session, with the files named. A head this run's check steps did not
       pass at goes through them again, where a step runs only when the files changed since it passed are ones it
       reads. It then waits until
@@ -971,6 +973,29 @@ defmodule SymphonyElixir.Runner.Walk do
     do: PhaseSteps.machine?(step) and steps |> Enum.take_while(&(&1.id != step.id)) |> Enum.any?(&(&1.id == on_fail))
 
   defp check_work(steps, step, context) do
+    case take_base_before_checks(steps, step, context) do
+      :ok -> check_contents(steps, step, context)
+      {:base_conflict, conflict} -> ask_about_base_conflict(steps, step, conflict, took_base(context))
+    end
+  end
+
+  # The base branch may have moved while the agent worked. Merged in now, the checks run once, on what the push will
+  # hold; the handoff takes in only what came during them. Merges here do not count as the handoff's (`takes_base?/2`):
+  # each follows an agent's turn. Dependencies the merge changed are installed as the agent's own are.
+  defp take_base_before_checks(steps, %{id: id} = step, context) do
+    with %{id: ^id} <- first_check_step(steps),
+         {:ok, _output} <- fetch(context),
+         {:base_taken, merge} <- take_base_branch(context) do
+      text = "#{merge.branch} had moved since this run took it in, so Symphony merged it into #{context.branch} before its checks."
+      note_base(@base_merged_signal, text, merge, step, context)
+      :ok
+    else
+      {:base_conflict, _conflict} = conflict -> conflict
+      _not_first_or_nothing_to_take -> :ok
+    end
+  end
+
+  defp check_contents(steps, step, context) do
     case refused_contents(context) do
       {nil, context} ->
         case install_changed_dependencies(context) do
@@ -1328,7 +1353,7 @@ defmodule SymphonyElixir.Runner.Walk do
     end
   end
 
-  # The base branch, as `take_github_branch/1` just fetched it, goes into work that is about to be pushed. A run
+  # The base branch, as it was just fetched, goes into work that is about to be pushed. A run
   # with nothing to push leaves the branch alone: the merge alone would send its pull request through CI again.
   defp take_base_branch(context) do
     head = head(context)
