@@ -154,6 +154,31 @@ defmodule SymphonyElixir.TestRunner.JavaScriptRunnersTest do
              JavaScriptTests.pick(%{"run" => "vitest run"}, "a.test.ts", [JavaScriptTests.declared_test(source, "calcadas (a): the same rows")])
   end
 
+  # MA-79: a memory test's name was refused, and the run ran the whole file, two minutes each time.
+  test "a test a helper of another file declares is found by its name, and is not listed" do
+    source = """
+    describe.skipIf(!databaseUrl)("a ZIP's peak memory", () => {
+      // memoryTest("in a comment", f)
+      memoryTest(
+        "zip_csv: entries of 30 MB, less than 64 MB above",
+        async () => { expect("a value", why) },
+      );
+      log.info("said", "memoryTest(\\"in a string\\", f)");
+    })
+    describe("the timeouts", () => { it("are 60 s each", () => {}) })
+    """
+
+    assert JavaScriptTests.read(source) == [%{name: "are 60 s each", line: 9}]
+
+    for adapter <- [Vitest, Jest] do
+      for name <- ["zip_csv: entries of 30 MB, less than 64 MB above", "a ZIP's peak memory > zip_csv: entries of 30 MB, less than 64 MB above"],
+          do: assert(adapter.declared_test(name, source) == %{name: "zip_csv: entries of 30 MB, less than 64 MB above", line: 3}, name)
+
+      for name <- ["in a comment", "in a string", "said", "the ZIP > zip_csv: entries of 30 MB, less than 64 MB above", "zip_csv: other entries"],
+          do: assert(adapter.declared_test(name, source) == nil, name)
+    end
+  end
+
   test "Vitest writes a JUnit report", %{workspace: workspace} do
     report = Path.join(workspace, "r.xml")
     assert Vitest.name() == "vitest"
