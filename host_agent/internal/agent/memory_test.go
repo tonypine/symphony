@@ -378,7 +378,7 @@ func runsBesideJobs(t *testing.T, dir string) (*Runs, *sharingDriver, *sharingJo
 	return runs, driver, jobs, log
 }
 
-func TestAGitHubJobSharesTheRoomWithTheRunsAndAKeptPlacesReserveIsHeldBackWhileNoJobUsesIt(t *testing.T) {
+func TestAGitHubJobSharesTheRoomWithTheRunsAndLeavesAllOfItToARunAlone(t *testing.T) {
 	runs, driver, jobs, _ := runsBesideJobs(t, t.TempDir())
 	ctx := context.Background()
 	// A job on a host with no run: it is alone, and may use the whole room.
@@ -398,12 +398,12 @@ func TestAGitHubJobSharesTheRoomWithTheRunsAndAKeptPlacesReserveIsHeldBackWhileN
 	driver.gave(t, "formbricks-SY-1 2000 of 10000 beside 2")
 	jobs.gave(t, "rnr_1 2000 of 10000 beside 2")
 
-	// Both jobs end: what the kept place's next job needs is held back from the run.
+	// Both jobs end: the run may use all they left, the place kept for GitHub's included.
 	jobs.running = nil
 	runs.Reported(ctx, time.Now())
 	runs.Reported(ctx, time.Now())
-	driver.gave(t, "formbricks-SY-1 2000 of 8000 beside 0")
-	want := []string{"1 runs in 10000, slowed at 0", "2 runs in 10000, slowed at 9744", "3 runs in 10000, slowed at 9744", "1 runs in 8000, slowed at 0"}
+	driver.gave(t, "formbricks-SY-1 2000 of 10000 beside 0")
+	want := []string{"1 runs in 10000, slowed at 0", "2 runs in 10000, slowed at 9744", "3 runs in 10000, slowed at 9744", "1 runs in 10000, slowed at 0"}
 	if !reflect.DeepEqual(driver.together, want) {
 		t.Fatalf("held together %q, want %q", driver.together, want)
 	}
@@ -411,16 +411,15 @@ func TestAGitHubJobSharesTheRoomWithTheRunsAndAKeptPlacesReserveIsHeldBackWhileN
 	// Symphony says there is less room, as a site was added.
 	runs.SetLimits(&capacity.Limits{KeptForGitHub: 1, PlaceReserveMB: 2000, WorkRoomMB: 7000})
 	runs.Reported(ctx, time.Now())
-	driver.gave(t, "formbricks-SY-1 2000 of 5000 beside 0")
+	driver.gave(t, "formbricks-SY-1 2000 of 7000 beside 0")
 }
 
-func TestARunThatUsesWhatAKeptPlacesJobLeftKeepsItUntilItGaveItBack(t *testing.T) {
-	runs, driver, jobs, _ := runsBesideJobs(t, t.TempDir())
+func TestARunThatUsesWhatTheHostGaveAwayKeepsItUntilItGaveItBack(t *testing.T) {
+	runs, driver, _, _ := runsBesideJobs(t, t.TempDir())
 	ctx := context.Background()
-	jobs.running = []string{"rnr_1"}
 	startReserving(t, runs, "run-1", "SY-1")
-	jobs.running = nil
 	driver.used = map[string]int{"formbricks-SY-1": 8500}
+	runs.SetLimits(&capacity.Limits{KeptForGitHub: 1, PlaceReserveMB: 2000, WorkRoomMB: 8000})
 	runs.Reported(ctx, time.Now())
 	driver.gave(t, "formbricks-SY-1 2000 of 10000 beside 0")
 	driver.used = map[string]int{"formbricks-SY-1": 3000}

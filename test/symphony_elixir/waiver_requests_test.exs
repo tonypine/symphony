@@ -1,3 +1,20 @@
+defmodule SymphonyElixir.WaiverRequestsTest.WaivedMeanwhileSink do
+  @moduledoc "The ticket's own record (`LocalSink`), whose open checks are read just before `meanwhile` of the context happens."
+
+  alias SymphonyElixir.PhaseSteps.LocalSink
+
+  for {name, arity} <- LocalSink.__info__(:functions), {name, arity} != {:unproved_checks, 1} do
+    arguments = Macro.generate_arguments(arity, __MODULE__)
+    defdelegate unquote(name)(unquote_splicing(arguments)), to: LocalSink
+  end
+
+  def unproved_checks(context) do
+    checks = LocalSink.unproved_checks(context)
+    context.meanwhile.()
+    checks
+  end
+end
+
 defmodule SymphonyElixir.WaiverRequestsTest do
   use SymphonyElixir.TestSupport
 
@@ -8,6 +25,7 @@ defmodule SymphonyElixir.WaiverRequestsTest do
   alias SymphonyElixir.PhaseSteps.{LocalSink, RemoteSink}
   alias SymphonyElixir.RemoteRuns.{RunToken, TicketContext, ToolCalls}
   alias SymphonyElixir.Runner.{ReportBuffer, RunApiClient}
+  alias SymphonyElixir.WaiverRequestsTest.WaivedMeanwhileSink
   alias SymphonyElixirWeb.Endpoint
 
   @repo_key "default"
@@ -272,6 +290,14 @@ defmodule SymphonyElixir.WaiverRequestsTest do
       assert RunApiClient.await_delivered(ctx.client) == :ok
       assert [%{payload: %{step_id: "plan_checks", outcome: "passed"}}] = events(ctx, "step.completed")
       assert events(ctx, "note") == []
+    end
+
+    test "a check waived while the step reads what is open passes it", ctx do
+      watch_on!()
+      ask!(ctx, "c2")
+      context = Map.merge(ctx.context, %{sink: WaivedMeanwhileSink, meanwhile: fn -> waive!(ctx, "c2") end})
+
+      assert {:turn, %Step{id: "handoff"}, nil} = PhaseSteps.run_machine_steps(@steps, Enum.at(@steps, 1), context)
     end
 
     test "a refused one goes back to the code step with the Conductor's words", ctx do

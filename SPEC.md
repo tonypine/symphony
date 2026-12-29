@@ -5176,6 +5176,8 @@ Which ticket a free slot goes to:
   cannot start takes no slot.
   A ticket held only until its hosts have room (every host full, low on memory, updating, or its
   runner still building) keeps its turn: a ticket below it that waits on a dependency takes no slot.
+  A ticket whose next step is its plan (Grooming, the plan's trace, or a split carried out) is not held for that room:
+  the Conductor plans on Symphony's own machine, in the slot the ticket takes, and only its run waits for a host.
 - Nothing a ticket waited before gives it precedence. A retry that comes due (or is sent on when a
   pause lifts) on a ticket that holds no slot starts at once only when no candidate of the last
   cycle is ahead of it in the queue; otherwise it waits for a slot with its attempt and asks for a
@@ -5911,8 +5913,9 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   (the save was made on another host) puts it back over that clone, whose own work gives way. `work.restored` says
   whether its agent resumes the saved session or starts a new one from the saved work and the ticket's record. A ticket
   whose last host has no free place, or is low on memory, goes to another host of its system only when the save
-  Symphony keeps for that system was made by the latest run that went into its sandbox on that host (a run sent to save
-  that sandbox's work counts; a run the host declined because it was full never went into it). Otherwise the sandbox
+  Symphony keeps for that system was made by the latest run that worked in its sandbox on that host (a run sent to save
+  that sandbox's work counts; a run the host declined because it was full never went into it; a QA run changes nothing
+  there and saves nothing, so it does not count, and a sandbox only QA ran in holds no work). Otherwise the sandbox
   holds work no save has, and the ticket's run MUST wait for a place on that host: a save older than the sandbox is
   never what a run goes on from. What a person reads says which host it waits for ("<host> is full, and its sandbox
   there holds work Symphony has no save of: it waits for a place on <host>"). A full host that no longer lists the
@@ -6234,9 +6237,9 @@ which would take it for a Symphony out of reach and wait instead of reading the 
   `heavy_step.started`) and MUST NOT count against the step's, the tool's or the turn's time limit. A host whose agent
   gives no turns runs the step at once, and its `heavy_step.started` says why (`without_turn`).
 - The runs and the GitHub jobs of a Linux host with limits share the memory it has for them, by one rule. Each is guaranteed
-  its reserve, and may use whatever the others leave, what they do not use of their guarantees included. The reserve of a
-  place kept for GitHub is held back while no job uses it. None MUST be stopped for memory while the host has some for
-  them; once it has none, the run or job furthest above what is guaranteed to it is stopped, whole, and never one that is
+  its reserve, and may use whatever the others leave, what they do not use of their guarantees included: a run alone may use
+  all of it, the reserve of a place kept for GitHub and what its own app services do not use too. None MUST be stopped for
+  memory while the host has some for them, nor held to less than it already uses; once it has none, the run or job furthest above what is guaranteed to it is stopped, whole, and never one that is
   within it, a deployed site or the agent. A job stopped so runs again, as one whose runner broke. Symphony sends the memory they share with the
   host's limits (`work_room_mb`); a host whose agent or Symphony is from before that gives each job a fixed limit. A ticket's sandbox made before its host held the runs together MUST be kept,
   and until it is next made it has an even part of that memory of its own. The run's end MUST say that the host ran out, what the run used and what was
