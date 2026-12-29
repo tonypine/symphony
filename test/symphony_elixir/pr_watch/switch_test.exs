@@ -436,18 +436,40 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       assert PrWatch.ci_failure_for_run(issue_id) == nil
     end
 
+    test "a red head in Merging whose merge the Conductor held goes to Rework once and stays: one rework run is next, told the CI failure" do
+      issue_id = ticket!("1", "Merging", red())
+      put_dispatch(@repo_key, issue_id, kind: :implementation)
+      {:ok, _hold} = TicketEvents.record(@repo_key, issue_id, "conductor.instructions", %{junction: "message", text: "Give each case 60 s.", route: "hold"})
+
+      pid = start!()
+      tick!(pid)
+      assert moves(issue_id) == ["Rework"]
+      assert %{commit_sha: "head-1-1", log_excerpt: "setup\nERROR: specs failed" <> _rest} = PrWatch.ci_failure_for_run(issue_id)
+
+      tick!(pid, 3)
+      assert %{rule: "R26", kind: :dispatch} = decision(issue_id)
+      assert moves(issue_id) == ["Rework"]
+      assert World.calls(:rerun) == []
+      assert %{commit_sha: "head-1-1"} = PrWatch.ci_failure_for_run(issue_id)
+
+      # The run that answers the hold started: a red head after it is CI's again.
+      put_dispatch(@repo_key, issue_id, kind: :rework)
+      tick!(pid)
+      assert %{rule: "R22"} = decision(issue_id)
+    end
+
     test "another check failing on the head QA is on is told too, and a log GitHub won't give leaves the checks named" do
       issue_id = ticket!("1", "QA", red())
       run!(issue_id, "running")
       pid = start!()
       tick!(pid)
-      assert %{failed_checks: [%{name: "specs"}]} = watch(issue_id).qa_head_failure
+      assert %{failed_checks: [%{name: "specs"}]} = watch(issue_id).head_failure
 
       lint = %{name: "lint", run_id: "78", job_id: 780, workflow_name: "lint", conclusion: "FAILURE"}
       World.update(:log, fn _log -> :unreadable end)
       pr!("1", failed_checks: red()[:failed_checks] ++ [lint])
-      assert capture_log(fn -> tick!(pid) end) =~ "PR watch could not read the failed log of the head QA is on issue_id=#{issue_id}"
-      assert %{failed_checks: [%{name: "specs"}, %{name: "lint"}], log_excerpt: ""} = watch(issue_id).qa_head_failure
+      assert capture_log(fn -> tick!(pid) end) =~ "PR watch could not read the failed log of the head a rework run may answer issue_id=#{issue_id}"
+      assert %{failed_checks: [%{name: "specs"}, %{name: "lint"}], log_excerpt: ""} = watch(issue_id).head_failure
     end
 
     test "CI failing beside a QA pass is one CI Fix from Merging; its new head goes through QA, which decides whether the pass still covers it" do

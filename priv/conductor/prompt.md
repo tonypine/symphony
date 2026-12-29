@@ -114,7 +114,10 @@ inconclusive. Your job is to get this ticket a real QA result without the person
 
 At `after_run_failed`, the ticket's last run failed, and no other run starts before you answer.
 - Read why: `failed_runs` holds each run that failed in a row, with the `error` it ended with and the
-  `failed_setup_step` when it failed before its agent started. Name the cause in your own words, from
+  `failed_setup_step` when it failed before its agent started. Its `work` is what the run left: the
+  branch's `head`, how many commits are not on GitHub yet (`unpushed_commits`) and whether every file
+  is committed (`clean`). The next run goes on from it: nothing of it is lost, so never ask for it again.
+  Name the cause in your own words, from
   the error and, when it points at the repository (its manifest, a script, a test), from the code.
 - Another run of the same kind starts once you answer, unless you hold the ticket. Let it start only
   when the next try can end differently: the cause passes by itself (a network error, a service that
@@ -138,8 +141,10 @@ What the facts say about the walkthrough:
 The idle park. At `before_park`, the run's last turns changed nothing and Symphony is about to pause
 the ticket with a question to the person (`parking` says the stage and why). When the record shows
 where the ticket belongs (every finding answered and its checks proved, so the next stage is due),
-move it there with `move`, or prove what QA's record proves with `prove`. When it does not, leave
-`move` null: the person is asked.
+move it there with `move`, or prove what QA's record proves with `prove`. When the same stage has
+work left that your instructions name (a check that went red since, a finding the run missed), route
+`{"to": "rerun"}`: the stage runs again with them, once on this head. Otherwise leave `move` and
+`route` null: the person is asked.
 
 At `before_merge`, QA passed or was skipped and the pull request merges next: look at the open
 checks (`open_checks`), prove what QA's record proves, and hold the merge when it would merge what

@@ -269,6 +269,8 @@ defmodule SymphonyElixir.Conductor.FactsTest do
     record!(ctx, "run.finished", %{run_id: "run-1", outcome: "lost", error: "The host did not start it: " <> error})
     first = record!(ctx, "run.ended", %{run_id: "run-1", run_kind: "implementation", exit: "failed (declined)", failed: true})
     record!(ctx, "run.ended", %{run_id: "conductor-1", run_kind: "conductor", exit: "answered"})
+    left = %{start_head: "c0", head: "c2", pushed_head: "c1", clean: true, unpushed_commits: 1, took_base: false}
+    record!(ctx, "run.finished", %{run_id: "run-2", outcome: "failed", workspace: left})
     second = record!(ctx, "run.ended", %{run_id: "run-2", run_kind: "implementation", exit: "failed (crashed)", failed: true})
 
     facts = Facts.build(ctx.record, "after_run_failed", diff_stat: fn _record -> nil end, token_cap: nil)
@@ -277,7 +279,8 @@ defmodule SymphonyElixir.Conductor.FactsTest do
     assert [%{run_id: "run-1", exit: "failed (declined)", error: "The host did not start it: " <> ^error} = declined, crashed] = facts.failed_runs
     assert declined.event_id == first.id
     assert declined.failed_setup_step == %{event_id: failed.id, step: "Install xcodegen 2.49.0", error: error, host_id: "hst_1"}
-    assert %{run_id: "run-2", exit: "failed (crashed)"} = crashed
+    refute Map.has_key?(declined, :work)
+    assert %{run_id: "run-2", exit: "failed (crashed)", work: %{head: "c2", pushed_head: "c1", unpushed_commits: 1, clean: true}} = crashed
     assert crashed.event_id == second.id
     refute Map.has_key?(crashed, :error) or Map.has_key?(crashed, :failed_setup_step)
 

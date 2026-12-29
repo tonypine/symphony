@@ -159,7 +159,9 @@ defmodule SymphonyElixir.WorkflowPreview do
     do: "   - the manifest's #{Enum.map_join(StepList.checks(step), " and ", &check_words/1)} checks that apply to the changed files\n"
 
   defp step_body(%ListStep{id: "failed_check"}),
-    do: "   - the test runners the manifest names for the failed check (`ci[].test_runners`), else what the check's result names\n" <> ci_only_lines([%{run: Phases.failed_check_command()}])
+    do:
+      "   - the failed test files, or all the tests, of the test runners the manifest names for the failed check (`ci[].test_runners`), else what the check's result names\n" <>
+        ci_only_lines([%{run: Phases.failed_check_command()}])
 
   defp step_body(%ListStep{}), do: ""
 

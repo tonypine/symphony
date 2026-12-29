@@ -1177,8 +1177,9 @@ defmodule SymphonyElixir.SituationTest do
       assert compute(merging).cause == "Checks are running on PR #741."
     end
 
-    test "TP-1204: a Rework head a changes verdict stands on waits for no check; one with none still waits" do
+    test "TP-1204: a Rework head a changes verdict stands on, or whose merge the plan holds, waits for no check; any other still waits" do
       refute compute(record(%{pr_watch: watch(%{phase: :rework, review: :changes_requested})})).kind == "waiting_for_ci"
+      refute compute(record(%{pr_watch: watch(%{phase: :rework, merge_guard: :held})})).kind == "waiting_for_ci"
       assert compute(record(%{pr_watch: watch(%{phase: :rework})})).kind == "waiting_for_ci"
     end
 

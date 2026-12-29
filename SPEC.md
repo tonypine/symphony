@@ -3616,8 +3616,8 @@ Important nuance:
   `Merging` through the guard: the checks it was held on are proved, so it is neither handed to Code
   Review nor parked as idle.
   An idle run about to be parked MUST first give the Conductor, when it is on, one turn on that head
-  (`before_park`): a turn that moved the ticket, or asked the person itself, ends the run with no
-  park and no second question; otherwise the park asks as below.
+  (`before_park`): a turn that moved the ticket, asked the person itself, or has the stage run again with its
+  instructions (`rerun`), ends the run with no park and no second question; otherwise the park asks as below.
   A `Rework` that a person answered a question in (a `question.answered` event after the ticket's
   newest entry into `Rework`), whose run reaches the idle park with the workspace `HEAD` still the
   head the `Rework` started from, no uncommitted change, that `HEAD` the attached PR's head and no
@@ -4469,7 +4469,7 @@ Rules:
   origin recorded, whether or not the PR also conflicts, once its ticket holds a slot: a ticket
   without one MUST NOT have its branch updated, its checks rerun or a conflict fixed, and MUST keep every hold it has; it does all of that when it takes a slot
   (Section 8.3). The exception is a `Rework` head Code
-  Review's changes verdict or a QA `fail` stands on: its code is about to change, so the watcher MUST NOT rerun its
+  Review's changes verdict or a QA `fail` stands on, or whose merge the ticket's plan holds: its code is about to change, so the watcher MUST NOT rerun its
   checks, update its branch or send it to `CI Fix` for a red check, and the rework run goes ahead
   whatever CI says. An approval held in `Code Review`, or through `CI Fix` back to it, MUST be carried
   to the head an update of the branch made, with no second review. A `Code Review` or `QA` ticket back from
@@ -6343,8 +6343,10 @@ the pushed head. In a CI Fix sent for a merge conflict `tests_related` MUST run 
 when git merges again the parents of each merge the branch made since the head the conflict was found on. When
 they cannot be known (the branch was rebased, git cannot make a merge again, or no merge conflicted in a file still there), it MUST run
 for every file the branch changes.
-`failed_check` runs all the tests of the test runners the manifest names for the failed check
-(`ci[].test_runners`, read from the base branch's manifest); with none named, it runs what the check's own
+`failed_check` runs the test runners the manifest names for the failed check
+(`ci[].test_runners`, read from the base branch's manifest): the test files the check's result names as failed, when it names
+the file of every one and the workspace has them all, else all the tests of those runners; `tests_changed` MUST NOT run again
+what passed there on the same commit. With no test runner named, it runs what the check's own
 result names. A check it has no way to run, or whose test runner reaches no result, is left to CI: the step
 passes with the reason and the push goes ahead. A run sent for a merge conflict, with no failed check, skips it.
 A step bound to a box runs when an entry of that box applies to the changed files; a box the

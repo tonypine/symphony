@@ -56,6 +56,7 @@ defmodule SymphonyElixir.UsageReadingsTest do
     end
 
     test "a reading that can't be written is logged, not raised" do
+      File.mkdir_p!(Path.dirname(Paths.usage_readings_dir()))
       File.write!(Paths.usage_readings_dir(), "a file where the folder goes")
 
       log = capture_log(fn -> assert UsageReadings.record(reading(), @run) == :ok end)

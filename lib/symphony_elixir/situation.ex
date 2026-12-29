@@ -737,8 +737,10 @@ defmodule SymphonyElixir.Situation do
   # A ticket in Code Review or QA waits for no check: the reviewer and the QA agent work whatever CI says.
   defp waiting_for_ci?(%{facts: %{phase: phase}}) when phase in [:code_review, :qa], do: false
 
-  # Nor does a head a changes verdict or a QA fail stands on: the code is about to change, and the rework run is next.
+  # Nor does a head a changes verdict or a QA fail stands on, or whose merge the plan holds: the code is about to
+  # change, and the rework run is next.
   defp waiting_for_ci?(%{facts: %{phase: :rework, review: :changes_requested}}), do: false
+  defp waiting_for_ci?(%{facts: %{phase: :rework, merge_guard: guard}}) when guard != :clear, do: false
 
   defp waiting_for_ci?(%{facts: %{pr: pr, ci: :pending} = facts} = ctx) when pr in [:open, :draft],
     do: ci_gated?(facts.phase, ctx) or ctx.running == nil

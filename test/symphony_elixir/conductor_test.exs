@@ -1266,6 +1266,20 @@ defmodule SymphonyElixir.ConductorTest do
       assert_received {:memory_tracker_state_update, _id, "In Progress"}
     end
 
+    test "the turn before the park may have the stage run again with its instructions, and then nothing is left undone", ctx do
+      again = %{"route" => %{"to" => "rerun"}, "instructions" => "CI is red on this head since the run ended: fix the memory test."}
+      parking = %{stage: "Rework", head: "abc1234", why: "its run changed nothing"}
+
+      log = capture_log(fn -> assert Conductor.before_park(ctx.issue, "default", parking, turn: turn({:ok, [answer(again)], 10}), settings: @on) == :again end)
+      assert log =~ "Conductor has the stage run again"
+      assert [%{payload: %{text: "CI is red on this head" <> _rest}}] = events(ctx.issue_id, "conductor.instructions")
+      assert events(ctx.issue_id, "note") == []
+
+      # A run that changes nothing on the same head again asks the person.
+      never = fn _plan, _issue, _run_id, _prompt -> flunk("no second turn") end
+      assert Conductor.before_park(ctx.issue, "default", parking, turn: never, settings: @on) == {:none, nil}
+    end
+
     test "the turn before the park fails quietly when its facts cannot be read", ctx do
       log = capture_log(fn -> assert Conductor.before_park(ctx.issue, "default", %{stage: "Rework"}, settings: @on, read: fn _id -> raise "unreadable" end) == {:none, nil} end)
       assert log =~ "Conductor could not run the turn before the park"

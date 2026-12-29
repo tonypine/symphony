@@ -43,7 +43,13 @@ defmodule SymphonyElixir.ErrorSentenceTest do
     end
 
     test "the runner's own ends" do
-      assert ErrorSentence.describe({:host_run_ended, "failed", "step tests failed"}, @host) == "The run failed on symphony-host."
+      assert ErrorSentence.describe({:host_run_ended, "failed", "The agent's turn failed: command timeout"}, @host) ==
+               "The run failed on symphony-host. The agent's turn failed: command timeout."
+
+      assert ErrorSentence.describe({:host_run_ended, "failed", "npm error code E401\n`npm ci` exited with status 1\n"}, @host) ==
+               "The run failed on symphony-host. `npm ci` exited with status 1."
+
+      assert ErrorSentence.describe({:host_run_ended, "failed", " "}, @host) == "The run failed on symphony-host."
       assert ErrorSentence.describe({:host_run_ended, "cancelled", nil}, @host) == "The run on symphony-host was cancelled."
       assert ErrorSentence.describe({:host_run_ended, "stopped", nil}, @host) == "The run on symphony-host was stopped."
       assert ErrorSentence.describe({:host_run_ended, nil, nil}, @host) == "The run on symphony-host ended without passing."
@@ -246,5 +252,12 @@ defmodule SymphonyElixir.ErrorSentenceTest do
       assert ErrorSentence.quote_value(nil) == "that value"
       assert ErrorSentence.quote_value(String.duplicate("x", 100)) == "“#{String.duplicate("x", 60)}”"
     end
+  end
+
+  test "name/1 calls an error by its tag, its text and its numbers, never as an Elixir term" do
+    assert ErrorSentence.name("the host was gone.") == "the host was gone"
+    assert ErrorSentence.name({:host_not_allowed, "example.com"}) == "host not allowed: example.com"
+    assert ErrorSentence.name({:file_upload_status, 500, %{body: "raw"}}) == "file upload status 500"
+    assert ErrorSentence.name(%{raw: 1}) == "an error Symphony has no name for"
   end
 end

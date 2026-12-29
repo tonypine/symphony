@@ -13,7 +13,9 @@ defmodule SymphonyElixir.ErrorSentence do
   A run on a host reads where it ran from `context`: `host_name`, the host's name as a person reads
   it, and `run_finished`, the payload of the run's `run.finished` event, whose `ended_because` and
   `runner_status` say why Symphony ended the run and how its runner ended
-  (`SymphonyElixir.RemoteRuns.Report.ended/4`).
+  (`SymphonyElixir.RemoteRuns.Report.ended/4`). A run its own runner failed also says why: the
+  last line of the error the runner gave, which is words already (`SymphonyElixir.FailureCause`) and,
+  after a command's output, says how the command ended.
   """
 
   require Logger
@@ -186,6 +188,7 @@ defmodule SymphonyElixir.ErrorSentence do
   defp unwrap({:host_held_pull_request_run, {:host_held, _hold} = held}), do: held
   defp unwrap(reason), do: reason
 
+  defp sentence({:host_run_ended, "failed", error}, context), do: "The run failed on #{host(context)}." <> runner_error(error)
   defp sentence({:host_run_ended, outcome, _error}, context), do: host_run_ended(outcome, host(context), run_finished(context))
   defp sentence({:host_restarted, _error}, context), do: "#{capitalized(host(context))} restarted under the run, and the next run goes on from where it stopped."
 
@@ -319,9 +322,18 @@ defmodule SymphonyElixir.ErrorSentence do
   # A host run that did not pass, from its outcome and, for one Symphony ended, why it did.
   defp host_run_ended("lost", host, run_finished), do: lost(field(run_finished, :ended_because), host, run_finished)
   defp host_run_ended("stopped", host, run_finished), do: stopped(field(run_finished, :ended_because), host)
-  defp host_run_ended("failed", host, _run_finished), do: "The run failed on #{host}."
   defp host_run_ended("cancelled", host, _run_finished), do: "The run on #{host} was cancelled."
   defp host_run_ended(_outcome, host, _run_finished), do: "The run on #{host} ended without passing."
+
+  # What the runner said failed, after the run's own sentence: " The agent's turn failed: command timeout."
+  defp runner_error(error) when is_binary(error) do
+    case error |> String.trim() |> String.split("\n") |> List.last() |> String.trim_trailing(".") do
+      "" -> ""
+      said -> " #{said}."
+    end
+  end
+
+  defp runner_error(_none), do: ""
 
   defp lost("start_declined", host, _run_finished), do: "#{capitalized(host)} declined to start the run."
   defp lost("host_full", host, _run_finished), do: "#{capitalized(host)} had no place left for the run."

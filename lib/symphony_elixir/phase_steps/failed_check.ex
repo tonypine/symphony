@@ -16,10 +16,12 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
     log: not run. It counts as proved by the jobs it reports on, which the output names: those of
     them that failed are failed checks of the run too, planned and run as below, so one that fails
     again ends the step failed and one the step has no way to run still asks;
-  - the test runners the repository's manifest names for the check (`ci[].test_runners`): all the
-    tests of each, through the step runner (`t:run_test_runner/0`), whatever the check's result says. One
-    that reaches no result here (its tool or a service missing, no test of it on this host) leaves
-    the check to CI;
+  - the test runners the repository's manifest names for the check (`ci[].test_runners`), through the step
+    runner (`t:run_test_runner/0`): the test files the check's job names as failed, each by the test runner it is
+    a file of, when they are all known, still there and files of those runners; else all the
+    tests of each. One that reaches no result here (its tool or a service missing, no test of it on this host) leaves
+    the check to CI. The step's end names what passed (`signal_details`: `passed_test_files`, `passed_test_runners`), so
+    the Changed tests step does not run it again on the same commit;
   - the test files a red test job names (`test/..._test.exs` in its failure annotations, else in
     its log): one
     `mix test` of all of them that are still in the workspace;
@@ -47,6 +49,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
   alias SymphonyElixir.GitHub.{CiLog, CiRefusal}
   alias SymphonyElixir.PhaseSteps.StepAnswer
   alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.TestRunner
 
   # The checks renamed on `main`, by their old names (as `normalize/1` reads them): a run from before
   # the rename, on a pull request still open, reports a check under its old name, which is read as
@@ -87,6 +90,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
           {:ci_only, String.t(), String.t()}
           | {:summary, String.t(), [String.t()]}
           | {:test_runners, [String.t()]}
+          | {:test_files, %{String.t() => [String.t()]}}
           | {:tests, [String.t()]}
           | {:coverage, [String.t()]}
           | {:shell, String.t()}
@@ -106,11 +110,11 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
           (String.t(), pos_integer() -> {:ok, {String.t(), integer()}} | {:timeout, String.t()} | {:error, term()})
 
   @typedoc """
-  Runs all the tests of a test runner of the manifest, by its name, within a time: what it printed, with
-  what the step's end carries when it failed, or with why it reached no result.
+  Runs the test files given, or all the tests, of a test runner of the manifest, by its name, within a time: what it
+  printed, with what the step's end carries when it failed, or with why it reached no result.
   """
   @type run_test_runner ::
-          (String.t(), pos_integer() ->
+          (String.t(), [String.t()] | :all, pos_integer() ->
              {:passed, String.t()} | {:failed, String.t(), map()} | {:no_result, String.t(), String.t()})
 
   @doc "The shell lines the step runs for a failed step of a check outside GitHub, by check and step."
@@ -213,7 +217,8 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
 
   @doc """
   What the step does for the failed check `check` (a map with its `name`), from `read` (its job as the CI
-  log tool read it, or why it could not be read) and `changes` (the workspace's files, for which
+  log tool read it, or why it could not be read; its `failed_test_files` are the ones it names, all still in the
+  workspace) and `changes` (the workspace's files, for which
   test files are still there, and its workflow files, for which checks only add up others), and the
   `manifest`, for the test runners it names for the check. See the moduledoc.
   """
@@ -222,7 +227,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
     case {ci_only(name), summary(name, Map.get(changes, :workflows, [])), test_runners(name, manifest), read} do
       {%{why: why}, _summary, _runners, _read} -> [{:ci_only, name, why}]
       {nil, [_job | _more] = reported, _runners, _read} -> [{:summary, name, reported}]
-      {nil, nil, [_runner | _others] = runners, _read} -> [{:test_runners, runners}]
+      {nil, nil, [_runner | _others] = runners, read} -> [plan_test_runners(runners, read, manifest)]
       {nil, nil, [], {:error, reason}} -> [{:unknown, "Symphony could not read the result of #{name} on GitHub (#{FailureCause.describe(reason)})"}]
       {nil, nil, [], {:ok, job}} -> plan_job(name, job, changes)
     end
@@ -235,6 +240,17 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
   end
 
   defp test_runners(_check, _no_checks), do: []
+
+  # CI runs the rest on the pushed head, so the failed files are enough here once each is known to be one of a
+  # runner of the check.
+  defp plan_test_runners(runners, {:ok, %{failed_test_files: [_file | _more] = files}}, %RepoManifest{toolchains: [toolchain | _rest]}) do
+    by_runner = Enum.group_by(files, &runner_name(toolchain, &1))
+    if Enum.all?(Map.keys(by_runner), &(&1 in runners)), do: {:test_files, by_runner}, else: {:test_runners, runners}
+  end
+
+  defp plan_test_runners(runners, _read, _manifest), do: {:test_runners, runners}
+
+  defp runner_name(toolchain, file), do: toolchain |> TestRunner.entry_of(file) |> Kernel.||(%{}) |> Map.get("name")
 
   defp plan_job(name, job, changes) do
     # The failure annotations name only the failed tests; the log, read when they name none, may
@@ -282,7 +298,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
   @doc """
   What a host run's failed-check step needs of GitHub, read by Symphony before the dispatch, since
   the host has no GitHub access: `ci_failure`'s head and its failed checks, each with its job as
-  `CiLog.read/3` read it (`job`, `failed_steps`, `annotations` and `log` only) or why it could not
+  `CiLog.read/3` read it (`job`, `failed_steps`, `annotations`, `log` and `failed_tests` only) or why it could not
   be (`error`), and the pull request's `pr_url`. Nil when no check failed. `read` stands in for
   `CiLog.read/3`.
   """
@@ -299,7 +315,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
     end
   end
 
-  defp job_read({:ok, job}), do: %{job: Map.take(job, [:failed_steps, :annotations, :log])}
+  defp job_read({:ok, job}), do: %{job: Map.take(job, [:failed_steps, :annotations, :log, :failed_tests])}
 
   defp job_read({:error, reason}) do
     Logger.warning("Failed check job read failed reason=#{inspect(reason)}")
@@ -324,7 +340,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
   def host_context(_none), do: %{}
 
   defp host_job(%{"job" => %{} = job}),
-    do: {:ok, %{jobs: [%{failed_steps: job["failed_steps"] || [], annotations: job["annotations"] || [], log: job["log"] || ""}]}}
+    do: {:ok, %{jobs: [Map.new([:failed_steps, :annotations, :log, :failed_tests], &{&1, field(job, &1) || if(&1 == :log, do: "", else: [])})]}}
 
   defp host_job(%{"error" => error}), do: {:error, error}
 
@@ -344,21 +360,42 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
 
   defp run_checks(context, checks, timeout_ms, shell, run_test_runner) do
     deadline = System.monotonic_time(:millisecond) + timeout_ms
-    planned = Enum.map(checks, &{&1, plan(&1, read(context, &1), context.changes, Map.get(context, :manifest))})
+    planned = Enum.map(checks, &{&1, plan(&1, context |> read(&1) |> put_failed_test_files(context.workspace), context.changes, Map.get(context, :manifest))})
     items = Enum.flat_map(planned, &elem(&1, 1))
     header = header(context, planned)
 
     case run_shells(commands(items), shell, deadline, header) do
-      {:done, output} -> items |> runners() |> run_test_runners(run_test_runner, deadline, output, items)
+      {:done, output} -> items |> runners() |> run_test_runners(run_test_runner, deadline, output, items, [])
       {:failed, output} -> {:ok, {output, 1}}
       {:timeout, output} -> {:timeout, output}
     end
   end
 
-  defp finish(items, output) do
+  # The files the job names as failed, once each, when it names the file of every one and the workspace still has
+  # them all: a fix that moved or removed one leaves the check's runners to run whole.
+  defp put_failed_test_files({:ok, %{failed_tests: [_test | _more] = tests} = job}, workspace) do
+    files = tests |> Enum.map(&field(&1, :file)) |> Enum.uniq()
+    there? = Enum.all?(files, &(is_binary(&1) and File.regular?(Path.join(workspace, &1))))
+    {:ok, Map.put(job, :failed_test_files, if(there?, do: files, else: []))}
+  end
+
+  defp put_failed_test_files(read, _workspace), do: read
+
+  defp finish(items, output, passed) do
     case for({:unknown, why} <- items, do: why) do
-      [] -> {:ok, {output <> passed_line(items), 0}}
-      unknown -> left_to_ci(output, Enum.join(unknown, "; "))
+      [] -> passed_with({:ok, {output <> passed_line(items), 0}, %{}}, passed)
+      unknown -> output |> left_to_ci(Enum.join(unknown, "; ")) |> passed_with(passed)
+    end
+  end
+
+  # What the test runners passed, on the step's end: the Changed tests step does not run it again on the same commit.
+  defp passed_with({:ok, done, details}, passed) do
+    files = for {_name, [_file | _more] = files} <- passed, file <- files, do: file
+    named = Map.reject(%{passed_test_files: files, passed_test_runners: for({name, :all} <- passed, do: name)}, fn {_key, names} -> names == [] end)
+
+    case if(named == %{}, do: details, else: Map.put(details, :signal_details, named)) do
+      none when none == %{} -> {:ok, done}
+      details -> {:ok, done, details}
     end
   end
 
@@ -369,21 +406,21 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
   end
 
   # Each test runner once, in turn. One that reached no result proves nothing, so its check is left to CI.
-  defp run_test_runners([], _run, _deadline, output, items), do: finish(items, output)
+  defp run_test_runners([], _run, _deadline, output, items, passed), do: finish(items, output, Enum.reverse(passed))
 
-  defp run_test_runners([name | rest], run, deadline, output, items) do
+  defp run_test_runners([{name, files} = runner | rest], run, deadline, output, items, passed) do
     output = output <> "Test runner #{name}:\n"
 
-    case run.(name, remaining(deadline)) do
+    case run.(name, files, remaining(deadline)) do
       {:passed, said} ->
-        run_test_runners(rest, run, deadline, output <> line_ended(said), items)
+        run_test_runners(rest, run, deadline, output <> line_ended(said), items, [runner | passed])
 
       {:failed, said, details} ->
         {:ok, {output <> said, 1}, put_output_before(details, output)}
 
       {:no_result, said, why} ->
         left = {:unknown, "the test runner #{name} reached no result here: #{why}"}
-        run_test_runners(rest, run, deadline, output <> line_ended(said), items ++ [left])
+        run_test_runners(rest, run, deadline, output <> line_ended(said), items ++ [left], passed)
     end
   end
 
@@ -396,9 +433,8 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
     cond do
       ci_only(name) -> {:error, :ci_only}
       summary(name, Map.get(context.changes, :workflows, [])) -> {:error, :summary}
-      test_runners(name, Map.get(context, :manifest)) != [] -> {:error, :not_needed}
       is_nil(job_id) -> {:error, :no_job}
-      repo = CiLog.repo_from_url(Map.get(context, :pr_url)) -> job(read.(repo, {:job, job_id}, failed_only: true, cwd: context.workspace))
+      repo = CiLog.repo_from_url(Map.get(context, :pr_url)) -> job(read.(repo, {:job, job_id}, failed_only: true, failed_tests: true, cwd: context.workspace))
       true -> {:error, :no_pull_request}
     end
   end
@@ -416,6 +452,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
   defp item_text({:ci_only, _name, why}), do: "can only be proved by CI (#{why})"
   defp item_text({:summary, _name, jobs}), do: "only adds up the results of #{Enum.join(jobs, ", ")}, so it is proved by them"
   defp item_text({:test_runners, names}), do: "all the tests of #{Enum.join(names, ", ")}, which the repository's manifest names for it"
+  defp item_text({:test_files, by_runner}), do: Enum.map_join(by_runner, "; ", fn {name, files} -> "its failed test files of #{name}, #{Enum.join(files, ", ")}" end)
   defp item_text({:tests, files}), do: "its failed test files, #{Enum.join(files, ", ")}"
   defp item_text({:coverage, files}), do: "the modules below 100% coverage, in #{Enum.join(files, ", ")}"
   defp item_text({:shell, command}), do: "its failed step, `#{command}`"
@@ -436,7 +473,12 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheck do
     |> Enum.uniq()
   end
 
-  defp runners(items), do: items |> Enum.flat_map(&match_list(&1, :test_runners)) |> Enum.uniq()
+  # Each test runner once, with the files it runs or `:all`: all its tests when a check needs them.
+  defp runners(items) do
+    whole = items |> Enum.flat_map(&match_list(&1, :test_runners)) |> Enum.uniq()
+    some = for {:test_files, by_runner} <- items, reduce: %{}, do: (files -> Map.merge(files, by_runner, fn _name, ours, theirs -> Enum.uniq(ours ++ theirs) end))
+    Enum.map(whole, &{&1, :all}) ++ Enum.to_list(Map.drop(some, whole))
+  end
 
   defp match_list({kind, names}, kind), do: names
   defp match_list(_item, _kind), do: []

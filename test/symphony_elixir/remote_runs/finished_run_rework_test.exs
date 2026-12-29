@@ -308,6 +308,15 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunReworkTest do
       assert Questions.open({:ticket, "default", "issue-progress"}) == []
     end
 
+    test "a Conductor turn that has the stage run again ends the run undecided by a person, so the next one starts" do
+      again = fn _issue, _repo_key, _parking -> :again end
+      capture_log(fn -> assert finish_unchanged_rework!(runner_opts: [park_conductor: again]) == :decided end)
+
+      refute idle_parked?()
+      assert Questions.open({:ticket, "default", "issue-progress"}) == []
+      refute_received {:memory_tracker_state_update, _issue_id, _state}
+    end
+
     test "a Conductor turn that did not route it leaves the park as it was, with its question" do
       leave = fn _issue, _repo_key, _parking -> {:none, "Leave it."} end
 

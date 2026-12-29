@@ -106,7 +106,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
     )
   end
 
-  defp no_test_runner(name, _ms), do: flunk("no test runner is named, not #{name}")
+  defp no_test_runner(name, _files, _ms), do: flunk("no test runner is named, not #{name}")
 
   defp walk(context) do
     steps = StepList.steps(:ci_fix, @desktop_app)
@@ -274,7 +274,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       assert {:turn, %{id: "handoff"}, nil} = walk(context)
 
       assert_received {:read, "acme/app", "101", read_opts}
-      assert read_opts == [failed_only: true, cwd: "/tmp/workspace"]
+      assert read_opts == [failed_only: true, failed_tests: true, cwd: "/tmp/workspace"]
       assert_received {:ran, "mix test test/app/thing_test.exs"}
       assert [%{outcome: "passed", title: "The failed check"} = passed] = completed()
       output = output(passed)
@@ -379,7 +379,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       answers = %{"mix lint" => {:error, :enoent}}
       shell = fn command, _ms -> runner(answers).(command, %{}, 1) end
 
-      assert {:ok, {output, 1}} = FailedCheck.run(context(checks, jobs), 60_000, shell, &no_test_runner/2)
+      assert {:ok, {output, 1}} = FailedCheck.run(context(checks, jobs), 60_000, shell, &no_test_runner/3)
       assert_received {:ran, "mix cover.changed --file lib/app/thing.ex"}
       assert_received {:ran, "mix lint"}
       refute_received {:ran, "mix lint"}
@@ -389,7 +389,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       assert output =~ "$ mix lint\n(could not run: no such file or directory)\n"
 
       timeout = fn _command, _ms -> {:timeout, "still going"} end
-      assert {:timeout, output} = FailedCheck.run(context([%{name: "format", job_id: "4"}], jobs), 60_000, timeout, &no_test_runner/2)
+      assert {:timeout, output} = FailedCheck.run(context([%{name: "format", job_id: "4"}], jobs), 60_000, timeout, &no_test_runner/3)
       assert output =~ "$ mix format --check-formatted\nstill going\n"
     end
 
@@ -408,12 +408,12 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
     test "without the pull request, or GitHub's job, the check can't be read" do
       overrides = %{pr_url: nil, identifier: nil, ci_failure: %{failed_checks: [%{name: "lint", job_id: "2"}]}}
       context = context([], %{"2" => job(%{failed_steps: ["Run lint"]})}, overrides)
-      assert {:ok, {output, 0}, %{reason: "left to CI, which runs it again on the push: " <> _why}} = FailedCheck.run(context, 60_000, fn _command, _ms -> flunk("nothing runs") end, &no_test_runner/2)
+      assert {:ok, {output, 0}, %{reason: "left to CI, which runs it again on the push: " <> _why}} = FailedCheck.run(context, 60_000, fn _command, _ms -> flunk("nothing runs") end, &no_test_runner/3)
       assert output =~ "What failed on GitHub, run again on this run's commit:\n"
       assert output =~ "(no pull request)"
 
       context = context([%{name: "lint", job_id: "5"}], %{})
-      assert {:ok, {output, 0}, %{reason: "left to CI, which runs it again on the push: " <> _why}} = FailedCheck.run(context, 60_000, fn _command, _ms -> flunk("nothing runs") end, &no_test_runner/2)
+      assert {:ok, {output, 0}, %{reason: "left to CI, which runs it again on the push: " <> _why}} = FailedCheck.run(context, 60_000, fn _command, _ms -> flunk("nothing runs") end, &no_test_runner/3)
       assert output =~ "Symphony could not read the result of lint on GitHub (the check has no job to read)"
     end
 
@@ -422,7 +422,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       jobs = %{"7" => job(%{failed_steps: ["Test the QA driver's scrolling"]})}
 
       assert {:ok, {output, 0}, %{reason: "left to CI, which runs it again on the push: " <> _why}} =
-               FailedCheck.run(context(checks, jobs), 60_000, fn _command, _ms -> flunk("an end-to-end test never runs on the host") end, &no_test_runner/2)
+               FailedCheck.run(context(checks, jobs), 60_000, fn _command, _ms -> flunk("an end-to-end test never runs on the host") end, &no_test_runner/3)
 
       assert output =~ "no way to run it: Symphony has no way to run the step Test the QA driver's scrolling of checks / macos checks outside GitHub"
     end
@@ -459,16 +459,86 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
       context([%{name: "ci / gallery (1/2)", job_id: "1"}], %{}, overrides)
     end
 
-    test "runs all their tests, though the fix changed none, without reading the check's result", %{workspace: workspace} do
+    test "runs all their tests, though the fix changed none, when the check's result names no failed test", %{workspace: workspace} do
       assert {:turn, %{id: "handoff"}, nil} = walk(gallery_context(workspace, %{}))
 
       assert_received {:ran, "build-storybook"}
       assert_received {:ran, "playwright test gallery/button.spec.ts gallery/card.spec.ts"}
       refute_received {:ran, "vitest" <> _files}
-      refute_received {:read, _repo, _job, _opts}
       assert [%{outcome: "passed"} = passed] = completed()
       assert output(passed) =~ "- ci / gallery (1/2): all the tests of gallery, which the repository's manifest names for it\n"
       assert output(passed) =~ "(every failed check passed on this run's commit)"
+    end
+
+    # The check's job on GitHub named `files`, one failed test of each.
+    defp naming(context, files) do
+      tests = for file <- files, do: %{name: "#{file} > renders", file: file}
+      %{context | failed_check_opts: [read: reads(%{"1" => job(%{failed_tests: tests})})]}
+    end
+
+    test "runs only the test files the check's result names as failed, and Changed tests does not run them again", %{workspace: workspace} do
+      changed = ["gallery/button.spec.ts", "src/a.test.ts"]
+      changes = changes(%{changed: changed, existing: changed, head: @head, clean: true})
+      context = %{gallery_context(workspace, %{}) | changes: changes}
+
+      assert {:turn, %{id: "handoff"}, nil} = context |> naming(["gallery/button.spec.ts"]) |> walk()
+
+      assert_received {:read, "acme/app", "1", opts}
+      assert opts[:failed_tests]
+      assert_received {:ran, "playwright test gallery/button.spec.ts"}
+      assert_received {:ran, "vitest src/a.test.ts"}
+      refute_received {:ran, "playwright test" <> _again}
+
+      assert [%{outcome: "passed", signal_details: %{passed_test_files: ["gallery/button.spec.ts"]}} = passed] = completed()
+      assert output(passed) =~ "- ci / gallery (1/2): its failed test files of gallery, gallery/button.spec.ts\n"
+      assert [%{outcome: "passed"}] = completed("tests_changed")
+    end
+
+    test "Changed tests is skipped, saying why, once the failed-check step passed every test file the branch changes", %{workspace: workspace} do
+      changed = ["gallery/button.spec.ts", "package.json"]
+      changes = changes(%{changed: changed, existing: changed, head: @head, clean: true})
+      reason = "the test files the branch changes passed in the failed-check step, on this commit"
+
+      # Its failed file alone, or all the tests of its runner.
+      for files <- [["gallery/button.spec.ts"], []] do
+        :ok = RunStore.clear()
+        context = %{gallery_context(workspace, %{}) | changes: changes}
+        assert {:turn, %{id: "handoff"}, nil} = context |> naming(files) |> walk()
+        assert [%{outcome: "skipped", reason: ^reason}] = completed("tests_changed")
+      end
+
+      # A pass that carries no commit (something was uncommitted) stands for nothing after it.
+      :ok = RunStore.clear()
+      context = naming(%{gallery_context(workspace, %{}) | changes: %{changes | clean: false}}, ["gallery/button.spec.ts"])
+      assert {:turn, %{id: "handoff"}, nil} = walk(context)
+      assert [%{outcome: "passed"}] = completed("tests_changed")
+    end
+
+    test "run whole when a failed file is gone, unnamed or no file of theirs", %{workspace: workspace} do
+      for files <- [["gallery/button.spec.ts", "gallery/gone.spec.ts"], ["gallery/button.spec.ts", nil], ["src/a.test.ts"], ["README.md"]] do
+        :ok = RunStore.clear()
+        for file <- ["README.md"], do: File.write!(Path.join(workspace, file), "")
+        assert {:turn, %{id: "handoff"}, nil} = workspace |> gallery_context(%{}) |> naming(files) |> walk()
+        assert_received {:ran, "playwright test gallery/button.spec.ts gallery/card.spec.ts"}
+      end
+    end
+
+    test "of two failed checks run once, with the files of both, or whole when one check needs them all", %{workspace: workspace} do
+      failed = fn file -> job(%{failed_tests: [%{"name" => "renders", "file" => file}]}) end
+      two = failure([%{name: "gallery (1/2)", job_id: "1"}, %{name: "gallery (2/2)", job_id: "2"}])
+
+      for {second, ran} <- [
+            {failed.("gallery/card.spec.ts"), "playwright test gallery/button.spec.ts gallery/card.spec.ts"},
+            {job(%{failed_tests: []}), "playwright test gallery/button.spec.ts gallery/card.spec.ts"}
+          ] do
+        :ok = RunStore.clear()
+        jobs = %{"1" => failed.("gallery/button.spec.ts"), "2" => second}
+        context = %{gallery_context(workspace, %{}) | ci_failure: two, failed_check_opts: [read: reads(jobs)]}
+
+        assert {:turn, %{id: "handoff"}, nil} = walk(context)
+        assert_received {:ran, ^ran}
+        refute_received {:ran, "playwright test" <> _again}
+      end
     end
 
     test "that fail again return the run to the fix, with why and all they printed", %{workspace: workspace} do
@@ -501,7 +571,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
     test "that fail with nothing printed return the run to the fix with their reason alone" do
       manifest = %{@desktop_app | raw: %{"ci" => [%{"name" => "gallery", "test_runners" => ["gallery"]}]}}
       context = context([%{name: "gallery"}], %{}, %{manifest: manifest})
-      run = fn "gallery", _ms -> {:failed, "stopped", %{reason: "stopped"}} end
+      run = fn "gallery", :all, _ms -> {:failed, "stopped", %{reason: "stopped"}} end
 
       assert {:ok, {output, 1}, %{reason: "stopped"} = details} = FailedCheck.run(context, 60_000, fn _command, _ms -> flunk("no shell line runs") end, run)
       assert output =~ "Test runner gallery:\nstopped"
@@ -512,13 +582,14 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
   describe "a host run's step" do
     test "Symphony reads the failed checks' jobs before the dispatch, and the host's step plans and runs from that read" do
       checks = [%{name: "format", job_id: 4}, %{name: "lint", job_id: "8"}, %{name: "dialyzer", job_id: "5"}, %{name: "audit"}]
-      jobs = %{"4" => job(%{failed_steps: ["Check formatting"], name: "format"}), "8" => {:error, :gh_down}}
+      format_job = job(%{failed_steps: ["Check formatting"], name: "format", failed_tests: [%{name: "a", file: "a.exs"}]})
+      jobs = %{"4" => format_job, "8" => {:error, :gh_down}}
 
       read = FailedCheck.read_for_host(failure(checks), "https://github.com/acme/app/pull/7", reads(jobs))
       assert_received {:read, "acme/app", "4", _opts}
       refute_received {:read, _repo, "5", _opts}
       assert %{commit_sha: @head, pr_url: "https://github.com/acme/app/pull/7", failed_checks: [format, lint, dialyzer, audit]} = read
-      assert format == %{name: "format", job_id: "4", job: %{failed_steps: ["Check formatting"], annotations: [], log: ""}}
+      assert format == %{name: "format", job_id: "4", job: Map.delete(format_job, :name)}
       assert lint.error == "Symphony could not read the failed job from GitHub. GitHub could not be reached."
       refused = fn _repo, _target, _opts -> {:error, {:ci_log_unavailable, "8", {:gh_failed, ["api"], 1, "gh: Gone (HTTP 410)"}}} end
       lint_failure = failure([%{name: "lint", job_id: "8"}])
@@ -536,7 +607,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
         {:ok, {"ok\n", 0}}
       end
 
-      assert {:ok, {output, 0}, %{reason: "left to CI, which runs it again on the push: " <> _why}} = FailedCheck.run(context, 60_000, ran, &no_test_runner/2)
+      assert {:ok, {output, 0}, %{reason: "left to CI, which runs it again on the push: " <> _why}} = FailedCheck.run(context, 60_000, ran, &no_test_runner/3)
       assert_received {:ran, "mix format --check-formatted"}
       assert output =~ "What failed on GitHub on #{String.slice(@head, 0, 8)}"
       assert output =~ "(left to CI, which runs it again on the push: Symphony could not read the result of lint on GitHub"

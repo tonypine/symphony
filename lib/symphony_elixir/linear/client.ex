@@ -10,6 +10,7 @@ defmodule SymphonyElixir.Linear.Client do
     Config,
     Linear.Issue,
     Linear.IssueNormalizer,
+    RunStore,
     Secret,
     StateMachine
   }
@@ -429,15 +430,15 @@ defmodule SymphonyElixir.Linear.Client do
 
   @doc """
   The id of the user behind the configured API key, when a poll with `assignee: me` already asked
-  Linear for it, else nil. It never asks Linear.
+  Linear for it, before this start of Symphony or since, else nil. It never asks Linear.
   """
   @spec known_viewer_id() :: String.t() | nil
   def known_viewer_id do
-    api_key_hash = :erlang.phash2(Secret.unwrap(Config.settings!().tracker.api_key))
+    api_key_hash = api_key_hash()
 
     case :persistent_term.get(@viewer_id_cache_key, nil) do
       {^api_key_hash, viewer_id} -> viewer_id
-      _missing_or_other_key -> nil
+      _missing_or_other_key -> stored_viewer_id(api_key_hash)
     end
   end
 
@@ -445,7 +446,29 @@ defmodule SymphonyElixir.Linear.Client do
   @spec reset_viewer_cache_for_test() :: :ok
   def reset_viewer_cache_for_test do
     :persistent_term.erase(@viewer_id_cache_key)
+    if Process.whereis(RunStore), do: RunStore.delete_linear_viewer()
     :ok
+  end
+
+  defp api_key_hash, do: :erlang.phash2(Secret.unwrap(Config.settings!().tracker.api_key))
+
+  # The user an earlier start learned: what reads the tickets assigned to `me` knows them from its first read, with no
+  # Linear request before it. A command with no store running keeps the user in memory only.
+  defp stored_viewer_id(api_key_hash) do
+    with true <- is_pid(Process.whereis(RunStore)),
+         viewer_id when is_binary(viewer_id) <- RunStore.get_linear_viewer(api_key_hash) do
+      :persistent_term.put(@viewer_id_cache_key, {api_key_hash, viewer_id})
+      viewer_id
+    else
+      _no_store_or_none -> nil
+    end
+  end
+
+  defp keep_viewer_id(viewer_id) do
+    api_key_hash = api_key_hash()
+    :persistent_term.put(@viewer_id_cache_key, {api_key_hash, viewer_id})
+    if Process.whereis(RunStore), do: RunStore.put_linear_viewer(api_key_hash, viewer_id)
+    viewer_id
   end
 
   @doc false
@@ -1124,17 +1147,9 @@ defmodule SymphonyElixir.Linear.Client do
   # The user behind an API key never changes, so `assignee: me` asks Linear once per key instead
   # of once per poll and repo. One entry holds the current key's viewer, so a key change replaces it.
   defp cached_viewer_id(graphql_fun) do
-    api_key_hash = :erlang.phash2(Secret.unwrap(Config.settings!().tracker.api_key))
-
-    case :persistent_term.get(@viewer_id_cache_key, nil) do
-      {^api_key_hash, viewer_id} ->
-        {:ok, viewer_id}
-
-      _missing_or_other_key ->
-        with {:ok, viewer_id} <- fetch_viewer_id(graphql_fun) do
-          :persistent_term.put(@viewer_id_cache_key, {api_key_hash, viewer_id})
-          {:ok, viewer_id}
-        end
+    case known_viewer_id() do
+      nil -> with {:ok, viewer_id} <- fetch_viewer_id(graphql_fun), do: {:ok, keep_viewer_id(viewer_id)}
+      viewer_id -> {:ok, viewer_id}
     end
   end
 

@@ -25,7 +25,7 @@ defmodule SymphonyElixir.Conductor.Answer do
       never fails the answer;
     * `stop` (a watch turn's): null, or `{"reason": ...}` to end the running run;
     * `route` (`route: true`, which `SymphonyElixir.Conductor` passes at every turn): null, `{"to": "rerun"}` (QA runs
-      again on the same change), `{"to": "rework", "finding": ...}` (the ticket goes to Rework with
+      again on the same change, or the stage whose run changed nothing), `{"to": "rework", "finding": ...}` (the ticket goes to Rework with
       the finding: what must change so QA can prove the step, a non-blank string cut to 600
       characters) or a `ticket` route (below). `route: :ticket` reads a `ticket` route only and
       `route: false` none;
