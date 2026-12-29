@@ -57,3 +57,16 @@ test("a catalog entry's picture shows every image of its page, below the window 
   const [picture] = drawn[0].pictures;
   assert.deepEqual([await colourAt(picture, 50, 10050), await colourAt(picture, 50, 11050)], [[255, 0, 0], [255, 0, 0]]);
 });
+
+// Seen on a Storybook page only, about one drawing in two of it: a loaded photo's place empty in the picture.
+test("the browser paints a page with its images, never first without the ones it still decodes", async () => {
+  let started;
+  const launch = async (options) => {
+    started = options;
+    throw new Error("no browser in this test");
+  };
+  const driver = createDriver({ playwright: { chromium: { launch }, selectors }, evidenceDirectory: tmpdir(), launchOptions: { args: ["--lang=pt-BR"] } });
+
+  await assert.rejects(driver.start({ target: { base_url: "http://127.0.0.1:1" } }), /no browser in this test/);
+  assert.deepEqual(started.args, ["--lang=pt-BR", "--disable-checker-imaging"]);
+});
