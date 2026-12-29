@@ -319,8 +319,9 @@ defmodule SymphonyElixir.Questions do
     end
   end
 
-  # The run that asked takes the answer, unless the pick paused the ticket: Symphony stops that run.
-  defp send_answer(question), do: if(not paused_by_pick?(question), do: RunQuestions.send_answer(question))
+  # The run that asked takes the answer, unless the pick paused the ticket or handed its pull request
+  # back: Symphony stops that run.
+  defp send_answer(question), do: if(not (paused_by_pick?(question) or returned_by_pick?(question)), do: RunQuestions.send_answer(question))
 
   # The loop of a ticket's plan goes on with its answer at once, also on a ticket that is not
   # dispatched yet (`SymphonyElixir.Conductor.Message.tend/2`): the answer to the loop's own question,
@@ -991,6 +992,17 @@ defmodule SymphonyElixir.Questions do
     do: match?(%{pause: true}, Enum.at(options, number - 1))
 
   def paused_by_pick?(_question), do: false
+
+  @doc """
+  Whether `question`'s answer picked an option that sends the ticket's pull request back to Code Review as it is
+  (`SymphonyElixir.DecisionMove.back_to_review/4`): the run that asked has nothing left to do, so Symphony stops it
+  and it is not handed the answer.
+  """
+  @spec returned_by_pick?(question()) :: boolean()
+  def returned_by_pick?(%{state: :answered, answer: %{option: number}, options: options}) when is_integer(number) and is_list(options),
+    do: match?(%{move: %{handoff: _handoff}}, Enum.at(options, number - 1))
+
+  def returned_by_pick?(_question), do: false
 
   defp tradeoffs(tradeoffs, kind), do: for(%{kind: ^kind, text: text} <- tradeoffs, do: String.trim(text))
 

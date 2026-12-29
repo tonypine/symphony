@@ -6,10 +6,11 @@ defmodule SymphonyElixirWeb.RunApiTest do
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.Conductor.{Facts, Message}
-  alias SymphonyElixir.{DirectorMoves, Inbox, Paths, PathUnlock, Pauses, Questions, RunStore, TicketEvents, TicketPlan}
+  alias SymphonyElixir.{DirectorMoves, Inbox, Paths, PathUnlock, Pauses, Questions, RunStore}
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Control, RunQuestions, RunToken, SavedWork, ToolCalls, TransferLimits}
+  alias SymphonyElixir.{TicketEvents, TicketPlan, TicketSignals}
   alias SymphonyElixirWeb.ControlApiController
   alias SymphonyElixirWeb.Plugs.{RawBodyReader, RunCredential}
 
@@ -904,6 +905,34 @@ defmodule SymphonyElixirWeb.RunApiTest do
       refused = post_json("/questions", question_body(%{"options" => unprotected, "step_id" => "review"}), token)
       assert %{"error" => %{"code" => "invalid_question", "message" => message}} = json_response(refused, 422)
       assert message =~ "not protected: lib/parser.ex"
+    end
+
+    test "a pick that pauses the ticket, or sends its pull request back to review unchanged, is Symphony's to carry out: the run is told nothing",
+         %{token: token, repo_key: repo_key, host_id: host_id} do
+      ticket = {:ticket, repo_key, @issue_id}
+      {:ok, []} = Control.connect(host_id, nil)
+      [run_both, replace] = question_body()["options"]
+
+      pausing = [Map.put(run_both, "pause", true), Map.put(replace, "pause", false)]
+      assert %{"question_id" => question_id} = post_json("/questions", question_body(%{"options" => pausing}), token) |> json_response(200)
+      assert [%{options: [%{pause: true}, kept]}] = Questions.open(ticket)
+      refute Map.has_key?(kept, :pause)
+      {:ok, _answered} = Questions.answer(ticket, question_id, "1")
+      refute_receive {CommandStream, :command, %{type: "answer", question_id: ^question_id}}
+
+      returning = question_body(%{"title" => "Hand it back", "options" => [Map.put(run_both, "back_to_review", true), replace]})
+      :ok = TicketSignals.record_phase(repo_key, @issue_id, "In Progress")
+      assert %{"error" => %{"message" => message}} = post_json("/questions", returning, token) |> json_response(422)
+      assert message =~ "sends the pull request back to review unchanged, but the ticket is in In Progress, not Rework"
+
+      :ok = TicketSignals.record_phase(repo_key, @issue_id, "Rework")
+      assert %{"question_id" => question_id} = post_json("/questions", returning, token) |> json_response(200)
+      assert [%{options: [%{move: %{to: "Code Review", handoff: %{head: nil}}}, _replace]}] = Questions.open(ticket)
+      {:ok, _answered} = Questions.answer(ticket, question_id, "1")
+      refute_receive {CommandStream, :command, %{type: "answer", question_id: ^question_id}}
+
+      misshapen = question_body(%{"title" => "Odd", "options" => [Map.put(run_both, "pause", "yes"), replace]})
+      assert post_json("/questions", misshapen, token).status == 422
     end
 
     test "an answer taken back with none given yet is told to the run, live and at each connect, and its grant is withdrawn until a new answer gives it",

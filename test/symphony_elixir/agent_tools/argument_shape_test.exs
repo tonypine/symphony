@@ -48,6 +48,24 @@ defmodule SymphonyElixir.AgentTools.ArgumentShapeTest do
     end
   end
 
+  test "a question's field put in another place is refused with the place it goes, and one it does not take with what it takes" do
+    ask = fn arguments -> ArgumentShape.check_call("linear_request_human_action", question_schema(), arguments) end
+    option = %{"label" => "A", "effect" => "Uses A", "pause" => true}
+    decision = %{"question" => "Which?", "options" => [option], "recommendation_reason" => "Shorter"}
+    assert ask.(%{"title" => "Pick", "decision" => decision}) == :ok
+
+    beside = %{"title" => "Pick", "decision" => Map.delete(decision, "recommendation_reason"), "recommendation_reason" => "Shorter"}
+    assert ask.(beside) == {:error, {:argument_shape, "`recommendation_reason` goes in `decision`: give it as `decision.recommendation_reason`."}}
+
+    assert ask.(%{"decision" => Map.put(decision, "why", "Two fit")}) == {:error, {:argument_shape, "`decision.why` goes beside `decision`: give it as `why`."}}
+
+    assert {:error, {:argument_shape, message}} = ask.(%{"decision" => %{"options" => [option, Map.put(option, "reason", "x")]}, "notes" => "y"})
+    assert message =~ "There is no `decision.options[1].reason`: `decision.options[1]` takes `back_to_review`, `effect`, `label`, "
+    assert message =~ "There is no `notes`: the tool takes `decision`, `if_unanswered`, `title`, `unblocks`, `why`."
+
+    assert {:error, {:argument_shape, "`decision` must be an object with " <> _}} = ask.(%{"decision" => "text", "notes" => "y"})
+  end
+
   test "each other shape is named as it was sent" do
     assert refusal(question_schema(), %{"decision" => %{"options" => [%{"label" => "A"}, "B"]}}) =~ "`decision.options[1]` must be an object with"
     assert refusal(question_schema(), %{"decision" => %{"options" => [%{"unlocks" => 3}]}}) == "`decision.options[0].unlocks` must be a list of strings, and you sent `3`."

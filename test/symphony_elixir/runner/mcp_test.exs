@@ -868,7 +868,8 @@ defmodule SymphonyElixir.Runner.McpTest do
         "recommendation_reason" => "Shorter",
         "options" => [
           %{"label" => "A", "effect" => "Uses A", "recommended" => true, "unlocks" => ["WORKFLOW.md"]},
-          %{"label" => "B", "effect" => "Uses B", "waives" => ["c2"]}
+          %{"label" => "B", "effect" => "Uses B", "waives" => ["c2"], "back_to_review" => true},
+          %{"label" => "C", "effect" => "Stops", "pause" => true}
         ]
       }
     }
@@ -887,7 +888,8 @@ defmodule SymphonyElixir.Runner.McpTest do
              "recommendation_reason" => "Shorter",
              "options" => [
                %{"label" => "A", "effect" => "Uses A", "recommended" => true, "unlocks" => ["WORKFLOW.md"]},
-               %{"label" => "B", "effect" => "Uses B", "waives" => ["c2"]}
+               %{"label" => "B", "effect" => "Uses B", "waives" => ["c2"], "back_to_review" => true},
+               %{"label" => "C", "effect" => "Stops", "pause" => true}
              ]
            }
   end

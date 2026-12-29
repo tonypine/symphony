@@ -649,7 +649,7 @@ defmodule SymphonyElixir.DirectorMoves do
   # ticket waits on that turn (`ConductorMessage.reading_reason/1`, written with the answer), so
   # what the answer promises (a waiver, the plan written again) is carried out before the run goes
   # on, and the same question is never asked twice.
-  # A pick that pauses the ticket is Symphony's to carry out (`stop_paused_run/3`), not the Conductor's.
+  # A pick that pauses the ticket is Symphony's to carry out (`stop_asking_run/3`), not the Conductor's.
   defp read_by_conductor(question, conductor?) do
     if conductor? and ConductorMessage.run_question?(question) and not Questions.paused_by_pick?(question),
       do: ConductorMessage.reading_reason(question)
@@ -1392,7 +1392,7 @@ defmodule SymphonyElixir.DirectorMoves do
       picks = Enum.map(input.picks, &%{question: String.trim(&1.question), answer: String.trim(&1.answer), option: blank_to_nil(Map.get(&1, :option))})
 
       with {:ok, question} <- answer_deciding(issue, input, deciding, picks, directed, opts) do
-        stop_paused_run(issue, question, opts)
+        stop_asking_run(issue, question, opts)
         project_decision(issue, input, question, recorded_option(picks, question), directed, opts)
       end
     end
@@ -1400,10 +1400,16 @@ defmodule SymphonyElixir.DirectorMoves do
 
   # A pick of an option that pauses the ticket (`pause`, a run's question) stops the run as the
   # Director's Stop does: the ticket waits on their Unblock, its workspace kept, and the run that
-  # asked is handed no answer (`SymphonyElixir.Questions.answer/4`).
-  defp stop_paused_run(issue, question, opts) do
-    if Questions.paused_by_pick?(question),
-      do: Orchestrator.stop_running(Keyword.get(opts, :orchestrator, Orchestrator), issue.id, free_slot: true)
+  # asked is handed no answer (`SymphonyElixir.Questions.answer/4`). A pick that sends its pull request
+  # back to review stops it as a move of theirs does, with no pause.
+  defp stop_asking_run(issue, question, opts) do
+    orchestrator = Keyword.get(opts, :orchestrator, Orchestrator)
+
+    cond do
+      Questions.paused_by_pick?(question) -> Orchestrator.stop_running(orchestrator, issue.id, free_slot: true)
+      Questions.returned_by_pick?(question) and ConductorMessage.run_question?(question) -> Orchestrator.stop_running(orchestrator, issue.id, by: :move)
+      true -> :ok
+    end
   end
 
   # While the pause projector owns the replies, the answered Question's reply is its projection,

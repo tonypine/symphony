@@ -245,6 +245,35 @@ defmodule SymphonyElixir.OrchestratorSlotsTest do
       assert Enum.sort(Map.keys(dispatched.running)) == ["h", "t"]
     end
 
+    test "a ticket held only until its hosts have room keeps its turn: one below that waits on a dependency takes no slot, and it starts once there is room", ctx do
+      write_slots_workflow!(ctx, max_concurrent_agents: 2)
+      SymphonyElixir.HostDispatchDouble.install()
+      upstream = recorded(issue("u", "MT-U", "In Progress"))
+      next = recorded(issue("n", "MT-N", "Todo"))
+      waiting = recorded(issue("w", "MT-W", "Todo"))
+      :ok = RunStore.add_dependency("w", "u", :done)
+      tracked([next, waiting])
+      start = orchestrator_state(2) |> holding(upstream) |> run(upstream)
+
+      # The dispatch order read gives the slot to neither, as the pass does.
+      SymphonyElixir.HostDispatchDouble.hold_for(:no_free_slot)
+      %{dispatch_order: order} = Orchestrator.put_dispatch_order_for_test(start, [next, waiting])
+      assert %{used: 1, free: 1} = order.slots
+      full = Orchestrator.dispatch_chosen_issues_for_test([next, waiting], start)
+      assert %{gate: :no_free_slot} = full.dispatch_skipped["n"]
+      assert %{gate: :depends_on} = full.dispatch_skipped["w"]
+      assert Map.keys(full.slot_holders) == ["u"]
+
+      SymphonyElixir.HostDispatchDouble.hold_for(nil)
+      room = Orchestrator.dispatch_chosen_issues_for_test([next, waiting], full)
+      assert Enum.sort(Map.keys(room.running)) == ["n", "u"]
+      refute Map.has_key?(room.slot_holders, "w")
+
+      # A hold that needs someone gives the turn to the next ticket.
+      SymphonyElixir.HostDispatchDouble.hold_for(:no_clone)
+      assert Enum.sort(Map.keys(Orchestrator.dispatch_chosen_issues_for_test([next, waiting], start).slot_holders)) == ["u", "w"]
+    end
+
     test "a ticket whose Linear issue has an open blocker link dispatches, and a reason the retired hold left holds it no longer (TP-1628)", ctx do
       write_slots_workflow!(ctx, max_concurrent_agents: 1)
 

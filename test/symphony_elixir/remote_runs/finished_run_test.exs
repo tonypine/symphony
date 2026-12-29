@@ -145,6 +145,30 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       assert_handoff_recorded("sha-new", "machine_handoff")
     end
 
+    test "moves the ticket and records the signal for a head CI already runs on, or passed: its pull request was open before the step's push" do
+      for {checks, ci} <- [{@pending_checks, "running"}, {@green_checks, "green"}] do
+        head = "sha-#{ci}"
+        pr_head(head, checks)
+
+        assert finish_remote_run!("In Progress", start_head: "sha-old", head: head) == :decided
+
+        assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+        assert_signal("handoff", %{to: "Code Review", reason: "with CI #{ci} on its pushed head", head: head, move: true})
+        assert_handoff_recorded(head, "machine_handoff")
+      end
+    end
+
+    test "with a review comment that came while it worked leaves the ticket to its next run, though CI already runs on its head" do
+      put_pending_review()
+      pr_head("sha-new", @pending_checks)
+
+      assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new") == :awaiting
+
+      refute_received {:memory_tracker_state_update, "issue-progress", _state}
+      refute Handoff.emitted?("default", "issue-progress", "sha-new")
+      assert {"run.awaiting", %{reason: "Review comments on the pull request wait for the ticket's next run", ends_on: "next_run"}} = remote_decision()
+    end
+
     test "that left the PR on another head moves nothing and waits on GitHub" do
       pr_head("sha-old")
 

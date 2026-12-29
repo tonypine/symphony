@@ -51,7 +51,9 @@ defmodule SymphonyElixir.Dispatch.Slots do
     next sub-ticket whose dependencies are met; when it has none ready, the next ticket down. The
     first ticket of the queue, when it holds no slot and cannot start only because it waits on a
     stored dependency or on its sub-tickets (`waits_in_slot?/1`), takes the free slot with no run and
-    waits there; its run starts once the wait is over. A ticket that has not started does so on a
+    waits there; its run starts once the wait is over. A ticket held only until its hosts have room
+    (`SymphonyElixir.Dispatch.HostHold.ends_by_itself?/1`) is still the first: one below it that
+    waits takes no slot. A ticket that has not started does so on a
     dependency only when that dependency runs on a slot of its own or is done and waits for its
     release: one that waits on a dependency that needs a slot takes none, so the dependency, its
     own or a sibling under the same epic, goes first through that slot (TP-1635). With nothing

@@ -1533,6 +1533,29 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert RunStore.get_rework_base("repo-director", "pr") == nil
     end
 
+    test "a run's option that sends its pull request back to review unchanged stops the run, with no pause, and moves the ticket", %{opts: opts} do
+      put_issues([%{pr("Rework") | repo_key: "repo-director"}])
+      orchestrator = start_supervised!({FakeOrchestrator, self()})
+      {:ok, move} = DecisionMove.back_to_review("Rework", "Rework", "Code Review", "sha-1")
+      back = DecisionMove.option(%{label: "Back to Code Review unchanged", effect: "The pull request goes back as it is", recommended: true}, move)
+
+      question =
+        ask_decision(
+          %{title: "The check is wrong", question: "Should the pull request go back as it is?", options: [back, %{label: "Change it", effect: "The run changes it"}]},
+          asked_by: %{kind: :run, name: "Run", run_id: "run-asked"},
+          step: "code"
+        )
+
+      pick = [%{question: "Should the pull request go back as it is?", answer: "Back to Code Review unchanged"}]
+      assert {:ok, %{moved: true}} = DirectorMoves.move(:decide, "MOT-40", %{picks: pick, request_comment_id: "comment-1"}, Keyword.put(opts, :orchestrator, orchestrator))
+      assert_received {:stop_running, "pr", by: :move}
+
+      answered = Questions.find({:ticket, "repo-director", "pr"}, question.id)
+      assert Questions.returned_by_pick?(answered)
+      refute Questions.returned_by_pick?(%{answered | answer: %{answered.answer | option: 2}})
+      refute Questions.returned_by_pick?(question)
+    end
+
     test "a run's option that pauses the ticket stops the run as the Stop does; the run gets no answer, and no later run resumes with it", %{opts: opts} do
       put_issues([%{pr("In Progress") | repo_key: "repo-director"}])
       orchestrator = start_supervised!({FakeOrchestrator, self()})

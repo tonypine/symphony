@@ -69,6 +69,27 @@ defmodule SymphonyElixir.DecisionMove do
   end
 
   @doc """
+  `options` as a Question keeps them: an option marked `back_to_review` carries the move back to Code
+  Review as data (`back_to_review/4`), for a ticket in the phase `state`. `{:error, message}` names an
+  option marked so outside Rework.
+  """
+  @spec with_back_to_review([map()], String.t() | nil, String.t()) :: {:ok, [map()]} | {:error, String.t()}
+  def with_back_to_review(options, state, code_review_state) when is_list(options) do
+    Enum.reduce_while(options, {:ok, []}, fn option, {:ok, kept} ->
+      case returning(option, state, code_review_state) do
+        {:ok, option} -> {:cont, {:ok, kept ++ [option]}}
+        {:error, why} -> {:halt, {:error, "Option #{inspect(option.label)} #{why}."}}
+      end
+    end)
+  end
+
+  defp returning(%{back_to_review: true} = option, state, code_review_state) do
+    with {:ok, move} <- back_to_review(state, "Rework", code_review_state, nil), do: {:ok, option |> Map.delete(:back_to_review) |> option(move)}
+  end
+
+  defp returning(option, _state, _code_review_state), do: {:ok, Map.delete(option, :back_to_review)}
+
+  @doc """
   `options` as a Question keeps them: an option that names checks of the plan of the ticket
   `issue_id` its pick waives (`waives`, their ids) carries the waivers as data (`waive`, each with
   the pick as its reason), so the person's pick records them (`waive_picked/4`). Every id must be an

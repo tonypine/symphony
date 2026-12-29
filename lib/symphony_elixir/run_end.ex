@@ -228,7 +228,7 @@ defmodule SymphonyElixir.RunEnd do
         hand_off_answered_rework(issue, answer, run_context)
 
       handed_off_by_step?(issue, run_end, run_context) ->
-        hand_off_handed_machine_head(issue, progress.head, run_context)
+        hand_off_handed_machine_head(issue, run_context)
 
       quiet_on_pr_head?(issue, run_end, run_context) ->
         with {:done, _issue} <- hand_off_quiet_pr_head(issue, issue, run_context), do: :ok
@@ -285,14 +285,18 @@ defmodule SymphonyElixir.RunEnd do
       workspace: nil,
       worker_host: nil,
       took_base: Map.get(run_end, :took_base) == true,
+      handed_off: run_end.handed_off,
       unpushed: Map.get(run_end, :unpushed_commits, 0) > 0,
       parkable: head == start_head,
       park_cause: :changed_nothing
     }
   end
 
-  defp hand_off_handed_machine_head(%Issue{} = issue, head, %{opts: opts} = run_context) do
-    Handoff.emit(run_repo_key(issue, opts), issue.id, %{head: head, pr_url: ticket_pr_url(issue, opts), source: "machine_handoff"})
+  defp emit_machine_handoff(%Issue{} = issue, %{opts: opts, progress: %{head: head}}),
+    do: Handoff.emit(run_repo_key(issue, opts), issue.id, %{head: head, pr_url: ticket_pr_url(issue, opts), source: "machine_handoff"})
+
+  defp hand_off_handed_machine_head(%Issue{} = issue, %{opts: opts} = run_context) do
+    emit_machine_handoff(issue, run_context)
 
     case move_to_post_pr_state(issue, post_pr_state(run_context), "after its handoff step", run_context) do
       :ok -> forget_rework_base(issue, opts)
@@ -683,7 +687,7 @@ defmodule SymphonyElixir.RunEnd do
   # `merging_ci_pending?/2`).
   defp pushed_head_handoff_ci_action(%Issue{} = issue, %{progress: %{head: head, start_head: start_head}} = run_context)
        when is_binary(head) and is_binary(start_head) do
-    if head != start_head and !rework_state?(issue.state) and !merging_state?(issue.state) do
+    if head != start_head and !rework_state?(issue.state) and !merging_state?(issue.state) and !comments_before_handoff?(issue, run_context) do
       case pushed_head_ci_action(issue, run_context) do
         action when action in [:pending, :success] -> action
         _action -> nil
@@ -693,10 +697,18 @@ defmodule SymphonyElixir.RunEnd do
 
   defp pushed_head_handoff_ci_action(_issue, _run_context), do: nil
 
+  # A review comment that came while the run worked is the ticket's next run's to answer, unless the run's own
+  # tools handed the head off since.
+  defp comments_before_handoff?(%Issue{} = issue, %{opts: opts} = run_context),
+    do: Handoff.origin?(issue.state) and pending_reviewer_comments(issue, opts) != [] and not handoff_emitted?(issue, run_context)
+
   defp hand_off_pushed_head(%Issue{} = issue, ci_action, %{progress: %{head: head}} = run_context) do
     post_pr_state = post_pr_state(run_context)
     ci = if ci_action == :success, do: "green", else: "running"
     Logger.info("CI is #{ci} on #{issue_context(issue)}'s pushed head #{head} on its PR; moving to #{post_pr_state}")
+
+    # The step's own push calls no tool of the run, and a pull request already open leaves none to call.
+    if run_context.handed_off and Handoff.origin?(issue.state) and not handoff_emitted?(issue, run_context), do: emit_machine_handoff(issue, run_context)
 
     case move_to_post_pr_state(issue, post_pr_state, "with CI #{ci} on its pushed head", run_context) do
       :ok -> :ok

@@ -1191,23 +1191,11 @@ defmodule SymphonyElixir.AgentTools.Linear do
   end
 
   defp back_to_review_moves(%{options: options} = request, state, settings) do
-    moved =
-      Enum.reduce_while(options, {:ok, []}, fn option, {:ok, acc} ->
-        case back_to_review_move(option, state, settings) do
-          {:ok, option} -> {:cont, {:ok, acc ++ [option]}}
-          {:error, why} -> {:halt, {:error, {:invalid_human_action, "Option #{inspect(option.label)} #{why}."}}}
-        end
-      end)
-
-    with {:ok, options} <- moved, do: {:ok, %{request | options: options}}
+    case DecisionMove.with_back_to_review(options, state, settings.tracker.code_review_state) do
+      {:ok, options} -> {:ok, %{request | options: options}}
+      {:error, message} -> {:error, {:invalid_human_action, message}}
+    end
   end
-
-  defp back_to_review_move(%{back_to_review: true} = option, state, settings) do
-    with {:ok, move} <- DecisionMove.back_to_review(state, "Rework", settings.tracker.code_review_state, nil),
-         do: {:ok, option |> Map.delete(:back_to_review) |> DecisionMove.option(move)}
-  end
-
-  defp back_to_review_move(option, _state, _settings), do: {:ok, option}
 
   # Best-effort, like every other ledger write: the question pauses the ticket either way.
   defp record_hold_verdict(repo_key, issue_id, state, settings) do

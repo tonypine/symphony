@@ -4584,6 +4584,11 @@ Rules:
   none of the types (one proved by something `attached`, or by the pull request's CI) is not a
   check: it MUST be left out when the plan is read, so it is not listed, not owed by any step or
   gate, and nobody is asked about it.
+- **A pick that ends the run that asked.** An option of a question a run asks, on this machine or on
+  a host, MAY carry `pause`, which pauses the ticket, or `back_to_review`, which sends its pull
+  request back to Code Review as it is. Symphony MUST refuse `back_to_review` on a ticket outside
+  Rework. Once the person picks such an option, Symphony MUST carry it out itself: it stops the run
+  that asked, which is not handed the answer.
 - **Waiving a check by a pick.** An option of a question a run or the Conductor asks MAY carry
   `waives`, the ids of checks of the ticket's plan picking it waives. Symphony MUST refuse the
   question when an id is not an open check of the current plan, naming the open ones, and the
@@ -5159,6 +5164,8 @@ Which ticket a free slot goes to:
   dependency (its own or a sibling under the same epic) goes first through that slot. With nothing
   running and a ticket that can start in the queue, the free slot goes to it. Any other ticket that
   cannot start takes no slot.
+  A ticket held only until its hosts have room (every host full, low on memory, updating, or its
+  runner still building) keeps its turn: a ticket below it that waits on a dependency takes no slot.
 - Nothing a ticket waited before gives it precedence. A retry that comes due (or is sent on when a
   pause lifts) on a ticket that holds no slot starts at once only when no candidate of the last
   cycle is ahead of it in the queue; otherwise it waits for a slot with its attempt and asks for a
@@ -6188,6 +6195,10 @@ when the run is dispatched, given to the sandbox's environment only, stored by S
 SHA-256 digest alone, and revoked when the run ends; a token that does not open the run is `401`.
 The sandbox runs untrusted code, so nothing the runner sends names what it acts on: every call acts
 on the run's own ticket, repository and branch, read from the spec Symphony kept.
+
+Symphony MUST receive the whole body of a request it refuses, up to the most one request may carry,
+before it answers: an answer sent while a file still comes in closes the connection on the runner,
+which would take it for a Symphony out of reach and wait instead of reading the refusal.
 
 - `POST reports` (`{protocol, reports: [{seq, type, payload, artifact?, artifact_compression?, artifact_meta?, head_sha?}]}`
   → `{applied_through}`): the run's events, numbered from 1 and resent from `applied_through` until
