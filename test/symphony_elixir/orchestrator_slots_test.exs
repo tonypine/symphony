@@ -257,7 +257,8 @@ defmodule SymphonyElixir.OrchestratorSlotsTest do
 
       # The dispatch order read gives the slot to neither, as the pass does.
       SymphonyElixir.HostDispatchDouble.hold_for(:no_free_slot)
-      assert %{dispatch_order: %{slots: %{used: 1, free: 1}}} = Orchestrator.put_dispatch_order_for_test(start, [next, waiting])
+      %{dispatch_order: order} = Orchestrator.put_dispatch_order_for_test(start, [next, waiting])
+      assert %{used: 1, free: 1} = order.slots
       full = Orchestrator.dispatch_chosen_issues_for_test([next, waiting], start)
       assert %{gate: :no_free_slot} = full.dispatch_skipped["n"]
       assert %{gate: :depends_on} = full.dispatch_skipped["w"]

@@ -48,6 +48,9 @@ defmodule SymphonyElixir.Dispatch.HostHold do
              claude_code_mismatch no_pull_credential pull_credential_refused pull_credential_unreadable symphony_not_https
              claude_not_connected claude_connection_expired)a
 
+  @gates_ending_by_themselves ~w(no_free_slot place_kept_for_github low_memory mac_full mac_place_for_github
+                                 host_updating host_resizing runner_building)a
+
   @doc "The gates of a run that waits for one of a Mac's places (`SymphonyElixir.RemoteRuns.MacQueue`)."
   @spec mac_place_gates() :: [gate()]
   def mac_place_gates, do: [:mac_full, :mac_place_for_github]
@@ -62,8 +65,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   (`SymphonyElixir.Dispatch.Slots`).
   """
   @spec ends_by_itself?(term()) :: boolean()
-  def ends_by_itself?(gate),
-    do: gate in [:no_free_slot, :place_kept_for_github, :low_memory, :mac_full, :mac_place_for_github, :host_updating, :host_resizing, :runner_building]
+  def ends_by_itself?(gate), do: gate in @gates_ending_by_themselves
 
   @type gate ::
           :no_clone
