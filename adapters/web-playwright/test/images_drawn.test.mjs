@@ -11,15 +11,18 @@ import { decodePng } from "../lib/png.mjs";
 process.env.PLAYWRIGHT_BROWSERS_PATH ??= "0";
 const { chromium, selectors } = await import("playwright");
 
-const RED = `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="#f00"/></svg>`;
+const drawSquare = (colour) => `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="${colour}"/></svg>`;
+// The images the pages show: how long each takes to load, and its square's colour.
+const IMAGES = { "/late.svg": { afterMs: 700, colour: "#f00" }, "/small.svg": { afterMs: 0, colour: "#0f0" }, "/large.svg": { afterMs: 0, colour: "#f00" } };
 // Far enough below the window for the browser to leave the image out until the page is scrolled to it.
 const PAGE = `<!doctype html><title>Late</title><style>body { margin: 0; height: 12000px } img { position: absolute; top: 10000px; left: 0; width: 100px; height: 100px; background: #00f }</style>
 <img data-testid="photo" loading="lazy" alt="A photo" src="/late.svg">`;
 
 async function startedOn(t, pageOf, target = {}) {
   const server = createServer(({ url }, response) => {
-    if (url !== "/late.svg") return response.writeHead(200, { "content-type": "text/html" }).end(pageOf(url));
-    setTimeout(() => response.writeHead(200, { "content-type": "image/svg+xml" }).end(RED), 700);
+    const image = IMAGES[url];
+    if (!image) return response.writeHead(200, { "content-type": "text/html" }).end(pageOf(url));
+    setTimeout(() => response.writeHead(200, { "content-type": "image/svg+xml" }).end(drawSquare(image.colour)), image.afterMs);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
@@ -56,6 +59,24 @@ test("a catalog entry's picture shows every image of its page, below the window 
   assert.deepEqual(drawn[0].error, undefined);
   const [picture] = drawn[0].pictures;
   assert.deepEqual([await colourAt(picture, 50, 10050), await colourAt(picture, 50, 11050)], [[255, 0, 0], [255, 0, 0]]);
+});
+
+// Chromium shows an image in a larger version than the one that fits when the page has loaded that one already.
+test("a catalog entry's picture shows each image in the version that fits, whichever loaded first", async (t) => {
+  const style = "<!doctype html><style>body { margin: 0 } img { display: block; width: 100px; height: 100px }</style>";
+  const preview = `<img alt="Preview" sizes="50px" srcset="/small.svg 100w, /large.svg 400w">`;
+  const photo = `<img alt="Photo" src="/large.svg">`;
+  const addPreview = `<script>document.images[0].decode().then(() => document.body.insertAdjacentHTML("afterbegin", \`${preview}\`))</script>`;
+  const pages = { "/entry/Preview/First": style + preview + photo, "/entry/Preview/Last": style + photo + addPreview };
+  const catalog = { kind: "page", url_template: "/entry/{component}/{state}" };
+  const { driver, colourAt } = await startedOn(t, (url) => pages[url], { catalog });
+
+  const entries = ["First", "Last"].map((state) => ({ component: "Preview", state, appearance: "light" }));
+  const { drawn } = await driver.catalog_draw({ width: 800, entries });
+  for (const { pictures, error } of drawn) {
+    assert.equal(error, undefined);
+    assert.deepEqual([await colourAt(pictures[0], 50, 50), await colourAt(pictures[0], 50, 150)], [[0, 255, 0], [255, 0, 0]]);
+  }
 });
 
 // Seen on a Storybook page only, about one drawing in two of it: a loaded photo's place empty in the picture.

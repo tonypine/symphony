@@ -242,7 +242,7 @@ defmodule SymphonyElixir.RemoteRuns.QaPassTest do
     defp end_pass(run_id, opts, verdict) do
       spec = %{kind: "qa", ticket: %{repo_key: @repo_key, issue_id: @issue_id}, qa: opts[:qa]}
       payload = %{"outcome" => "passed", "qa" => %{"verdict" => verdict, "app_started" => true}}
-      assert QaPass.apply_end(run_id, spec, payload) == :decided
+      assert QaPass.apply_end(run_id, spec, payload, start_task: &publish_at_once/1) == :decided
     end
 
     test "gets one pass per client and platform, each placed by its platform and judged apart; the worst verdict is the ticket's, naming its pass" do

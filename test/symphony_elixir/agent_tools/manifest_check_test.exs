@@ -306,6 +306,7 @@ defmodule SymphonyElixir.AgentTools.ManifestCheckTest do
     assert message =~ ~s(`show: "format"`)
     assert {false, %{"error" => %{"reason" => "unsupported_for_ssh_worker"}}} = call(%{}, workspace: "/w", command_security: %{worker_host: "w1"})
     assert {false, %{"error" => %{"reason" => "invalid_show"}}} = call(%{"show" => "all"}, [])
+    assert {true, %{"fields" => %{"wider-fields" => %{"properties" => %{"when" => _when}}}}} = call(%{"sections" => ["wider"]}, [])
     assert {false, %{"error" => %{"reason" => "unknown_section", "message" => known}}} = call(%{"sections" => ["deploys"]}, [])
     assert known =~ ~s(no section "deploys") and known =~ "lists them"
     assert {false, _refused} = call(%{"path" => "x"}, [])

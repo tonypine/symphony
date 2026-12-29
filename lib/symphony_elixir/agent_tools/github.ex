@@ -15,6 +15,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.GitHub.{CiLog, CiRefusal, CiRuns, CommentMarker, PullRequest}
+  alias SymphonyElixir.GitHubRunners.JobRunner
   alias SymphonyElixir.Handoff
   alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.TicketJourney
@@ -416,7 +417,8 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   @doc """
   The failed jobs of a workflow run (`run_id`), one job (`job_id`) or a pull request's checks
   (`pr_number`) in the session's repository only (its `origin`, else its ticket's), with their failed steps, annotations and
-  their logs (`SymphonyElixir.GitHub.CiLog`). `failed_only` (default true) refuses a job that did not
+  their logs (`SymphonyElixir.GitHub.CiLog`), and what is known of the runner when it is one of Symphony's
+  (`SymphonyElixir.GitHubRunners.JobRunner`). `failed_only` (default true) refuses a job that did not
   fail and reads only the failed steps' log; `attempt` names a run's attempt, `from_line` the line a
   job's log is read from. GitHub is asked by Symphony, with its own login, so the session needs none;
   what GitHub refuses comes back in GitHub's words (`SymphonyElixir.AgentTools.FailureAnswer`).
@@ -426,12 +428,10 @@ defmodule SymphonyElixir.AgentTools.GitHub do
     with {:ok, repo} <- ci_repo(context),
          {:ok, target} <- CiLog.target(args),
          {:ok, options} <- CiLog.options(args),
-         {:ok, failed_only} <- failed_only(Map.get(args, "failed_only", true)) do
-      CiLog.read(
-        repo,
-        target,
-        [failed_only: failed_only] ++ options ++ Keyword.take(opts, [:max_chars]) ++ Keyword.take(github_opts(context, opts), [:gh_runner, :cwd])
-      )
+         {:ok, failed_only} <- failed_only(Map.get(args, "failed_only", true)),
+         opts = [failed_only: failed_only] ++ options ++ Keyword.take(opts, [:max_chars]) ++ Keyword.take(github_opts(context, opts), [:gh_runner, :cwd]),
+         {:ok, read} <- CiLog.read(repo, target, opts) do
+      {:ok, Map.update!(read, :jobs, &JobRunner.put_runners/1)}
     end
   end
 

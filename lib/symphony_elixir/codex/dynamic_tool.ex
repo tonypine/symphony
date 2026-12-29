@@ -572,6 +572,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
           "A run that was run again has several attempts: attempt names the one to read. Without it you get the newest attempt that failed, and the answer names it and the others. A job_id is one attempt's job. " <>
           "Each job comes with its failed steps, its annotations and its failed steps' own log (at most #{CiLog.job_limit()} jobs). The log is whole when it is at most #{CiLog.default_line_limit()} lines and the answer at most #{CiLog.answer_chars()} characters; " <>
           "a longer one is cut to its end, and the job's `rest` says how to read the other lines, with job_id and from_line. When a failed step's lines cannot be separated from the job's log, the job's notice says so, names the step, and its log is the whole job's (log_of: job). " <>
+          "A job that ran on one of Symphony's own runners says so in `runner`: what it shares with other jobs, how full its Docker disk got, and whether it failed for the runner. " <>
           "failed_only (default true) refuses a job that did not fail; false reads every job and step. Symphony asks GitHub, so you need no token. " <>
           "A run, job or pull request of another repository is refused.",
       "inputSchema" => %{

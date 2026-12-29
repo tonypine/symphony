@@ -51,6 +51,18 @@ defmodule SymphonyElixir.GitHubRunners.Disks do
 
   defp describe_full_disk(%{"name" => name} = disk), do: "The job's #{Map.get(@names, name, name <> " disk")} was full#{describe_peak(disk["peak"])}."
 
+  @doc "How much of its Docker disk the job used, in words; nil with no such disk measured."
+  @spec describe_docker_use([disk()] | nil) :: String.t() | nil
+  def describe_docker_use(disks) do
+    case Enum.find(disks || [], &(&1["name"] == "docker")) do
+      %{"start" => start, "peak" => peak} ->
+        "Its Docker disk held #{gigabytes(start["used_bytes"])} GB as the job started and #{gigabytes(peak["used_bytes"])} of #{gigabytes(peak["size_bytes"])} GB at most."
+
+      _not_measured ->
+        nil
+    end
+  end
+
   defp describe_peak(nil), do: ""
 
   # Of its bytes and its files, the one that ran out.

@@ -615,6 +615,16 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       refute Map.has_key?(no_map, :slice) or Map.has_key?(no_map, :earlier_round)
     end
 
+    test "MA-134: the trace reads the services the draft has the ticket's runs start with, which no tool shows as attached before the plan is filed", ctx do
+      first = draft!(ctx, %{parts: ["runner"]})
+      refute Map.has_key?(Facts.plan_trace(ctx.record, first, Facts.events(ctx.issue_id), map: ctx.map).plan, :services)
+      traced!(ctx, first)
+
+      second = draft!(ctx, %{parts: ["runner"], services: ["postgres", "redis"]})
+      facts = Facts.plan_trace(ctx.record, second, Facts.events(ctx.issue_id), map: ctx.map)
+      assert %{plan: %{services: ["postgres", "redis"]}, earlier_round: %{changed: %{fields: ["services"]}}} = facts
+    end
+
     test "a trace after a redraft reads the passages that changed, of the plan's text and of each sub-ticket's ask", ctx do
       stands = "The queue holds one job. " |> String.duplicate(10) |> String.trim()
       sub = fn key, ask -> %{key: key, title: "Part #{key}", ask: ask, after: []} end

@@ -13,7 +13,9 @@ What you have, at the end of this prompt:
 - `plan`: what will be built. A `single` plan is one ticket; a `split` one becomes the `sub_tickets` it
   lists (`s1`, `s2`, ...), each built on its own by an agent that reads its own `ask` and a plan of its
   own. Those plans are traced one by one, each when its sub-ticket is about to start: judge here the asks,
-  and what the sub-tickets hand each other.
+  and what the sub-tickets hand each other. Its `services` (a database, a cache, a queue) are running when
+  every run of the ticket starts. Symphony attaches them once this trace is done, so a tool that says now that
+  one is not attached shows no gap.
 - `code`: whether the ticket's repository is checked out in your working directory.
 - `repositories`: every repository Symphony manages, with the `clone` to read it in and the `base` ref
   its code stands at: `git -C <clone> show <base>:<path>` reads a file, and

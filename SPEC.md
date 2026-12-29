@@ -6940,7 +6940,9 @@ Scoped GitHub tool extension contract:
   attempt of its run and `gh run view --job` reads the latest attempt's. A run with several attempts
   is read at the one asked for, else with `failed_only` at the newest that failed, else at the latest,
   and the answer MUST name that attempt and the others with their conclusions. It returns each job's
-  failed steps, its check annotations and its log, bounded: at most 400 lines per job, each line
+  failed steps, its check annotations, for a job that ran on one of Symphony's own runners what Symphony knows
+  of that runner (`runner`: what the job shares with others, how full its Docker disk got, whether the job
+  failed for its runner), and its log, bounded: at most 400 lines per job, each line
   clipped, 40,000 characters of logs in an answer and at most 10 jobs, counting the rest. A longer log
   is its end, or the lines from `from_line` on, and MUST say which lines those are and how to read
   the others. A read GitHub refuses MUST carry how `gh` ended and what GitHub said, never a status alone.
