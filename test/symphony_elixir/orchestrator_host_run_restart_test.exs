@@ -269,7 +269,7 @@ defmodule SymphonyElixir.OrchestratorHostRunRestartTest do
       log =
         capture_log(fn ->
           {:ok, pid} = Orchestrator.start_link(name: Module.concat(__MODULE__, :Restarted))
-          on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+          on_exit(fn -> stop_process(pid) end)
 
           eventually(fn -> not Map.has_key?(:sys.get_state(pid).running, "issue-gone") end)
           state = :sys.get_state(pid)

@@ -312,9 +312,7 @@ defmodule SymphonyElixir.AppServerApprovalsTest do
           request_fun: request_fun
         )
 
-      on_exit(fn ->
-        if Process.alive?(notifier_pid), do: GenServer.stop(notifier_pid)
-      end)
+      on_exit(fn -> stop_process(notifier_pid) end)
 
       File.write!(codex_binary, """
       #!/bin/sh

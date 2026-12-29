@@ -13,6 +13,7 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
   alias SymphonyElixir.Infrastructure.{Entity, GitHubJob, Runner, Store}
   alias SymphonyElixir.Pauses.Dependencies
   alias SymphonyElixir.PrWatch.{Attempts, Competitors, Ingest, Repo}
+  alias SymphonyElixir.RemoteRuns.Control
   alias SymphonyElixir.{TicketEvents, TicketPullRequest, TicketState}
   alias SymphonyElixirWeb.WatchPayload
 
@@ -323,6 +324,12 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       })
   end
 
+  # A Rework run at work: Symphony keeps the spec it was sent to its host with.
+  defp working_rework!(issue_id, spec \\ %{}) do
+    run!(issue_id, "running")
+    :ok = RunStore.put_run_spec("run-#{issue_id}", Map.merge(%{kind: :rework, agent: %{harness: "claude"}}, spec))
+  end
+
   # Every commit is there, and the PR changes `changed` among the protected paths each diff asks about.
   defp protected_git(changed) do
     fn
@@ -434,6 +441,75 @@ defmodule SymphonyElixir.PrWatch.SwitchTest do
       tick!(pid)
       assert %{rule: "R22"} = decision(issue_id)
       assert PrWatch.ci_failure_for_run(issue_id) == nil
+    end
+
+    test "CI failing on the head a working rework run started from is told to that run, once" do
+      test = self()
+      issue_id = ticket!("1", "Rework", ci: :pending)
+      :ok = put_verdict(@repo_key, issue_id, "qa", "head-1-1", "fail")
+      working_rework!(issue_id)
+      pid = start!(steer: fn run, steer -> send(test, {:steered, run, steer}) && :ok end)
+      tick!(pid)
+      refute_received {:steered, _run, _steer}
+
+      pr!("1", red())
+      tick!(pid)
+      assert_received {:steered, %{run_id: run_id, run_profile: %{kind: :rework, harness: "claude"}}, steer}
+      assert run_id == "run-#{issue_id}"
+      assert %{when: "next_turn", trigger: "ci_failed", repo_key: @repo_key, issue_id: ^issue_id, text: text} = steer
+      assert text =~ "CI failed on your pull request's commit."
+      assert text =~ "Failed checks: specs"
+      assert text =~ "ERROR: specs failed"
+
+      # The same failure read again is no news.
+      tick!(pid, 2)
+      refute_received {:steered, _run, _steer}
+    end
+
+    test "a CI failure known before the rework run starts is in its prompt, and a run with no prompt on a host yet is not told" do
+      test = self()
+      issue_id = ticket!("1", "Rework", red())
+      :ok = put_verdict(@repo_key, issue_id, "qa", "head-1-1", "fail")
+      pid = start!(steer: fn run, steer -> send(test, {:steered, run, steer}) && :ok end)
+      tick!(pid)
+      working_rework!(issue_id)
+      tick!(pid)
+      assert %{commit_sha: "head-1-1"} = PrWatch.ci_failure_for_run(issue_id)
+      refute_received {:steered, _run, _steer}
+
+      other = ticket!("2", "Rework", ci: :pending)
+      :ok = put_verdict(@repo_key, other, "qa", "head-2-1", "fail")
+      run!(other, "running")
+      tick!(pid)
+      pr!("2", red())
+      tick!(pid)
+      refute_received {:steered, _run, _steer}
+    end
+
+    test "the word to a working run goes to its host, and is on the ticket's record" do
+      issue_id = ticket!("1", "Rework", ci: :pending)
+      :ok = put_verdict(@repo_key, issue_id, "qa", "head-1-1", "fail")
+      working_rework!(issue_id, %{host_id: "hst_ci_failed"})
+      pid = start!()
+      tick!(pid)
+      pr!("1", red())
+      tick!(pid)
+      run_id = "run-#{issue_id}"
+      assert %{^run_id => [%{steer: %{trigger: "ci_failed"}}]} = RunStore.list_pending_steers()
+
+      :ok = Control.drop_pending_steers(run_id)
+      events = TicketEvents.query(issue_id, types: ["conductor.steer"])
+      assert [%{run_id: ^run_id, payload: %{trigger: "ci_failed", text: "From Symphony: " <> _rest}}] = events
+    end
+
+    test "a run that can no longer be told is said in the log" do
+      issue_id = ticket!("1", "Rework", ci: :pending)
+      :ok = put_verdict(@repo_key, issue_id, "qa", "head-1-1", "fail")
+      working_rework!(issue_id)
+      pid = start!()
+      tick!(pid)
+      pr!("1", red())
+      assert capture_log(fn -> tick!(pid) end) =~ "PR watch could not tell the working run of CI's failure issue_id=#{issue_id}"
     end
 
     test "a red head in Merging whose merge the Conductor held goes to Rework once and stays: one rework run is next, told the CI failure" do

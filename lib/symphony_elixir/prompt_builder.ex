@@ -1379,6 +1379,12 @@ defmodule SymphonyElixir.PromptBuilder do
     prompt <> "\n\n" <> PromptSafety.warning_section(warnings)
   end
 
+  @doc "The CI failure as a run already working is told it: the prompt's section, with the log's end alone."
+  @spec compact_ci_failure_section(map()) :: String.t()
+  def compact_ci_failure_section(ci_failure) when is_map(ci_failure) do
+    ci_failure |> compact_raw_ci_failure() |> normalize_ci_failure() |> ci_failure_section()
+  end
+
   defp ci_failure_section(ci_failure) do
     checks = Map.get(ci_failure, :failed_checks, [])
     failed_checks = Enum.map_join(checks, ", ", fn %{name: name} -> name end)

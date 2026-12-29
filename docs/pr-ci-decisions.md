@@ -48,7 +48,8 @@ clears) holds QA back in nothing: its rule acts once the ticket is in Merging.
 
 What QA found decides what follows a pass on a red head. A fail goes to Rework, and that one run answers
 QA's findings and the CI failure: the watcher keeps the failure of the head QA is on (`head_failure`)
-and the run is told it. A pass goes to Merging, where R22 and R21 act. The fix's push keeps QA's verdict and proofs
+and the run is told it. A failure CI reports while that run already works is told to it at once, as a message
+its agent reads with its next tool's answer, so its next push answers it too. A pass goes to Merging, where R22 and R21 act. The fix's push keeps QA's verdict and proofs
 unless it changed what QA tested: a ticket R25 returns from a fix it left Merging for goes through QA when
 the head is a new one, where Symphony reads the push's own paths by the decision that routes a change to
 QA. A push that reaches no client (a test, a CI file) carries the pass on to Merging with no session.

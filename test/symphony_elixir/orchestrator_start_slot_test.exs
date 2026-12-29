@@ -458,6 +458,8 @@ defmodule SymphonyElixir.OrchestratorStartSlotTest do
       assert %{slot: 1} = state.slot_holders["a"]
       assert %{slot: 2} = state.slot_holders["b"]
       assert %{slot_number: 1} = "a" |> RunStore.get_ticket_state() |> TicketState.normalize()
+      # Each run moves its ticket on as it starts.
+      eventually(fn -> match?(%{"a" => %{state: "In Progress"}, "b" => %{state: "In Progress"}}, RunStore.slot_holders()) end)
 
       # A holder stored before slots had numbers: the restart numbers it and writes the number.
       :ok = RunStore.put_slot_holder("c", @early)

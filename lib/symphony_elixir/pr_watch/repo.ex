@@ -119,6 +119,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
     LandingOrder,
     Orchestrator,
     PrDecision,
+    PromptBuilder,
     ProtectedPathsGate,
     PrReviewPoller,
     Questions,
@@ -132,6 +133,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
     WorkflowRenderHold
   }
 
+  alias SymphonyElixir.Conductor.Steer
   alias SymphonyElixir.Dispatch.{Candidates, Slots}
   alias SymphonyElixir.GitHub.{PullRequest, RelaySupervisor}
   alias SymphonyElixir.GitHubRunners.Reruns
@@ -1356,6 +1358,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
     }
 
     head_failure = head_failure(Map.merge(ctx, %{attempts: attempts, applied: applied}), entry, known_failure)
+    if head_failure != known_failure, do: tell_working_run(head_failure, facts, entry, state)
     {upkept, upkeep_failure, attempts, applied, rerun_ids} = upkeep(ctx, attempts, applied, entry, state)
 
     case decide(facts, entry) do
@@ -1428,6 +1431,34 @@ defmodule SymphonyElixir.PrWatch.Repo do
   end
 
   defp head_failure(_ctx, _entry, _known), do: nil
+
+  # A Rework run reads its head's failure in its first prompt. One the watcher learns of after that is told to the run
+  # as it works, so its next push answers it too. A run no host has a spec of has no prompt yet.
+  defp tell_working_run(%{commit_sha: _head} = failure, %{phase: :rework, run: :active}, %{issue: issue}, state) do
+    with runs when is_list(runs) <- store(state).list_runs_with_status("running") do
+      for %{issue_id: issue_id, run_id: run_id} <- runs, issue_id == issue.id, %{kind: kind, agent: %{harness: harness}} <- [store(state).get_run_spec(run_id)] do
+        tell(%{run_id: run_id, run_profile: %{kind: kind, harness: harness}}, failure, issue, state)
+      end
+    end
+
+    :ok
+  end
+
+  defp tell_working_run(_failure, _facts, _entry, _state), do: :ok
+
+  defp tell(run, failure, issue, state) do
+    text =
+      "From Symphony: since this run started, it learned that CI failed on your pull request's commit. " <>
+        "Fix it in this run, with the rest of your work, so your next push passes.\n\n" <> PromptBuilder.compact_ci_failure_section(failure)
+
+    steer = Steer.with_plan(%{message: text, when: "next_turn"}, nil, run, %{trigger: "ci_failed", repo_key: state.repo_key, issue_id: issue.id})
+
+    with {:refused, why} <- steer(state).(run, steer) do
+      Logger.warning("PR watch could not tell the working run of CI's failure issue_id=#{issue.id} issue_identifier=#{issue.identifier} run_id=#{run.run_id}: #{why}")
+    end
+  end
+
+  defp steer(state), do: Keyword.get(state.opts, :steer, &Steer.deliver/2)
 
   defp rework_may_follow?(%{phase: :qa}), do: true
   defp rework_may_follow?(%{phase: :rework, review: :changes_requested}), do: true

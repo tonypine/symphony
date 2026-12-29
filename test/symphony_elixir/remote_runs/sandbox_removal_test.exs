@@ -881,7 +881,7 @@ defmodule SymphonyElixir.RemoteRuns.SandboxRemovalTest do
 
       name = Module.concat(__MODULE__, :StartingOrchestrator)
       {:ok, pid} = await_tasks(fn -> Orchestrator.start_link(name: name) end)
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+      on_exit(fn -> stop_process(pid) end)
 
       assert [{"run.stop", "t21-10-1"}, {"run.remove", "t21-10-1"}] = commands(host)
       assert %{phase: "Done", phase_unsettled: nil} = RunStore.get_ticket_state("t30")
