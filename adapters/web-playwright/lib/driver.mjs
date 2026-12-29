@@ -351,7 +351,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       dialogOpened.resolve();
     });
     watched.on("console", (message) => {
-      logs.push({ level: LOG_LEVELS[message.type()] ?? "info", text: message.text(), source: "console" });
+      logs.push({ level: LOG_LEVELS[message.type()] ?? "info", text: printedText(message), source: "console" });
     });
     watched.on("pageerror", (error) => logs.push({ level: "error", text: String(error?.message ?? error), source: "page" }));
     watched.on("requestfinished", (request) => record(request, false));
@@ -365,6 +365,14 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   async function waitForPrintedLines() {
     const frames = context.pages().flatMap((tab) => tab.frames());
     await Promise.race([Promise.allSettled(frames.map((frame) => frame.evaluate(() => null))), pause(SHOWN_WITHIN_MS)]);
+  }
+
+  // The browser's own line (a page's has arguments) of what did not load says why and leaves the address out.
+  function printedText(message) {
+    const text = message.text();
+    if (message.args().length > 0) return text;
+    const { url } = message.location();
+    return url === "" || text.includes(url) ? text : `${text} (${url})`;
   }
 
   async function record(request, failed) {

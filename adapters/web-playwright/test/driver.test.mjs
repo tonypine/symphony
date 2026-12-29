@@ -163,7 +163,7 @@ test("the logs of a page that never yields are the lines it printed so far", asy
   const playwright = fakePlaywright();
   const driver = await driverWith(playwright);
   await driver.start({ target: { base_url: "http://127.0.0.1:4173" } });
-  playwright.listeners.console({ type: () => "log", text: () => "about to hang" });
+  playwright.listeners.console({ type: () => "log", text: () => "about to hang", args: () => [{}] });
 
   assert.deepEqual(await driver.logs(), { entries: [{ level: "info", text: "about to hang", source: "console" }] });
 });
