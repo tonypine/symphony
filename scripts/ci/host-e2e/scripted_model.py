@@ -28,9 +28,9 @@ of assistant messages already in its conversation, so a resumed session or a ret
 reply again. A request that offers no tools (Claude Code's own side requests: a title, a summary)
 is answered with a short text and takes no reply of the script. Past the script's end, the reply
 is a text that ends the turn. Every request is appended to the log as one JSON line (path, the
-number of its assistant messages, the text its own script was known by, the tool names it offered, the reply index it got, and whether
-the last tool result in its conversation was an error, such as a refused edit), for the job's
-assertions.
+number of its assistant messages, the text its own script was known by, the tool names it offered, the reply index it got, whether
+the last tool result in its conversation was an error, such as a refused edit, and what the CLI put
+after that result, such as a hook's text), for the job's assertions.
 """
 
 import argparse
@@ -75,6 +75,19 @@ def last_tool_result(request):
     """The text of the last tool result in a request's conversation (at most 300 characters), or None."""
     results = tool_results(request)
     return " ".join(text for text in texts(results[-1].get("content")) if text)[:300] if results else None
+
+
+def after_last_tool_result(request):
+    """The text that follows the last tool result in a request's conversation, or None without a tool result."""
+    said = None
+    for message in request.get("messages", []):
+        content = message.get("content")
+        for block in content if isinstance(content, list) else [content]:
+            if isinstance(block, dict) and block.get("type") == "tool_result":
+                said = []
+            elif said is not None:
+                said += texts(block)
+    return None if said is None else " ".join(text for text in said if text)
 
 
 def last_tool_error(request):
@@ -286,6 +299,7 @@ def make_handler(script, log_path, signals=None, own_scripts=None):
                 "last_tool_error": last_tool_error(request),
                 "cwd": working_directory(request),
                 "last_tool_result": last_tool_result(request),
+                "after_last_tool_result": after_last_tool_result(request),
             })
             blocks = hold(blocks, signals or ".")
             if not request.get("stream"):

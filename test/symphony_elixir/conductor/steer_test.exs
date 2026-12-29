@@ -56,6 +56,8 @@ defmodule SymphonyElixir.Conductor.SteerTest do
     assert Steer.take_guidance(ctx.run_id) == ""
     watch_on!()
     assert Steer.take_guidance(nil) == ""
+    # Longer than the taker can show: it waits for one that can.
+    assert Steer.take_guidance(ctx.run_id, 50) == ""
 
     assert Steer.take_guidance(ctx.run_id) =~ "<conductor_guidance>\nRead the build error before you change the code again.\n</conductor_guidance>"
     assert [%{payload: %{delivered: %{how: "tool_answer", at: _at}}}] = steers(ctx.issue_id)

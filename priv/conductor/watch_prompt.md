@@ -33,7 +33,7 @@ Write your answer as one JSON object and nothing else, with exactly these fields
 }
 
 The steer:
-- `next_turn` gives the run the message with the answer of the next Symphony tool it calls, or at the
+- `next_turn` gives the run the message with the answer of the next tool it calls, or at the
   top of its next agent turn, whichever comes first. `now` interrupts the turn the run is in and
   resumes the same conversation with your message; use it only when every minute the run goes on is
   wasted.

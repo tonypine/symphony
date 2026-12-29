@@ -8,7 +8,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
   alias SymphonyElixir.{AgentEnv, AgentMcp, AgentPython, AgentSandboxConfig, Config, McpServer, PathSafety, SSH}
   alias SymphonyElixir.{AgentPriority, AgentProcesses}
   alias SymphonyElixir.{AgentProviders, Infrastructure}
-  alias SymphonyElixir.ClaudeCode.{AppLaunchHook, GitHubCliHook, McpConfig, SavedOutputHook}
+  alias SymphonyElixir.ClaudeCode.{AppLaunchHook, GitHubCliHook, GuidanceHook, McpConfig, SavedOutputHook}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Config.Schema.Execution
   alias SymphonyElixir.Harnesses.{EventStream, ToolSession}
@@ -73,7 +73,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
              settings,
              mcp_session,
              {remote_socket_path, remote_shim_path},
-             Keyword.take(opts, [:read_only, :unlocked_paths, :sandbox, :builtin_tools])
+             Keyword.take(opts, [:read_only, :unlocked_paths, :sandbox, :builtin_tools, :take_guidance])
            ) do
       # Every turn of the session starts Claude with the profile chosen at dispatch, and with
       # the caller's `:extra_env` (a QA pass's own `CLAUDE_CODE_TMPDIR`) on the local host.
@@ -821,7 +821,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
       network_access
       |> build_claude_settings(allow_read_paths, allow_write_paths, deny_write_paths, session_opts)
       |> Map.put("hooks", Map.merge(AppLaunchHook.settings(settings_dir), GitHubCliHook.settings(settings_dir), fn _event, launch, cli -> launch ++ cli end))
-      |> update_in(["hooks"], &Map.merge(&1, saved_output_hooks))
+      |> update_in(["hooks"], &(&1 |> Map.merge(saved_output_hooks) |> Map.merge(guidance_hooks(session_opts))))
       |> without_host_sandbox(sandbox)
 
     settings_path = Path.join(settings_dir, "settings.json")
@@ -847,6 +847,9 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
       {:ok, %{settings_path: settings_path, mcp_config_path: mcp_config_path, plugin_dir: plugin_dir}}
     end
   end
+
+  # Only a session something may have guidance for asks for it.
+  defp guidance_hooks(session_opts), do: if(Keyword.get(session_opts, :take_guidance), do: GuidanceHook.settings(@symphony_mcp_server), else: %{})
 
   # In a host's sandbox the session reads its own folder, and with no built-in tool it reads no file at all.
   defp build_saved_output_hook(settings_dir, session_opts) do

@@ -1644,7 +1644,7 @@ defmodule SymphonyElixir.Runner.Walk do
           path_unlocks: context.path_unlocks,
           desktop_jobs: Keyword.get(context.e2e_tests_opts, :desktop_jobs),
           heavy_steps: heavy_steps(context, hold_turn_clock(owner, context.run_id)),
-          take_guidance: fn -> waiting_guidance(context) end
+          take_guidance: &waiting_guidance(context, &1)
         ),
         context.session_options
       )
@@ -1844,22 +1844,27 @@ defmodule SymphonyElixir.Runner.Walk do
   The Conductor's guidance that came since the run's last agent turn, taken off the queue, as the words the
   next turn's prompt opens with: a step of the walk's, or of a stepped QA pass (`SymphonyElixir.Runner.QaSteps`).
   Empty when none waits. A tool the agent calls in the meantime takes it with its answer (`SymphonyElixir.McpServer`).
+  Guidance of more than `longest` characters stays on the queue.
   """
-  @spec waiting_guidance(map()) :: String.t()
-  def waiting_guidance(context) do
-    case take_steers(context) do
-      [] -> ""
-      steers -> Steer.guidance(steers) <> "\n\n" <> passed_since_words(steers, context)
-    end
+  @spec waiting_guidance(map(), pos_integer() | :infinity) :: String.t()
+  def waiting_guidance(context, longest \\ :infinity) do
+    if context |> read_steers(&Steers.waiting/1) |> guidance_words(context) |> Steer.fits?(longest),
+      do: context |> take_steers() |> guidance_words(context),
+      else: ""
   end
 
+  defp take_steers(context), do: read_steers(context, &Steers.take/1)
+
   # A queue that is gone holds nothing: neither a run's end nor a tool's answer fails for it.
-  defp take_steers(context) do
+  defp read_steers(context, read) do
     case GenServer.whereis(context.steers) do
-      pid when is_pid(pid) -> Steers.take(pid)
+      pid when is_pid(pid) -> read.(pid)
       _gone -> []
     end
   end
+
+  defp guidance_words([], _context), do: ""
+  defp guidance_words(steers, context), do: Steer.guidance(steers) <> "\n\n" <> passed_since_words(steers, context)
 
   # Which failed steps the guidance answers that passed since, so the agent does not fix them again.
   defp passed_since_words(steers, context) do

@@ -1060,6 +1060,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       "code", _prompt, session, _turn_options ->
         send_line(context.control, %{type: "steer", text: "Keep the README to one line."})
         wait_for_steer(context.names.steers)
+        send(test, {:too_long, session.options[:take_guidance].(50)})
         for _call <- 1..2, do: send(test, {:tool_answer, call_tool!(session, mcp_server, "list_tests", %{"files" => ["README.md"]})})
         File.write!(Path.join(session.workspace, "README.md"), "one line\n")
         commit!(session.workspace, "change")
@@ -1070,6 +1071,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
     end
 
     assert context |> start_walk(script) |> Task.await(20_000) == {:done, :handed_off}
+    # Guidance longer than the taker can show stays for one that can.
+    assert_received {:too_long, ""}
     assert_received {:tool_answer, %{"content" => [_answer, %{"text" => guidance}]}}
     assert guidance =~ "Guidance from the Conductor"
     assert guidance =~ "<conductor_guidance>\nKeep the README to one line.\n</conductor_guidance>"
@@ -4387,7 +4390,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     @tag :real_claude
     @tag timeout: 120_000
-    test "in the installed Claude Code, its model scripted, each shell its agent may use refuses them", context do
+    test "in the installed Claude Code, its model scripted, each shell its agent may use refuses them, and a steer is read after a shell command", context do
       assert System.find_executable("claude"), "claude is not on PATH"
       bash = fn command -> %{"type" => "tool_use", "name" => "Bash", "input" => %{"command" => command, "description" => "Runs a command"}} end
       done = %{"type" => "step.completed", "payload" => %{"step_id" => "code", "mode" => "delegated", "title" => "code", "outcome" => "passed"}}
@@ -4405,10 +4408,12 @@ defmodule SymphonyElixir.Runner.WalkTest do
         ]
 
       script_file = Path.join(context.root, "replies.json")
-      File.write!(script_file, Jason.encode!(Enum.map(replies, &[&1])))
+      # The model holds its first reply until the steer waits, so the next tool to end is the shell.
+      [first | others] = Enum.map(replies, &[&1])
+      File.write!(script_file, Jason.encode!([[%{"type" => "wait", "signal" => "steered"} | first] | others]))
       requests = Path.join(context.root, "requests.jsonl")
       model = Path.expand("../../../scripts/ci/host-e2e/scripted_model.py", __DIR__)
-      port = Port.open({:spawn_executable, System.find_executable("python3")}, [:binary, args: ["-I", model, "--script", script_file, "--log", requests]])
+      port = Port.open({:spawn_executable, System.find_executable("python3")}, [:binary, args: ["-I", model, "--script", script_file, "--log", requests, "--signals", context.root]])
       {:os_pid, model_pid} = Port.info(port, :os_pid)
       on_exit(fn -> System.cmd("kill", [Integer.to_string(model_pid)]) end)
       assert_receive {^port, {:data, "scripted model listening on " <> url}}, 10_000
@@ -4417,7 +4422,16 @@ defmodule SymphonyElixir.Runner.WalkTest do
       spec = Map.merge(context.spec, %{"agent" => %{"base_url" => String.trim(url)}, "credentials" => ["ANTHROPIC_API_KEY"]})
       options = context |> walk_options(nil) |> Keyword.merge(harness: SymphonyElixir.ClaudeCode.AppServer, session_options: [])
 
-      assert Walk.run(spec, options) == {:done, :handed_off}
+      walk = Task.async(fn -> Walk.run(spec, options) end)
+      wait_for_file(Path.join(context.root, "waiting-steered"))
+      send_line(context.control, %{type: "steer", text: "Keep the README to one line."})
+      wait_for_steer(context.names.steers)
+      File.write!(Path.join(context.root, "steered"), "")
+      assert Task.await(walk, 110_000) == {:done, :handed_off}
+
+      # Read with the result of that first command, and of no other.
+      requests_after_tools = for line <- File.stream!(requests), %{"after_last_tool_result" => text} = request when is_binary(text) <- [Jason.decode!(line)], do: request
+      assert for(%{"reply" => reply, "after_last_tool_result" => text} <- requests_after_tools, text =~ "Keep the README to one line.", do: reply) == [1]
       assert refused_commands(ReportBuffer.journal(context.names.buffer)) == Enum.map(~w(plain bash-login bash zsh-login zsh), &"suite test #{&1}")
       assert File.read!(Path.join(context.root, "suite-ran")) == "build\ntest README.md\n"
       results = for line <- File.stream!(requests), %{"last_tool_result" => result} when is_binary(result) <- [Jason.decode!(line)], do: result
@@ -4727,6 +4741,14 @@ defmodule SymphonyElixir.Runner.WalkTest do
       Agent.get(steers, & &1) != [] -> :ok
       tries == 0 -> flunk("the steer never reached the runner's queue")
       true -> Process.sleep(10) && wait_for_steer(steers, tries - 1)
+    end
+  end
+
+  defp wait_for_file(path, tries \\ 3_000) do
+    cond do
+      File.exists?(path) -> :ok
+      tries == 0 -> flunk("#{path} was never written")
+      true -> Process.sleep(10) && wait_for_file(path, tries - 1)
     end
   end
 

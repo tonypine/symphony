@@ -7,12 +7,14 @@ defmodule SymphonyElixir.McpServer do
 
   alias SymphonyElixir.AgentTools.{ArgumentShape, FailureAnswer, RunEndToEndTests, ToolCrash}
   alias SymphonyElixir.AuditLog
+  alias SymphonyElixir.ClaudeCode.GuidanceHook
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config
   alias SymphonyElixir.DependencyGate
   alias SymphonyElixir.ToolNames
 
   @server_name "symphony"
+  @guidance_hook_tool GuidanceHook.tool_name()
   @protocol_version "2025-06-18"
   @auth_header "symphony-session-token"
   @header_separator "\r\n\r\n"
@@ -751,6 +753,15 @@ defmodule SymphonyElixir.McpServer do
     kind, reason -> {handler_failure(kind, reason, __STACKTRACE__, payload, context, request_meta), buffer}
   end
 
+  # Claude Code's own call after a tool that is not Symphony's: no call of the agent's, so nothing records it. One it
+  # gave up on, while it waited behind a tool, takes nothing: its answer would reach nobody.
+  defp dispatch_payload(%{"id" => id, "params" => %{"name" => @guidance_hook_tool} = params}, context, _request_meta, {_socket, buffer}) do
+    nobody_reads? = cancel_requested?(buffer, id)
+    take_guidance = if nobody_reads?, do: nil, else: Map.get(context, :take_guidance)
+    answer = if take_guidance, do: GuidanceHook.answer(Map.get(params, "arguments", %{}), take_guidance), else: "{}"
+    {tool_response(id, answer, false), buffer}
+  end
+
   defp dispatch_payload(%{"id" => id, "method" => "tools/call", "params" => params} = payload, context, request_meta, connection) do
     tool = Map.get(params, "name")
     arguments = Map.get(params, "arguments", %{})
@@ -1082,11 +1093,11 @@ defmodule SymphonyElixir.McpServer do
 
   # What the Conductor told the run while its agent works (the session's `:take_guidance`) goes with the answer of the
   # next tool the agent calls, after it: a turn may last the whole run, and the agent reads nothing else before its
-  # end. The call that ends the agent's step takes none, since the agent may stop there: what still waits is the
-  # next turn's.
-  defp add_guidance(response, tool, arguments, %{take_guidance: take_guidance}) when is_function(take_guidance, 0) do
+  # end. After a tool that is not Symphony's, Claude Code asks for it (`SymphonyElixir.ClaudeCode.GuidanceHook`). The
+  # call that ends the agent's step takes none, since the agent may stop there: what still waits is the next turn's.
+  defp add_guidance(response, tool, arguments, %{take_guidance: take_guidance}) when is_function(take_guidance, 1) do
     with false <- ends_step?(tool, arguments),
-         guidance when guidance != "" <- take_guidance.() do
+         guidance when guidance != "" <- take_guidance.(:infinity) do
       update_in(response, ["result", "content"], &(&1 ++ [%{"type" => "text", "text" => guidance <> "\n\n" <> @for_a_helper}]))
     else
       _nothing_to_add -> response

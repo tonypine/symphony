@@ -2,8 +2,9 @@ defmodule SymphonyElixir.Conductor.Steer do
   @moduledoc """
   How the Conductor's guidance reaches a running run (`SymphonyElixir.Conductor.Watch`).
 
-  A steer is queued on the run (`queue/2`) and delivered with the answer of the next Symphony tool its
-  agent calls (`take_guidance/1`, `SymphonyElixir.McpServer`), or at the top of the run's next agent turn,
+  A steer is queued on the run (`queue/2`) and delivered with the answer of the next tool its agent
+  calls, any tool on the Claude harness (`SymphonyElixir.ClaudeCode.GuidanceHook`) and one of Symphony's on
+  another (`take_guidance/2`, `SymphonyElixir.McpServer`), or at the top of the run's next agent turn,
   its next step's prompt or its next continuation turn (`turn_prompt/3`), whichever comes first, marked
   as guidance from the Conductor and wrapped as untrusted data. A steer asked for `now` also interrupts the agent turn
   the run is in (`interrupt/1`): the run registers each agent turn while it runs (`during_turn/2`),
@@ -245,11 +246,14 @@ defmodule SymphonyElixir.Conductor.Steer do
   The guidance waiting for the run `run_id`, as the answer of the tool its agent just called carries it
   (`SymphonyElixir.McpServer`), recorded as delivered; empty when none waits. Behind a steer that interrupts the
   turn all of it stays queued: the turn ends with that answer unread, and the turn after it opens with them.
+  Guidance of more than `longest` characters stays queued too.
   """
-  @spec take_guidance(String.t() | nil) :: String.t()
-  def take_guidance(run_id) do
+  @spec take_guidance(String.t() | nil, pos_integer() | :infinity) :: String.t()
+  def take_guidance(run_id, longest \\ :infinity) do
     with true <- is_binary(run_id) and enabled?(),
-         false <- Enum.any?(waiting(run_id), &Map.get(&1, :interrupts, false)),
+         waiting = waiting(run_id),
+         false <- Enum.any?(waiting, &Map.get(&1, :interrupts, false)),
+         true <- waiting |> guidance() |> fits?(longest),
          [_ | _] = steers <- take(run_id) do
       Enum.each(steers, &record(&1, run_id, %{how: "tool_answer", at: DateTime.to_iso8601(DateTime.utc_now())}))
       guidance(steers)
@@ -285,6 +289,11 @@ defmodule SymphonyElixir.Conductor.Steer do
     # A limit no steer reaches, however much its escaping adds: a cut would drop the checks at a plan's end.
     @guidance <> "\n" <> PromptSafety.linear_block(text, @guidance_tag, max(byte_size(text), 1) * 8)
   end
+
+  @doc "Whether `guidance` is no longer than `longest` characters."
+  @spec fits?(String.t(), pos_integer() | :infinity) :: boolean()
+  def fits?(_guidance, :infinity), do: true
+  def fits?(guidance, longest), do: String.length(guidance) <= longest
 
   @doc "Records `steer` on the run `run_id`'s ticket as a `conductor.steer`, with how it was `delivered` (nil: never)."
   @spec record(steer(), String.t(), map() | nil) :: :ok
