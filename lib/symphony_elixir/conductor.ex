@@ -2118,7 +2118,7 @@ defmodule SymphonyElixir.Conductor do
     refuse_waivers(answer, plan, issue, run_id)
     {route, filed} = answer |> route_taken(plan, issue, run_id) |> ticket_route(plan, issue, run_id, opts)
     record_instructions(answer, plan, issue, route, run_id)
-    prove(Map.get(answer, :prove, []), plan, issue, run_id)
+    prove(Map.get(answer, :prove, []), answer, plan, issue, run_id)
     record_items(Map.get(answer, :items, []), plan, issue, run_id)
     # The question goes first: the update's `question` block names the decision it opened.
     asked = ask_person(answer.ask_person, plan, issue, run_id)
@@ -2193,11 +2193,12 @@ defmodule SymphonyElixir.Conductor do
 
   # The checks the answer proves from a QA run's own record: each one the plan proves by QA or by
   # design and that is still open, resting on an event a QA run recorded, is recorded as
-  # `check.proved` on the head that event was recorded on; any other is dropped and logged. A
-  # waiver is never a proof.
-  defp prove([], _plan, _issue, _run_id), do: :ok
+  # `check.proved` on the head that event was recorded on; any other is dropped, logged and said on
+  # the ticket, except when the answer passes the final check: closing the ticket proves each check
+  # still open by its sub-tickets (`Tree.checked/3`). A waiver is never a proof.
+  defp prove([], _answer, _plan, _issue, _run_id), do: :ok
 
-  defp prove(proofs, plan, issue, run_id) do
+  defp prove(proofs, answer, plan, issue, run_id) do
     checks = TicketChecks.list(plan.issue_id)
     events = Facts.events(plan.issue_id)
 
@@ -2210,7 +2211,7 @@ defmodule SymphonyElixir.Conductor do
       else
         why ->
           Logger.warning("Conductor's proof of #{check_id} was dropped #{context(issue, plan)}: #{inspect(why)}")
-          not_carried(plan, run_id, "the proof of check #{check_id} was not recorded: #{proof_refusal(why)}")
+          say_proof_dropped(answer, plan, run_id, "the proof of check #{check_id} was not recorded: #{proof_refusal(why)}")
       end
     end
 
@@ -2231,6 +2232,9 @@ defmodule SymphonyElixir.Conductor do
         not_carried(plan, run_id, "the items for later runs were not recorded: #{FailureCause.describe(reason)}")
     end
   end
+
+  defp say_proof_dropped(%{done: true}, %{junction: @final_check}, _run_id, _why), do: :ok
+  defp say_proof_dropped(_answer, plan, run_id, why), do: not_carried(plan, run_id, why)
 
   defp proof_refusal({:not_open, _check_id}), do: "it is not an open check the plan proves by QA or against a design"
   defp proof_refusal({:not_qa_evidence, evidence}), do: "#{evidence} is not an event a QA run recorded"

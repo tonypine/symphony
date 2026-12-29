@@ -707,6 +707,24 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert details == "The final check passed on its sub-tickets MT-1, which ended Done."
     end
 
+    test "a proof the passing check rests on a sub-ticket's own record is not said to be refused: closing the ticket proves the check", ctx do
+      prove = [%{"check_id" => "c1", "evidence" => "an-event-of-MT-1", "details" => "MT-1's QA pass walked it."}]
+
+      log = capture_log(fn -> assert final(ctx, answered(%{"done" => true, "tree" => [], "prove" => prove})) == :ok end)
+
+      assert log =~ "Conductor's proof of c1 was dropped"
+      assert [%{id: "c1", state: :proved, proved_by: %{by: "sub_tickets"}}] = TicketChecks.list(ctx.issue_id)
+      refute Enum.any?(Facts.events(ctx.issue_id), &(&1.type == "note" and &1.payload.text =~ "did not carry out"))
+    end
+
+    test "a refused proof is said when the check does not pass", ctx do
+      prove = [%{"check_id" => "c1", "evidence" => "an-event-of-MT-1"}]
+
+      capture_log(fn -> assert final(ctx, answered(%{"done" => false, "tree" => [add("The docs")], "prove" => prove})) == :ok end)
+
+      assert Enum.any?(Facts.events(ctx.issue_id), &(&1.type == "note" and &1.payload.text =~ "the proof of check c1 was not recorded"))
+    end
+
     test "TP-1699: done closes the ticket when every sub-ticket's own record ended, whatever list an older build stored on the parent's record", ctx do
       stale = [%{id: "c1", identifier: "MT-1", state: "Todo"}, %{id: "c2", identifier: "MT-2", state: "Todo"}]
       :ok = RunStore.update_ticket_state(ctx.issue_id, %{sub_issues: stale})
