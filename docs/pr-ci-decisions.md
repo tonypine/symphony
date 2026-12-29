@@ -70,6 +70,14 @@ Rework with the checks named), and a move to Done that closes a ticket on its ow
 hand meanwhile leaves the ticket out of Done: R2 asks the person to waive the open checks and close
 it, or cancel it.
 
+The Conductor's turn holds the merge while it runs (R28a). As a QA or Code Review run carries a ticket
+into Merging, the Conductor looks at the result once more, and may ask the person or hold the merge;
+an answer to a message in Merging may too. The orchestrator publishes that turn before the run it
+follows is over, and the watcher reads the runs before the published turns, so it always finds one or
+the other at work and never merges in between. The turn's end has the watcher read the ticket at once.
+No turn runs, and the merge waits for none, while the Conductor is off, no provider can take its
+turn, or dispatch is paused; one that fails or that a restart cut off holds nothing.
+
 A changes verdict, a QA fail or a merge the plan holds (R9a) means the code is about to change, so no CI work is
 spent on that head. While one stands (`review` is `changes_requested`, or `merge_guard` is not `clear`, read in
 Rework), the CI rules (R17 to R23)
@@ -186,6 +194,7 @@ The flow decision: the first rule that matches decides what happens to the ticke
 | R26 | Rework | Not red, or a changes verdict or a QA fail stands on the head, or the plan holds its merge, whatever CI says (R17 to R23 stand back); not conflicting, no run | `dispatch` the rework run |
 | R27 | Code Review, QA | A clean PR, whatever CI says: CI runs beside the review and the QA pass and gates the merge. In QA, or on an approved head, not red on a failure (R20a to R22 come first). Not behind main with nothing ahead (the upkeep, U1, updates that one) | `dispatch` the reviewer or the QA agent; an approved head carries its approval on, with no second review |
 | R28 | Code Review, QA, Merging | The PR is behind main: in Code Review and QA with no PR ahead sharing its files and the upkeep (U1) due on this read, in Merging not red | a PR ahead shares its files: `wait` on `symphony`; otherwise `wait` on `symphony` while the upkeep (U1) updates the branch |
+| R28a | Merging | The Conductor works on the ticket: its look before the merge, or an answer to a message | `wait` on `agent` until its turn ends: it may ask the person or hold the merge |
 | R29 | Merging | Green (or no CI) and mergeable now | `merge_now`, the ticket closed out in the same step |
 | R30 | Merging | Auto-merge off, and checks running or branch protection still blocking | `arm` auto-merge |
 | R31 | Merging | Branch protection blocked the merge past the merge wait | `land_agent` |
@@ -225,6 +234,7 @@ Each fact a rule decides on, the values the table test enumerates, and when the 
 | `landing_timed_out` | `false`, `true` | `mergeable` is `blocked` |
 | `merge_guard` | `clear`, `open_checks`, `rewritten`, `held` | `phase` is `code_review` or `qa` or `ci_fix` or `merging` and `hold` is `none` and `run` is `none` and `pr` is `open` and `ci` is `green` and `mergeable` is `clean` or `dirty` |
 | `merge_guard` | `clear`, `held` | `phase` is `rework` and `hold` is `none` and `run` is `none` and `pr` is `open` and `mergeable` is `clean` |
+| `conductor_turn` | `none`, `active` | `phase` is `merging` and `hold` is `none` and `run` is `none` and `pr` is `open` and `merge_guard` is `clear` |
 
 ## Waits
 
@@ -243,7 +253,7 @@ and since when it stands.
 
 | Owner | Who acts next | The wait ends when |
 | --- | --- | --- |
-| `agent` | A run that is working, or the agent that opens the PR (R5, R8, R9) | The run ends, or the PR is opened |
+| `agent` | A run that is working, the Conductor at work on a ticket in Merging, or the agent that opens the PR (R5, R8, R9, R28a) | The run or the Conductor's turn ends, or the PR is opened |
 | `ci` | GitHub Actions running the head's checks, or the base branch's (R19, R19b, R23, R24, R32) | The checks report, or the base goes green |
 | `github` | GitHub itself: its rate limit, a mergeability it hasn't computed, branch protection (R1, R16, R33) | The limit resets, GitHub computes it, or the merge wait passes |
 | `person` | A person: a Needs Decision hold, a draft PR, a question the watcher asked, a job Symphony's runner failed that a person runs again themselves (R4, R6, R7, R10, R17, R18, R19a, R19c) | The decision is recorded, the PR is marked ready, or the job is run again |

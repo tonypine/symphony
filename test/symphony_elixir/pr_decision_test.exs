@@ -234,6 +234,29 @@ defmodule SymphonyElixir.PrDecisionTest do
     end
   end
 
+  describe "R28a: the Conductor works on the ticket in Merging" do
+    test "nothing merges or arms auto-merge while its turn runs, and the merge goes on once it ended" do
+      late = [ci: :pending, mergeable: :blocked, landing_timed_out: true]
+
+      for {rule, facts} <- [{"R29", []}, {"R30", [ci: :pending]}, {"R31", late}, {"R32", [ci: :pending, auto_merge: :armed]}] do
+        assert decide([phase: :merging] ++ facts).rule == rule, inspect(facts)
+        action = decide([phase: :merging, conductor_turn: :active] ++ facts)
+        assert %Action{rule: "R28a", kind: :wait, owner: :agent, clears_when: "its turn ends"} = action, inspect(facts)
+      end
+
+      assert %Action{reason: "The Conductor reads the ticket before PR #42 merges"} = decide(phase: :merging, conductor_turn: :active)
+    end
+
+    test "what comes before a merge goes on, and so does every other phase" do
+      merging = [phase: :merging, conductor_turn: :active]
+      assert decide(merging ++ [hold: :question]).rule == "R4"
+      assert decide(merging ++ [merge_guard: :held]).rule == "R9a"
+      assert decide(merging ++ [mergeable: :dirty]).rule == decide(phase: :merging, mergeable: :dirty).rule
+      assert decide(merging ++ [ci: :red]).rule == decide(phase: :merging, ci: :red).rule
+      assert decide(phase: :code_review, conductor_turn: :active).rule == decide(phase: :code_review).rule
+    end
+  end
+
   describe "R9a: the plan holds the merge (TP-1589)" do
     test "a plan rewritten after the code, a Conductor hold or an open check holds the merge from every phase it leads to" do
       for phase <- [:code_review, :qa, :ci_fix, :merging], guard <- [:open_checks, :rewritten, :held] do
@@ -312,7 +335,7 @@ defmodule SymphonyElixir.PrDecisionTest do
 
     test "rule ids are unique and each rule names its phases and a line for the docs" do
       assert Enum.uniq(@ids) == @ids
-      assert length(@ids) == 40
+      assert length(@ids) == 41
 
       for rule <- PrDecision.rules() do
         assert rule.phases != [] and rule.phases -- Facts.phases() == []

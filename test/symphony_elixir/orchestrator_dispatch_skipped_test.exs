@@ -18,7 +18,7 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
 
   alias SymphonyElixir.Conductor.{Message, Tree}
   alias SymphonyElixir.Config.{Cache, Schema}
-  alias SymphonyElixir.PrWatch.{Competitors, Sweep}
+  alias SymphonyElixir.PrWatch.{Competitors, Repo, Sweep}
   alias SymphonyElixir.RemoteRuns.HostRun
 
   @waiting "Waiting on sub-tickets"
@@ -949,6 +949,47 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
 
       changes = for %{payload: payload} <- TicketEvents.query(ticket.id, types: ["situation.changed"], limit: :all), do: payload.to
       assert changes == ["waiting_for_slot", "paused_by_rule", "working", "waiting_for_slot"]
+    end
+  end
+
+  describe "the Conductor's look before a merge" do
+    setup do
+      path = Workflow.symphony_file_path()
+      File.write!(path, File.read!(path) <> "conductor:\n  enabled: true\n")
+      Cache.clear()
+      on_exit(fn -> RunStore.clear() end)
+      # The orchestrator's own place: it publishes only from the process that owns the table.
+      :ets.new(:symphony_orchestrator_snapshot, [:named_table, :public])
+      # The PR watcher's own place, which is told when to read the ticket.
+      {:via, Registry, {registry, key}} = Repo.name("default")
+      {:ok, _pid} = Registry.register(registry, key, nil)
+      :ok
+    end
+
+    test "is published as the QA run that led to it ends, and its end has the PR watcher read the ticket" do
+      ticket = issue("look", "MA-91", "Merging")
+      tracked([ticket])
+      record!(ticket)
+      state = run(orchestrator_state(), ticket)
+      entry = Map.merge(state.running[ticket.id], %{run_id: "run-look", repo_key: "default", run_profile: %{kind: :qa, model: nil, effort: nil, provider: "anthropic"}})
+      {:ok, _event} = TicketEvents.record("default", ticket.id, "run.started", %{run_id: "run-look", run_kind: "qa", run_number: 1}, run_id: "run-look")
+
+      {:noreply, state} = Orchestrator.handle_info({:DOWN, entry.ref, :process, self(), :normal}, %{state | running: %{ticket.id => entry}})
+
+      assert [%{issue_id: "look", junction: "before_merge"}] = published_turns()
+      assert [{ref, %{kind: :tree_turn, junction: "before_merge"}}] = Map.to_list(state.tracker_tasks)
+      assert_receive {^ref, {:tracker_task_result, {:ok, :done}}}, 10_000
+      refute_received {:"$gen_cast", {:read_ticket, "look"}}
+
+      {:noreply, state} = Orchestrator.handle_info({ref, {:tracker_task_result, {:ok, :done}}}, state)
+      assert state.tracker_tasks == %{}
+      assert published_turns() == []
+      assert_received {:"$gen_cast", {:read_ticket, "look"}}
+    end
+
+    defp published_turns do
+      {:ok, %{snapshot: %{conductor_turns: turns}}} = Orchestrator.snapshot_cache_entry(self())
+      turns
     end
   end
 
