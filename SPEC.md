@@ -780,7 +780,7 @@ Symphony can't read, or a `split` that creates no sub-ticket, MUST go back to th
 to `Waiting on sub-tickets` while it has no sub-ticket or its split is half made, and one there with
 no sub-ticket and nothing merged MUST NOT close by itself; what Symphony refused or did not carry out of an answer reaches the next
 turn in its facts (`earlier_tries`): `docs/configuration.md`, The tree),
-`conductor.steer` (machine only: guidance the Conductor's watch gave a running run, under that run's
+`conductor.steer` (machine only: guidance the Conductor's watch, or Symphony itself, gave a running run, under that run's
 `run_id`, with its `text`, `when` it asked for it, `next_turn`, `now` or `stop`, the `trigger` that
 made it look, the `plan_version` a coding run works from once it read it (a steer that tells a run a new version MUST
 carry its summary and every check uncut, and its text whole or, when it is too long, the words that send the run to
@@ -4198,7 +4198,9 @@ the Needs Decision hold and the self-heal lane, GitHub calls through `AutoMerge`
 - The ticket's state record keeps the facts, the decision (rule, kind, reason, who a wait is on and
   what ends it), the actions applied in the stay, the attempts and what a `CI Fix` run's prompt
   reads (the red head's failure, the conflict), with the CI failure of a head QA is on or failed, which
-  the rework run of a QA fail is told. `/api/v1/state` lists them under each watched
+  the rework run of a QA fail is told. A failure the watcher learns of while a rework run works on that
+  head MUST be sent to the run (`conductor.steer`, `trigger` `ci_failed`), once per head and set of failed
+  checks. `/api/v1/state` lists them under each watched
   issue's `watch`. The ticket's CI label follows the facts.
 - Each poll also flags a silent wait: a watched ticket with no active run, no hold, no action the
   watcher applied on that poll, no decided run whose situation names a wait (a slot, a provider's
