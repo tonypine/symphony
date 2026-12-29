@@ -2822,7 +2822,9 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
         end
 
         # A run the Conductor may guide asks for its guidance after the tools that are not Symphony's.
-        for {opts, hooks} <- [{[], %{}}, {[take_guidance: fn _longest -> "" end, sandbox: :host_provided], GuidanceHook.settings("symphony")}] do
+        guided = [take_guidance: fn _longest -> "" end, sandbox: :host_provided]
+
+        for {opts, hooks} <- [{[], %{}}, {guided, GuidanceHook.settings("symphony")}] do
           {:ok, started} = AppServer.start_session(workspace, opts)
           contents = started.settings_path |> File.read!() |> Jason.decode!()
           assert Map.take(contents["hooks"], ["PostToolUse", "PostToolUseFailure"]) == hooks

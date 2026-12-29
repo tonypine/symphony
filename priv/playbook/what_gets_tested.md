@@ -4,7 +4,7 @@
 - **Where two parts meet** (an API, the database, files, another program): an integration test at that point.
 - **A user's story that only the real parts together prove**: a step in an existing end-to-end scenario. Add a new scenario only when none fits.
 - **A bug in one of the above**: the same kind of test, failing without the fix.
-- **A fact that shows only at real size or after minutes** (memory at today's data, a load): measure it once, in the run, and put the figures on the ticket and in the pull request. The test that stays proves the same thing small: it runs on every pull request from then on, so its file takes about a minute at most.
+- **A fact that shows only at real size or after minutes** (memory at today's data, a load): measure it once, in the run, with a script you do not commit, and put the figures on the ticket and in the pull request. The test that stays proves the same thing small: it runs on every pull request from then on, so its file takes about a minute at most.
 
 **Names.** Call each test only by its standard name, in plans, code, commits, PRs and notes. The names fall into categories, and they are not interchangeable:
 - **Scope, smallest to largest:** unit (one function or class, its dependencies replaced), integration (a few real parts together), contract (two services agree on an API's shape), component (one service or UI component whole, its outside dependencies replaced), end-to-end (the whole system through its real interfaces; UI end-to-end when it drives the interface).

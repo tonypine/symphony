@@ -755,12 +755,11 @@ defmodule SymphonyElixir.McpServer do
 
   # Claude Code's own call after a tool that is not Symphony's: no call of the agent's, so nothing records it. One it
   # gave up on, while it waited behind a tool, takes nothing: its answer would reach nobody.
-  defp dispatch_payload(%{"id" => id, "method" => "tools/call", "params" => %{"name" => @guidance_hook_tool} = params}, context, _request_meta, {_socket, buffer}) do
-    take_guidance = Map.get(context, :take_guidance)
-
-    if is_nil(take_guidance) or cancel_requested?(buffer, id),
-      do: {tool_response(id, "{}", false), buffer},
-      else: {tool_response(id, GuidanceHook.answer(Map.get(params, "arguments", %{}), take_guidance), false), buffer}
+  defp dispatch_payload(%{"id" => id, "params" => %{"name" => @guidance_hook_tool} = params}, context, _request_meta, {_socket, buffer}) do
+    nobody_reads? = cancel_requested?(buffer, id)
+    take_guidance = if nobody_reads?, do: nil, else: Map.get(context, :take_guidance)
+    answer = if take_guidance, do: GuidanceHook.answer(Map.get(params, "arguments", %{}), take_guidance), else: "{}"
+    {tool_response(id, answer, false), buffer}
   end
 
   defp dispatch_payload(%{"id" => id, "method" => "tools/call", "params" => params} = payload, context, request_meta, connection) do
@@ -1094,8 +1093,8 @@ defmodule SymphonyElixir.McpServer do
 
   # What the Conductor told the run while its agent works (the session's `:take_guidance`) goes with the answer of the
   # next tool the agent calls, after it: a turn may last the whole run, and the agent reads nothing else before its
-  # end. After a tool that is not Symphony's, Claude Code asks for it (`SymphonyElixir.ClaudeCode.GuidanceHook`). The call that ends the agent's step takes none, since the agent may stop there: what still waits is the
-  # next turn's.
+  # end. After a tool that is not Symphony's, Claude Code asks for it (`SymphonyElixir.ClaudeCode.GuidanceHook`). The
+  # call that ends the agent's step takes none, since the agent may stop there: what still waits is the next turn's.
   defp add_guidance(response, tool, arguments, %{take_guidance: take_guidance}) when is_function(take_guidance, 1) do
     with false <- ends_step?(tool, arguments),
          guidance when guidance != "" <- take_guidance.(:infinity) do
