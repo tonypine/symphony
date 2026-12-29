@@ -522,8 +522,8 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
 
       capture_log(fn ->
         send_retry(pid)
-        state = wait_for_state(pid, &Map.has_key?(&1.running, @issue_id))
-        run_id = state.running[@issue_id].run_id
+        run_id = started_run_id(pid)
+        state = :sys.get_state(pid)
 
         assert [_first_run, %{run_id: ^run_id}] = RunStore.list_ticket_events(@issue_id, types: ["run.started"])
         assert map_size(state.running) == 1
