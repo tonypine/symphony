@@ -4,9 +4,9 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
   @moduledoc """
   The `run_tests` agent tool: runs some of the repository's test files, or some tests of them, in the
-  run's workspace and returns what failed (`SymphonyElixir.TestRunner` and its adapters run them). When
-  something failed it also names the file that holds all its commands printed (`whole_output`), so a
-  runner whose results no reader understands, which gives the start and the end of its output, hides nothing.
+  run's workspace and returns what failed (`SymphonyElixir.TestRunner` and its adapters run them). It also
+  names the file that holds all its commands printed (`whole_output`), passed or failed, so what a test
+  prints can be read, and a runner whose results no reader understands hides nothing.
 
   `files` are plain paths relative to the workspace, or to a folder a part of the manifest owns (its
   product's, when the agent works in there): one that is no file of the workspace's root but is one in
@@ -330,7 +330,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
         files_without_result: whole.files_without_result ++ single.files_without_result,
         tests_without_result: single.tests_without_result,
         tests_run: single.tests_run,
-        failed_outputs: whole.failed_outputs ++ single.failed_outputs,
+        outputs: whole.outputs ++ single.outputs,
         duration_ms: whole.duration_ms + single.duration_ms
     }
   end
@@ -440,7 +440,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     else
       with {:ok, %{tests: tests}} <- TestRunner.tests_in(toolchain, file, workspace),
            [_file, name] = String.split(key, ": ", parts: 2),
-           %{} = test <- Enum.find(tests, &(key({file, &1}) == key)) || TestRunner.named_test(toolchain, file, name, tests) do
+           %{} = test <- Enum.find(tests, &(key({file, &1}) == key)) || TestRunner.declared_test(toolchain, file, name, tests, workspace) do
         TestRunner.pick_fault(toolchain, [{file, [test]}], opts) == nil
       else
         _not_declared -> false
@@ -553,22 +553,22 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   # Each named test as Symphony lists it in its file.
   defp picked_tests(named, toolchain, workspace) do
     Enum.reduce_while(named, {:ok, []}, fn {file, name}, {:ok, picked} ->
-      case picked_test(TestRunner.tests_in(toolchain, file, workspace), file, name, toolchain) do
+      case picked_test(TestRunner.tests_in(toolchain, file, workspace), file, name, {toolchain, workspace}) do
         {:ok, test} -> {:cont, {:ok, picked ++ [{file, test}]}}
         refused -> {:halt, refused}
       end
     end)
   end
 
-  defp picked_test({:ok, %{tests: tests} = read}, file, name, toolchain) do
-    case TestRunner.named_test(toolchain, file, name, tests) do
+  defp picked_test({:ok, %{tests: tests} = read}, file, name, {toolchain, workspace}) do
+    case TestRunner.declared_test(toolchain, file, name, tests, workspace) do
       nil -> refusal("unknown_test", "Symphony lists no test named #{inspect(name)} in #{file}. " <> names_listed(tests) <> left_out(read))
       test -> {:ok, test}
     end
   end
 
-  defp picked_test(:whole_file, file, _name, _toolchain), do: refusal("no_single_tests", "#{file} has no tests by name: its runner runs the whole file. Give it in `files`.")
-  defp picked_test(_unread, file, _name, _toolchain), do: refusal("no_single_tests", "Symphony could not read the tests of #{file}. Give it in `files` to run it whole.")
+  defp picked_test(:whole_file, file, _name, _where), do: refusal("no_single_tests", "#{file} has no tests by name: its runner runs the whole file. Give it in `files`.")
+  defp picked_test(_unread, file, _name, _where), do: refusal("no_single_tests", "Symphony could not read the tests of #{file}. Give it in `files` to run it whole.")
 
   defp names_listed([]), do: "It lists none there."
 
@@ -993,7 +993,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     |> put_when(outcome.not_built_here != [], "not_run_on_this_host", outcome.not_built_here)
     |> put_when(outcome.maybe_not_built != [], "not_counted_as_run", outcome.maybe_not_built)
     |> put_when(outcome.errors != [], "errors", Enum.map(outcome.errors, &error_json/1))
-    |> put_whole_output(TestRunner.whole_failed_output(outcome), call.context)
+    |> put_whole_output(TestRunner.whole_output(outcome), call.context)
   end
 
   defp put_whole_output(answer, nil, _context), do: answer

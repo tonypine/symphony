@@ -152,6 +152,13 @@ defmodule SymphonyElixir.TestRunner.Adapter do
   @callback named_test(name :: String.t(), [test()]) :: test() | nil
 
   @doc """
+  The test of the test file `source` that `name` names when none of its tests has that name as the file writes it: a title
+  made as the tests run, or one its reports join to its describes in a way `c:named_test/2` does not read. It is
+  named so that `c:pick/3` runs it alone; nil when the file declares none.
+  """
+  @callback declared_test(name :: String.t(), source :: String.t()) :: test() | nil
+
+  @doc """
   The tests that failed and then passed when the framework itself ran them again in the same command, each with
   why it failed. They count as passed (`c:read_results/1`).
   """
@@ -216,7 +223,7 @@ defmodule SymphonyElixir.TestRunner.Adapter do
   @callback reached(finished_command(), file :: String.t()) :: reached()
 
   @optional_callbacks test_commands: 0, pick: 3, failed_test: 3, test_of?: 3, tests_run: 1, reached: 2
-  @optional_callbacks report_environment: 1, reported_name: 1, named_test: 2, flaky_tests: 1
+  @optional_callbacks report_environment: 1, reported_name: 1, named_test: 2, declared_test: 2, flaky_tests: 1
   @optional_callbacks report_arguments: 1,
                       tests_in: 2,
                       built_source: 3,

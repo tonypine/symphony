@@ -62,7 +62,7 @@ defmodule SymphonyElixir.TestRunner.Playwright do
         {:ok, %{template: run, files: [file], names: :none, arguments: files ++ ["--grep=/^(?:#{titles})$/"]}}
 
       test ->
-        {:error, "the title of #{inspect(test.name)} is made as the tests run"}
+        {:error, "the title of #{inspect(test.name)} is made as the tests run, so it is several tests: name the one you want as the runner prints it"}
     end
   end
 

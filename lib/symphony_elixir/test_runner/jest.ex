@@ -29,6 +29,9 @@ defmodule SymphonyElixir.TestRunner.Jest do
   def named_test(name, tests), do: JavaScriptTests.named_test(name, tests)
 
   @impl true
+  def declared_test(name, source), do: JavaScriptTests.declared_test(source, name)
+
+  @impl true
   def failed_test(failure, _file, tests), do: JavaScriptTests.failed_test(failure, tests)
 
   @impl true

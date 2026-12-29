@@ -292,14 +292,15 @@ defmodule SymphonyElixir.QaPreCheckTest do
       builds = "builds what @mayor-profile/api exec vitest run test/env.test.ts imports first, in its `before` steps"
       runs = "runs test/manifest.test.ts when .symphony/manifest.yml changes"
 
-      for opts <- [[], [manifest: manifest]], name <- [builds, runs, "the manifest's wider test entries > " <> builds, "the manifest's wider test entries › " <> runs, ~s("#{runs}")] do
+      for opts <- [[], [manifest: manifest]],
+          name <- [builds, runs, "the manifest's wider test entries > " <> builds, "the manifest's wider test entries › " <> runs, "the manifest's wider test entries " <> runs, ~s("#{runs}")] do
         assert QaPreCheck.missing_test(%{file: file, name: name}, context.workspace, opts) == nil, name
         assert QaPreCheck.missing_test("#{file}: #{name}", context.workspace, opts) == nil, name
       end
 
       gone = &QaPreCheck.missing_test(%{file: &1, name: &2}, context.workspace, manifest: manifest)
       assert gone.(file, "tests what @mayor-profile/api imports") == "`tests what @mayor-profile/api imports` is not in `#{file}` (#{@tried})"
-      assert gone.(file, "another describe > " <> runs) =~ "is not in `#{file}`"
+      for separator <- [" > ", " "], do: assert(gone.(file, "another describe" <> separator <> runs) =~ "is not in `#{file}`")
       for other <- ["packages/images/test/latin1.test.ts", "test/symphony_elixir/check_test.exs"], do: assert(gone.(other, runs) =~ "is not in `#{other}`")
       assert QaPreCheck.missing_test("test/symphony_elixir/check_test.exs: #{runs}", context.workspace) =~ "is not in `test/symphony_elixir/check_test.exs`"
       # With no file named, no title of the checkout is read as a template.

@@ -75,6 +75,9 @@ const SHOWN_WITHIN_MS = 1_000;
 const CHANGES_POLL_MS = 25;
 // How long the images in the window have to load before a picture of them is taken.
 const IMAGES_LOAD_WITHIN_MS = 3_000;
+// A page may leave its images' decoding to the background (`decoding="async"`). Chromium then paints without the ones still
+// decoding at the size they are shown, loaded as they are, and a picture taken at that moment has empty places.
+const DRAW_WITH_IMAGES = "--disable-checker-imaging";
 // How long a context menu has to show its items after the right click.
 const MENU_WAIT_MS = 1_000;
 // How long Playwright waits for an element to be one it can act on: a sheet over it that fades out, a panel
@@ -256,7 +259,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
   async function launch() {
     try {
-      return await playwright.chromium.launch({ headless: true, ...launchOptions });
+      return await playwright.chromium.launch({ headless: true, ...launchOptions, args: [...(launchOptions.args ?? []), DRAW_WITH_IMAGES] });
     } catch (error) {
       // A host without Chromium's libraries, or without the browser build, is the host's fault.
       throw new AdapterError("environment_fault", `Chromium cannot start on this host: ${String(error?.message ?? error).trim()}`);

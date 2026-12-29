@@ -35,8 +35,8 @@ defmodule SymphonyElixir.TestRunner.JavaScriptTests do
   @each_placeholder ~S"%[%sdifjoOp#$]|\$(?:#|[A-Za-z_]\w*(?:\.\w+)*)"
   @template_value ~S"\$\{[^}]*\}"
 
-  # How a runner joins a describe and what is in it: Vitest prints ` > `, Jest ` › `.
-  @describe_separator ~r/\s*›\s*|\s+>\s+/u
+  # How a runner joins a describe and what is in it: Vitest prints ` > `, Jest ` › `, and the reports of both a space.
+  @describe_separator ~r/\s*›\s*|\s+>\s+|\s+/u
 
   @doc "The tests of the test file `source`, each named by its title as the file writes it; one whose title is computed says so."
   @spec read(String.t()) :: [Adapter.test()]
@@ -52,28 +52,48 @@ defmodule SymphonyElixir.TestRunner.JavaScriptTests do
 
   @doc """
   Whether the test file `source` declares the test or describe a runner prints as `name`: a title, alone or after
-  the describes it is in. Each placeholder in the title of a parameterized test (`it.each`, `describe.each`) or of a
-  template string stands for any text, its other text must be in `name`, and a title of placeholders alone names none.
+  the describes it is in, joined with the runner's separator or with spaces, as its reports join them. Each
+  placeholder in the title of a parameterized test (`it.each`, `describe.each`) or of a template string stands for any
+  text, its other text must be in `name`, and a title of placeholders alone names none.
   """
   @spec declares_test?(String.t(), String.t()) :: boolean()
   def declares_test?(source, name) do
-    {describes, tests} = source |> calls() |> Enum.split_with(fn {call, _title, _line} -> describe?(call) end)
-    describes = title_patterns(describes)
-    named?(name, describes, describes ++ title_patterns(tests))
+    {describes, tests} = patterns_in(source)
+    titled(name, describes, describes ++ tests) != nil
   end
 
-  # A value may hold the separator too, so the name is tried whole and then split at each one.
-  defp named?(name, describes, titles) do
-    any_match?(titles, name) or
-      Enum.any?(Regex.scan(@describe_separator, name, return: :index), fn [{offset, length}] ->
+  @doc """
+  The test of the test file `source` that a runner prints as `name` (`declares_test?/2`), named by its title as `name`
+  has it, the values of a parameterized one in place, so `pick/3` runs that one test; nil when the file declares none.
+  """
+  @spec declared_test(String.t(), String.t()) :: Adapter.test() | nil
+  def declared_test(source, name) do
+    {describes, tests} = patterns_in(source)
+    titled(name, describes, tests)
+  end
+
+  # The title in `name` that is one of `titles`: what follows the describes it opens with, else `name` whole. A value
+  # may hold a separator too, so `name` is split at each one.
+  defp titled(name, describes, titles) do
+    after_describes =
+      Enum.find_value(Regex.scan(@describe_separator, name, return: :index), fn [{offset, length}] ->
         inner = binary_part(name, offset + length, byte_size(name) - offset - length)
-        any_match?(describes, binary_part(name, 0, offset)) and named?(inner, describes, titles)
+        if titled_by(describes, binary_part(name, 0, offset)), do: titled(inner, describes, titles)
       end)
+
+    after_describes || titled_by(titles, name)
   end
 
-  defp any_match?(patterns, name), do: Enum.any?(patterns, &Regex.match?(&1, name))
+  defp titled_by(titles, name) do
+    Enum.find_value(titles, fn {pattern, line} -> if Regex.match?(pattern, name), do: %{name: name, line: line} end)
+  end
 
-  defp title_patterns(calls), do: for({call, title, _line} <- calls, quoted?(title), pattern = title_pattern(call, title), do: pattern)
+  defp patterns_in(source) do
+    {describes, tests} = source |> calls() |> Enum.split_with(fn {call, _title, _line} -> describe?(call) end)
+    {title_patterns(describes), title_patterns(tests)}
+  end
+
+  defp title_patterns(calls), do: for({call, title, line} <- calls, quoted?(title), pattern = title_pattern(call, title), do: {pattern, line})
 
   defp title_pattern(call, title) do
     text = unquoted(title)
@@ -129,7 +149,7 @@ defmodule SymphonyElixir.TestRunner.JavaScriptTests do
         {:ok, %{template: run, files: [file], names: :none, arguments: files ++ ["--testNamePattern=(?:^| )(?:#{titles})$"]}}
 
       test ->
-        {:error, "the title of #{inspect(test.name)} is made as the tests run"}
+        {:error, "the title of #{inspect(test.name)} is made as the tests run, so it is several tests: name the one you want as the runner prints it"}
     end
   end
 

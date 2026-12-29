@@ -108,7 +108,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert %{passed: 1, failed: 1, skipped: 1, duration_ms: 200, files: ["test/a_test.exs"], failed_files: ["test/a_test.exs"]} = payload
   end
 
-  test "a failure names the file that holds all its commands printed, and a pass names none", ctx do
+  test "a failure names the file that holds all its commands printed, and so does a pass", ctx do
     folder = Path.join(ctx.workspace, "agent-tmp")
     noise = Enum.map_join(1..300, "\n", &"compiling #{&1}")
     Process.put(:test_output, "** (CompileError) lib/app.ex:3\n#{noise}\nthe build stopped\n")
@@ -128,9 +128,10 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert %{command_errors: [_why, "** (CompileError) lib/app.ex:3" | kept]} = List.last(recorded())
     assert List.last(kept) == "the build stopped" and length(kept) == 18
 
-    ends!("3 tests, 0 failures\n", 0)
-    assert {true, passed} = call(%{"files" => ["test/b_test.exs"]}, session(ctx, agent_tmp_dir: folder))
-    refute Map.has_key?(passed, "whole_output")
+    # MA-129: a test that measures says so by what it prints, and it passed.
+    ends!("peak 317 MB\n3 tests, 0 failures\n", 0)
+    assert {true, %{"whole_output" => "The whole output is in " <> named}} = call(%{"files" => ["test/b_test.exs"]}, session(ctx, agent_tmp_dir: folder))
+    assert named |> String.trim_trailing(".") |> File.read!() == "$ mix test test/b_test.exs\npeak 317 MB\n3 tests, 0 failures\n\n"
 
     # With nowhere to write it, the answer is as it was.
     ends!("boom\n", 1)
@@ -891,6 +892,35 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [vitest]}]}
       session = session(ctx, manifest: manifest, test_command_runner: junit)
       assert {true, %{"passed" => 2, "ran_tests" => [%{"name" => "more"}], "tests_run" => ["more", "adds more"]}} = call(named(["more"], "web/a.test.js"), session)
+    end
+
+    # MA-77, MA-129: the names were refused, and the runs ran the whole file.
+    test "a Vitest test runs alone by the name its reports give it, a title made as the tests run too", ctx do
+      file = "web/rows.test.js"
+      write!(ctx.workspace, file)
+      File.write!(Path.join(ctx.workspace, file), ~S|describe("rows", () => { it("adds", f); for (const s of all) it(`${s}: kept`, f) })|)
+      vitest = %{"name" => "web", "test_files" => ["web/*.test.js"], "run" => "npx vitest run {files}", "tool" => "vitest", "source" => "s"}
+      test = self()
+
+      runner = fn command, _dir, _env, _timeout ->
+        send(test, {:ran, command})
+        {:ok, {"", 0}}
+      end
+
+      manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [vitest]}]}
+      run = session(ctx, manifest: manifest, test_command_runner: runner)
+
+      for {name, title} <- [{"rows adds", "adds"}, {"rows calcadas: kept", "calcadas: kept"}, {"rows > calcadas: kept", "calcadas: kept"}] do
+        assert {true, _answer} = call(named([name], file), run)
+        assert_received {:ran, command}
+        assert command =~ "--testNamePattern=(?:^| )(?:#{title})$", command
+        assert List.last(recorded()).tests == ["#{file}: #{title}"]
+      end
+
+      assert {false, %{"error" => %{"reason" => "unknown_test"}}} = call(named(["columns adds"], file), run)
+      # As the file writes it, the title is every test it makes.
+      assert {false, %{"error" => %{"reason" => "no_single_tests", "message" => message}}} = call(named(["${s}: kept"], file), run)
+      assert message =~ "name the one you want as the runner prints it"
     end
 
     test "a Playwright test runs alone by the name its failure gave, and a flaky one is named and fails a repeat", ctx do

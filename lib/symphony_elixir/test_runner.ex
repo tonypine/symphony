@@ -120,8 +120,8 @@ defmodule SymphonyElixir.TestRunner do
   (`maybe_not_built`, a build condition Symphony cannot tell: never among `ran`), and the tests that
   did not run, skipped or excluded (`not_run`, their files relative to the workspace; nil when some
   did not and their command does not name them), the tests that failed and passed when their runner itself ran
-  them again (`flaky`, counted as passed), and all that each command with a failure or an error
-  printed (`failed_outputs`, never cut: too long for a prompt or an event).
+  them again (`flaky`, counted as passed), and all that each command printed (`outputs`, never cut: too long
+  for a prompt or an event), with whether it had a failure or an error (`failed?`).
   """
   @type outcome :: %{
           counts: Adapter.counts() | nil,
@@ -139,11 +139,11 @@ defmodule SymphonyElixir.TestRunner do
           maybe_not_built: [String.t()],
           not_run: [Adapter.test_not_run()] | nil,
           flaky: [Adapter.failure()],
-          failed_outputs: [failed_output()]
+          outputs: [command_output()]
         }
 
-  @typedoc "A command with a failure or an error, as it ran, and the whole of what it printed."
-  @type failed_output :: %{command: String.t(), output: String.t()}
+  @typedoc "A command as it ran, the whole of what it printed, and whether it had a failure or an error."
+  @type command_output :: %{command: String.t(), output: String.t(), failed?: boolean()}
 
   @typedoc "Runs a shell command in a directory with an environment and a timeout, as `SymphonyElixir.Workspace.run_step_command/5`."
   @type command_runner :: (String.t(), Path.t(), map(), pos_integer() -> command_result())
@@ -361,6 +361,16 @@ defmodule SymphonyElixir.TestRunner do
   def named_test(%Toolchain{} = toolchain, file, name, tests) do
     adapter = adapter(runner_of(toolchain, file)["tool"])
     if exports?(adapter, :named_test, 2), do: adapter.named_test(name, tests), else: Enum.find(tests, &(&1.name == name))
+  end
+
+  @doc """
+  As `named_test/4`, or the test of the file in `workspace` whose name its runner makes as the tests run
+  (`c:SymphonyElixir.TestRunner.Adapter.declared_test/2`); nil when the file declares neither.
+  """
+  @spec declared_test(Toolchain.t(), String.t(), String.t(), [Adapter.test()], Path.t()) :: Adapter.test() | nil
+  def declared_test(%Toolchain{} = toolchain, file, name, tests, workspace) do
+    adapter = adapter(runner_of(toolchain, file)["tool"])
+    named_test(toolchain, file, name, tests) || (exports?(adapter, :declared_test, 2) && adapter.declared_test(name, File.read!(Path.join(workspace, file)))) || nil
   end
 
   @doc """
@@ -692,7 +702,7 @@ defmodule SymphonyElixir.TestRunner do
         outcome
         |> not_reached(result, command, finished, toolchain)
         |> say_stopped_for_memory(result, command)
-        |> keep_failed_output(command_line, printed(result))
+        |> keep_output(command_line, printed(result))
       else
         {:error, reason} ->
           unrun(command, reason, "")
@@ -701,10 +711,10 @@ defmodule SymphonyElixir.TestRunner do
           not_started(command, reason)
 
         {:failed_before, before, reason, output, :no_result} ->
-          command |> unrun(reason, output) |> keep_failed_output(before, output)
+          command |> unrun(reason, output) |> keep_output(before, output)
 
         {:failed_before, before, reason, output, status} ->
-          command |> failed_command(reason, {output, status}) |> keep_failed_output(before, output)
+          command |> failed_command(reason, {output, status}) |> keep_output(before, output)
       end
 
     report_path |> Path.rootname() |> Kernel.<>("*") |> Path.wildcard() |> Enum.each(&File.rm/1)
@@ -717,10 +727,10 @@ defmodule SymphonyElixir.TestRunner do
     if problem, do: {:not_started, problem}, else: :ok
   end
 
-  defp keep_failed_output(outcome, command_line, output) do
-    if output == "" or (outcome.errors == [] and outcome_failures(outcome) == []),
-      do: outcome,
-      else: %{outcome | failed_outputs: [%{command: command_line, output: String.replace_invalid(output)}]}
+  defp keep_output(outcome, command_line, output) do
+    failed? = outcome.errors != [] or outcome_failures(outcome) != []
+    printed = %{command: command_line, output: String.replace_invalid(output), failed?: failed?}
+    if output == "", do: outcome, else: %{outcome | outputs: [printed]}
   end
 
   defp printed({:ok, {output, _status}}), do: output
@@ -978,7 +988,7 @@ defmodule SymphonyElixir.TestRunner do
 
   # What a command that ended with `results` says, before what is particular to how it ended.
   defp ended(command, results) do
-    nothing = Map.new([:failed_files, :broken, :files_without_result, :tests_without_result, :tests_run, :errors, :notes, :not_run, :flaky, :failed_outputs], &{&1, []})
+    nothing = Map.new([:failed_files, :broken, :files_without_result, :tests_without_result, :tests_run, :errors, :notes, :not_run, :flaky, :outputs], &{&1, []})
     Map.merge(nothing, %{results: results, ran: command.tests -- command.maybe_not_built})
   end
 
@@ -1023,7 +1033,7 @@ defmodule SymphonyElixir.TestRunner do
       notes: Enum.flat_map(outcomes, & &1.notes),
       not_run: merge_not_run(Enum.map(outcomes, & &1.not_run)),
       flaky: Enum.flat_map(outcomes, & &1.flaky),
-      failed_outputs: Enum.flat_map(outcomes, & &1.failed_outputs)
+      outputs: Enum.flat_map(outcomes, & &1.outputs)
     }
   end
 
@@ -1077,8 +1087,14 @@ defmodule SymphonyElixir.TestRunner do
 
   @doc "All that the commands of `outcome` with a failure or an error printed, each after its `$ <command>` line; nil when they printed nothing."
   @spec whole_failed_output(outcome()) :: String.t() | nil
-  def whole_failed_output(%{failed_outputs: []}), do: nil
-  def whole_failed_output(%{failed_outputs: outputs}), do: Enum.map_join(outputs, "\n", &"$ #{&1.command}\n#{&1.output}\n")
+  def whole_failed_output(%{outputs: outputs}), do: outputs |> Enum.filter(& &1.failed?) |> join_outputs()
+
+  @doc "All that the commands of `outcome` printed, passed or failed, as `whole_failed_output/1` gives it."
+  @spec whole_output(outcome()) :: String.t() | nil
+  def whole_output(%{outputs: outputs}), do: join_outputs(outputs)
+
+  defp join_outputs([]), do: nil
+  defp join_outputs(outputs), do: Enum.map_join(outputs, "\n", &"$ #{&1.command}\n#{&1.output}\n")
 
   @doc """
   The lines of `output` that say something, colours and blank lines left out: at most #{@error_line_limit}, its first
