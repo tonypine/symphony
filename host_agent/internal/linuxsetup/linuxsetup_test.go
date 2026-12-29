@@ -67,6 +67,9 @@ func TestANewVMGetsItsUpdatesOnceThenDockerSysboxAndNoMachineID(t *testing.T) {
 	if err := v.setUp.Run(context.Background(), &progress); err != nil {
 		t.Fatal(err)
 	}
+	if said := progress.String(); !strings.HasPrefix(said, "started: the system's updates\ninstalled: every update, and automatic updates off\nstarted: Docker\n") {
+		t.Fatalf("progress\n%s", said)
+	}
 	at := 0
 	for _, want := range []string{"systemctl mask --now apt-daily.timer apt-daily-upgrade.timer", "dist-upgrade -y", "install -y docker.io docker-compose-v2", "systemctl enable --now docker", "sysbox-ce.deb"} {
 		next := strings.Index(v.calls()[at:], want)
