@@ -17,12 +17,6 @@ import (
 )
 
 const (
-	// memoryCurrent is what the sandbox holds of the host's memory, in bytes, and memoryStat what it is made of
-	// (cgroup v2).
-	memoryCurrent = "/sys/fs/cgroup/memory.current"
-	memoryStat    = "/sys/fs/cgroup/memory.stat"
-	// memoryMarginMB is what a run's app services keep to grow in over what they use.
-	memoryMarginMB = 512
 	// WorkSlice is the control group every sandbox of a host that shares its memory is in, with its app services, and the
 	// container of every GitHub job there: the system's own limit on them together (HoldTogether).
 	WorkSlice = "symphonyruns.slice"
@@ -31,30 +25,6 @@ const (
 	// one in WorkSlice.
 	workOOMScore = 500
 )
-
-// memoryUsedMB is what container (a ticket's sandbox, or an app service of it) uses of the host's memory, in MB, false when it can't be read. The files
-// it read and has not touched since (inactive_file) are not counted: the system drops them when memory is asked for.
-func memoryUsedMB(ctx context.Context, container string) (int, bool) {
-	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
-	defer cancel()
-	output, err := run(ctx, nil, nil, "exec", container, "cat", memoryCurrent, memoryStat)
-	if err != nil {
-		return 0, false
-	}
-	current, stat, _ := strings.Cut(string(output), "\n")
-	used, err := strconv.Atoi(strings.TrimSpace(current))
-	if err != nil {
-		return 0, false
-	}
-	for _, line := range strings.Split(stat, "\n") {
-		if bytes, found := strings.CutPrefix(line, "inactive_file "); found {
-			if droppable, err := strconv.Atoi(strings.TrimSpace(bytes)); err == nil {
-				used = max(used-droppable, 0)
-			}
-		}
-	}
-	return (used + 1<<20 - 1) >> 20, true
-}
 
 // GiveMemory is sandbox.SharedMemory.
 func (d *Driver) GiveMemory(ctx context.Context, box sandbox.Sandbox, memory sandbox.MemoryShare) error {

@@ -42,19 +42,12 @@ func (h memoryHolder) String() string {
 }
 
 // memoryRoom is the memory the host has for its work: roomMB for all of it, and reservedMB of it for each run and job.
-// With withGitHubJobs the jobs share it, and the reserves of keptForGitHub places are held back from the runs while no job
-// uses them. Without, it is of a Symphony from before that (sent with a run's spec): the runs' alone, those reserves
-// already out of it, and a job has a fixed limit of its own.
+// With withGitHubJobs the jobs share it. Without, it is of a Symphony from before that (sent with a run's spec): the runs'
+// alone, the reserves of the places kept for GitHub already out of it, and a job has a fixed limit of its own.
 type memoryRoom struct {
 	roomMB         int
 	reservedMB     int
-	keptForGitHub  int
 	withGitHubJobs bool
-}
-
-// leaveForMB is what of the room those at work may use while githubJobs jobs are among them, never less than one reserve.
-func (m memoryRoom) leaveForMB(githubJobs int) int {
-	return max(m.roomMB-max(m.keptForGitHub-githubJobs, 0)*m.reservedMB, m.reservedMB)
 }
 
 // memoryDivision is how the host's runs and GitHub jobs share the memory it has for them: each is guaranteed its reserve and
@@ -71,7 +64,7 @@ type memoryDivision struct {
 // findRoom is the room the memory is divided by now. divisionMu is held.
 func (r *Runs) findRoom() memoryRoom {
 	if limits := r.limits.Load(); limits != nil && limits.WorkRoomMB > 0 {
-		return memoryRoom{roomMB: limits.WorkRoomMB, reservedMB: limits.PlaceReserveMB, keptForGitHub: limits.KeptForGitHub, withGitHubJobs: true}
+		return memoryRoom{roomMB: limits.WorkRoomMB, reservedMB: limits.PlaceReserveMB, withGitHubJobs: true}
 	}
 	return r.division.fromSpec
 }
@@ -127,17 +120,18 @@ func (r *Runs) divide(ctx context.Context, driver sandbox.SharedMemory, arriving
 		r.shared.Store(nil)
 		return sandbox.MemoryShare{}, false
 	}
-	roomMB := room.leaveForMB(countGitHubJobs(among))
-	partMB := roomMB / len(among)
+	partMB := room.roomMB / len(among)
 	apart := r.listMemoryApart(ctx, driver, arriving, spec)
 	var shared *sandbox.WorkMemory
 	if together := len(among) - len(apart); together > 0 {
-		divided := sandbox.ShareRoom(roomMB-partMB*len(apart), room.reservedMB, together)
-		if usedMB, read := driver.UsedTogetherMB(); read && usedMB > divided.RoomMB {
-			// They used what a kept place's job left, and that job ended. The system would end one of them at once to hold them
-			// to less: they keep it until they gave it back, which each reading of the runs looks at.
-			divided.RoomMB = max(divided.RoomMB, room.roomMB-partMB*len(apart))
-			r.division.among = nil
+		divided := sandbox.ShareRoom(room.roomMB-partMB*len(apart), room.reservedMB, together)
+		if former := r.shared.Load(); former != nil && former.RoomMB > divided.RoomMB {
+			if usedMB, read := driver.UsedTogetherMB(); read && usedMB > divided.RoomMB {
+				// The room got smaller under them, as a site was given some of it. The system would end one of them at once to
+				// hold them to less: they keep what they had until they gave it back, which each reading of the runs looks at.
+				divided.RoomMB = former.RoomMB
+				r.division.among = nil
+			}
 		}
 		shared = &divided
 		if err := driver.HoldTogether(ctx, divided); err != nil {
@@ -173,16 +167,6 @@ func (r *Runs) giveMemory(ctx context.Context, driver sandbox.SharedMemory, hold
 		return r.GitHubJobs.GiveMemory(ctx, holder.key, memory)
 	}
 	return driver.GiveMemory(ctx, sandbox.Sandbox{Key: holder.key}, memory)
-}
-
-func countGitHubJobs(among []memoryHolder) int {
-	count := 0
-	for _, holder := range among {
-		if holder.isGitHubJob {
-			count++
-		}
-	}
-	return count
 }
 
 // listMemoryHolders are those room is divided for, arriving, if any, among them: the sandboxes in order, then the GitHub

@@ -26,13 +26,6 @@ func reservingSpec(t *testing.T) sandbox.Spec {
 	return spec
 }
 
-func (f fixture) memoryUse(t *testing.T, use string) {
-	t.Helper()
-	if err := os.WriteFile(filepath.Join(f.state, "memory-use"), []byte(use), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // beside is what one of two runs works by that may use mostMB.
 func beside(mostMB int) sandbox.MemoryShare {
 	return sandbox.MemoryShare{GuaranteedMB: 2048, MostMB: mostMB, SharedBy: 2}
@@ -55,7 +48,7 @@ func TestASandboxAndItsServicesAreGivenTheMostTheyMayUse(t *testing.T) {
 		t.Fatalf("updates %q", updates)
 	}
 
-	// With a service whose use can't be read, the service keeps its part and the sandbox has the rest; less than the guarantee is all guaranteed.
+	// A service is held to its part, and the sandbox still has the whole: what both use together is held to the room.
 	f.runService(t, "postgres", "postgres:16")
 	if err := f.driver.GiveMemory(ctx, box, beside(2048)); err != nil {
 		t.Fatal(err)
@@ -63,7 +56,7 @@ func TestASandboxAndItsServicesAreGivenTheMostTheyMayUse(t *testing.T) {
 	updates := f.linesStarting(t, "update ")
 	want := []string{
 		"update --cpus 0.5 --memory 512m --memory-swap 512m --memory-reservation 512m symphony-svc-formbricks-SY-1-postgres",
-		"update --cpus 5.5 --memory 1536m --memory-swap 1536m --memory-reservation 1536m symphony-sbx-formbricks-SY-1",
+		"update --cpus 5.5 --memory 2048m --memory-swap 2048m --memory-reservation 1536m symphony-sbx-formbricks-SY-1",
 	}
 	if len(updates) != 3 || updates[1] != want[0] || updates[2] != want[1] {
 		t.Fatalf("updates %q", updates)
@@ -109,34 +102,6 @@ func (f fixture) runService(t *testing.T, name, image string) {
 	}
 }
 
-// A run that may use 3,942 MB: its idle postgres and redis take what they use of it and room to grow, not their limits.
-func TestIdleServicesLeaveTheSandboxWhatTheyDoNotUse(t *testing.T) {
-	f := setup(t)
-	ctx := context.Background()
-	box, err := f.driver.Create(ctx, reservingSpec(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.runService(t, "postgres", "postgres:16")
-	f.runService(t, "redis", "redis:latest")
-	f.serviceMemoryUse(t, "postgres", 80)
-	f.serviceMemoryUse(t, "redis", 5)
-	f.memoryUse(t, "2147483648\ninactive_file 0\n")
-
-	f.heldAt(t, box, 3942, "3345m")
-
-	// Services near their limits hold them, and so do any whose growth would take more than the margin from what the
-	// host keeps free.
-	f.serviceMemoryUse(t, "postgres", 500)
-	f.serviceMemoryUse(t, "redis", 400)
-	f.heldAt(t, box, 3942, "2918m")
-	f.runService(t, "search", "redis:latest")
-	f.serviceMemoryUse(t, "postgres", 80)
-	f.serviceMemoryUse(t, "redis", 5)
-	f.serviceMemoryUse(t, "search", 5)
-	f.heldAt(t, box, 3942, "2918m")
-}
-
 func TestTheAgentSocketSaysWhatIsGuaranteedAndHowManyRunsShareTheMemory(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
@@ -151,26 +116,6 @@ func TestTheAgentSocketSaysWhatIsGuaranteedAndHowManyRunsShareTheMemory(t *testi
 	f.driver.agentServers[box.Key].ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, uisession.MemoryPath, nil))
 	if recorder.Code != http.StatusOK || recorder.Body.String() != "{\"going_runs\":2,\"guaranteed_mb\":2048}\n" {
 		t.Fatalf("answered %d %q", recorder.Code, recorder.Body.String())
-	}
-}
-
-// heldAt gives box mostMB at most beside one other run, and wants its container given sandboxMemory of it.
-func (f fixture) heldAt(t *testing.T, box sandbox.Sandbox, mostMB int, sandboxMemory string) {
-	t.Helper()
-	if err := f.driver.GiveMemory(context.Background(), box, beside(mostMB)); err != nil {
-		t.Fatal(err)
-	}
-	updates := f.linesStarting(t, "update ")
-	if last := updates[len(updates)-1]; !strings.Contains(last, " --memory "+sandboxMemory+" ") || !strings.HasSuffix(last, containerName(box.Key)) {
-		t.Fatalf("the sandbox was held with %q, want %s", last, sandboxMemory)
-	}
-}
-
-func (f fixture) serviceMemoryUse(t *testing.T, name string, usedMB int) {
-	t.Helper()
-	file := filepath.Join(f.state, "memory-use-"+serviceContainer("formbricks-SY-1", name))
-	if err := os.WriteFile(file, []byte(strconv.Itoa(usedMB<<20)+"\ninactive_file 0\n"), 0o644); err != nil {
-		t.Fatal(err)
 	}
 }
 

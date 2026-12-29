@@ -80,7 +80,7 @@ defmodule SymphonyElixir.Infrastructure.HostMemory do
   @doc """
   The memory the tickets' runs and the GitHub jobs on `host`, which works by `limits`, may use together beside `promises`,
   in MB: what the host has, less what is promised, what the system uses and the floor it keeps free. The host's agent
-  shares it between those that run at once, and holds back the reserve of each place kept for GitHub that no job uses.
+  shares it between those that run at once, all of it whatever how many they are.
   Nil before the host's agent reported its memory.
   """
   @spec work_room_mb(map(), VmLimits.t(), [promise()]) :: non_neg_integer() | nil

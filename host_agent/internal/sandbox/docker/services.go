@@ -248,9 +248,19 @@ func (s appServices) size(ctx context.Context, running []string, count int) (san
 		}
 	}
 	return share, s.limitSandbox(ctx, sandbox.Limits{
-		CPUs: s.limits.CPUs - share.CPUs*float64(count), MemoryMB: s.limits.MemoryMB - s.servicesHeldMB(ctx, running, count, share),
+		CPUs: s.limits.CPUs - share.CPUs*float64(count), MemoryMB: s.limits.MemoryMB - s.servicesHeldMB(count, share),
 		MemoryReservationMB: s.limits.MemoryReservationMB - share.MemoryReservationMB*count,
 	})
+}
+
+// servicesHeldMB is what of the slot's memory the sandbox leaves its count services, each held to share, in MB: their limits.
+// In WorkSlice it is nothing, as the slice's own limit holds them all: a sandbox held to less there is ended while the host
+// has memory for it.
+func (s appServices) servicesHeldMB(count int, share sandbox.Limits) int {
+	if s.limits.SharedBy > 0 && !s.ownMemory {
+		return 0
+	}
+	return share.MemoryMB * count
 }
 
 // resize holds the sandbox and the services it runs to the slot as it is now: the sandbox to all of it when it runs
@@ -265,26 +275,6 @@ func (s appServices) resize(ctx context.Context) error {
 	}
 	_, err = s.size(ctx, names, len(names))
 	return err
-}
-
-// servicesHeldMB is what of the slot's memory the sandbox leaves its count services together, in MB: what the ones that
-// run (named) use and memoryMarginMB to grow in, never more than their limits (share each). At most memoryMarginMB of
-// those limits is left out, so services that grow to them all the same take little of what the host keeps free. One
-// whose use can't be read counts its limit, and so does every one on a host that shares no memory, which keeps none free.
-func (s appServices) servicesHeldMB(ctx context.Context, running []string, count int, share sandbox.Limits) int {
-	limitsMB := share.MemoryMB * count
-	if s.limits.MemoryReservationMB <= 0 {
-		return limitsMB
-	}
-	usedMB := 0
-	for _, name := range running {
-		used, read := memoryUsedMB(ctx, serviceContainer(s.ticket, name))
-		if !read {
-			used = share.MemoryMB
-		}
-		usedMB += used
-	}
-	return min(limitsMB, max(usedMB+memoryMarginMB, limitsMB-memoryMarginMB))
 }
 
 // runningNames are the names of the ticket's service containers, in order.

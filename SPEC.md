@@ -6237,9 +6237,9 @@ which would take it for a Symphony out of reach and wait instead of reading the 
   `heavy_step.started`) and MUST NOT count against the step's, the tool's or the turn's time limit. A host whose agent
   gives no turns runs the step at once, and its `heavy_step.started` says why (`without_turn`).
 - The runs and the GitHub jobs of a Linux host with limits share the memory it has for them, by one rule. Each is guaranteed
-  its reserve, and may use whatever the others leave, what they do not use of their guarantees included. The reserve of a
-  place kept for GitHub is held back while no job uses it. None MUST be stopped for memory while the host has some for
-  them; once it has none, the run or job furthest above what is guaranteed to it is stopped, whole, and never one that is
+  its reserve, and may use whatever the others leave, what they do not use of their guarantees included: a run alone may use
+  all of it, the reserve of a place kept for GitHub and what its own app services do not use too. None MUST be stopped for
+  memory while the host has some for them, nor held to less than it already uses; once it has none, the run or job furthest above what is guaranteed to it is stopped, whole, and never one that is
   within it, a deployed site or the agent. A job stopped so runs again, as one whose runner broke. Symphony sends the memory they share with the
   host's limits (`work_room_mb`); a host whose agent or Symphony is from before that gives each job a fixed limit. A ticket's sandbox made before its host held the runs together MUST be kept,
   and until it is next made it has an even part of that memory of its own. The run's end MUST say that the host ran out, what the run used and what was
