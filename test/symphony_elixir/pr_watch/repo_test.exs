@@ -132,6 +132,19 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
     end
   end
 
+  # The PR reads, each slow enough that ticket 1's rework run starts before it answers.
+  defmodule RunStartingFetch do
+    alias SymphonyElixir.PrWatch.RepoTest.FakeFetch
+    alias SymphonyElixir.TicketEvents
+
+    def read(pr_url, opts) do
+      %{repo_key: repo_key} = RunStore.get_ticket_state("1")
+      :ok = RunStore.put_run(%{repo_key: repo_key, run_id: "run-1", issue_id: "1", status: "running"})
+      {:ok, _started} = TicketEvents.record(repo_key, "1", "run.started", %{run_id: "run-1", run_kind: "rework"}, run_id: "run-1")
+      FakeFetch.read(pr_url, opts)
+    end
+  end
+
   # The run store, reading the tickets' records and failing every other read and write the watcher makes.
   defmodule WriteFailingStore do
     alias SymphonyElixir.PrWatch.RepoTest.FailingStore
@@ -1897,6 +1910,21 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       Agent.update(published, fn _turns -> [] end)
       assert {:ok, _summary} = Repo.poll(pid)
       assert %{facts: %Facts{conductor_turn: :none}, decision: %{rule: "R29", kind: :merge_now}} = watch(repo_key, "1")
+    end
+
+    test "a rework run that starts while GitHub is read is at work: its red head gets no CI Fix beside it", %{repo_key: repo_key} do
+      hold = %{junction: "before_merge", text: "CI is red.", route: "hold"}
+      {:ok, _hold} = TicketEvents.record(repo_key, "1", "conductor.instructions", hold)
+      issues!([with_pr(repo_key, issue("1", "Rework"), 1)])
+      red = %{ci: :red, failing_check: "specs", failed_checks: [], check_names: ["specs"], new_test_failure: true}
+      reads!(%{pr_url(1) => {:ok, read_of(pr_url(1), red)}})
+
+      pid = start_repo!(repo_key, tracker: AskingTracker, github: DisarmingGitHub, fetch: RunStartingFetch)
+      assert {:ok, _summary} = Repo.poll(pid)
+
+      assert %{facts: %Facts{run: :active, merge_guard: :clear}, decision: decision} = watch(repo_key, "1")
+      assert %{rule: "R9", kind: :wait} = decision
+      refute_received {:moved, "1", _state}
     end
 
     test "in Merging an open check holds the merge, and so does a Conductor hold; a proved plan merges", %{repo_key: repo_key} do

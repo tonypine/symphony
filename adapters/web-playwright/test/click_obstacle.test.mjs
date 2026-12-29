@@ -310,6 +310,15 @@ test("the logs read right after an action hold every line it had the page and it
   }
 });
 
+test("the browser's own line of what did not load names its address, and the page's own lines stay as printed", async (t) => {
+  const picture = "http://pictures.invalid/bench.png";
+  const driver = await started(t, `<!doctype html><title>Picture</title><script>console.error("mine");</script><img src="${picture}" alt="">`);
+  assert.deepEqual((await driver.logs()).entries, [
+    { level: "error", text: "mine", source: "console" },
+    { level: "error", text: `Failed to load resource: net::ERR_NAME_NOT_RESOLVED (${picture})`, source: "console" },
+  ]);
+});
+
 test("typing without replace is refused where no text would land, and types into a field and into what takes keys", async (t) => {
   const driver = await started(t);
   const type = (target) => driver.type({ target, text: "b" });

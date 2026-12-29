@@ -547,9 +547,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
     with {:ok, settings} <- settings(state),
          {:ok, issues} <- watched_issues(state, settings) do
       records = ticket_states(state)
-      # The runs first: the orchestrator publishes the turn that follows a run before the run is over.
-      running = running_issue_ids(state)
-      running = {running, live_facts(state, now, settings)}
+      running = at_work(state, settings, now)
       reviews = review_records(state)
       watched = Enum.flat_map(issues, &watched(&1, settings, {records, reviews}, running, state))
       {reads, state} = reads(mode, in_scope(watched, scope), state, now, seen_source(scope))
@@ -677,6 +675,22 @@ defmodule SymphonyElixir.PrWatch.Repo do
   defp viewer_opts(nil), do: {:error, :linear_viewer_unknown}
   defp viewer_opts(viewer_id), do: {:ok, [assignee_ids: [viewer_id]]}
 
+  # What works on the tickets now: the runs first, since the orchestrator publishes the turn that follows a
+  # run before the run is over.
+  defp at_work(state, settings, now) do
+    running = running_issue_ids(state)
+    {running, live_facts(state, now, settings)}
+  end
+
+  # The reads and the tickets before this one took seconds in which a run or a Conductor turn may have started: it is
+  # at work. One that ended meanwhile may have moved the head past the one read: it still counts, and its end has the
+  # ticket read again.
+  defp with_work_begun(%{issue: %{id: issue_id}, ticket: ticket} = entry, state, settings, now) do
+    {running, live} = at_work(state, settings, now)
+    at_work = [run: run(running, issue_id), conductor_turn: conductor_turn(live, issue_id)]
+    %{entry | ticket: Map.merge(ticket, for({fact, :active} <- at_work, into: %{}, do: {fact, :active}))}
+  end
+
   defp watched(issue, settings, {records, reviews}, {running, live}, state) do
     phase = phase(issue.state, settings)
     record = Map.get(records, issue.id)
@@ -702,8 +716,8 @@ defmodule SymphonyElixir.PrWatch.Repo do
             phase: phase,
             origin: origin(record, settings),
             hold: hold(record),
-            run: if(MapSet.member?(running, issue.id), do: :active, else: :none),
-            conductor_turn: if(conductor_at_work?(live, issue.id), do: :active, else: :none),
+            run: run(running, issue.id),
+            conductor_turn: conductor_turn(live, issue.id),
             max_red_attempts: settings.ci.max_retries,
             ahead: [],
             competing: []
@@ -1036,7 +1050,10 @@ defmodule SymphonyElixir.PrWatch.Repo do
 
   # Writes the ticket's record and returns it.
   defp write(entry, read, {landing, ahead, competing}, {source, now}, state, settings) do
-    ticket = %{entry.ticket | ahead: ahead, competing: competing}
+    # The guard before what works on the ticket: a coding run that ends a hold as it starts is then found at work.
+    guard = merge_guard(entry)
+    entry = with_work_begun(entry, state, settings, now)
+    ticket = Map.merge(entry.ticket, %{ahead: ahead, competing: competing, merge_guard: guard})
     previous = previous_watch(entry)
     {source, read_at} = arrived(source, entry, previous, state, now)
 
@@ -1332,7 +1349,6 @@ defmodule SymphonyElixir.PrWatch.Repo do
       |> restart_conflicts(entry)
 
     head = read[:head_sha]
-    ticket = Map.put(ticket, :merge_guard, merge_guard(entry))
     # An approval carries to a new head only while the plan still stands behind the code it approved.
     carried? = ticket.merge_guard == :clear and approval_carried?(entry, ticket, prior, head, state)
     ticket = Map.merge(ticket, %{review_comments: review_comments(entry, read, settings, now), review: review(entry, head, carried?)})
@@ -2024,9 +2040,11 @@ defmodule SymphonyElixir.PrWatch.Repo do
     end
   end
 
+  defp run(running, issue_id), do: if(MapSet.member?(running, issue_id), do: :active, else: :none)
+
   # Whether the Conductor works on the ticket in a turn outside any run.
-  defp conductor_at_work?(nil, _issue_id), do: false
-  defp conductor_at_work?(live, issue_id), do: is_map_key(live.conductor_turns, issue_id)
+  defp conductor_turn(nil, _issue_id), do: :none
+  defp conductor_turn(live, issue_id), do: if(is_map_key(live.conductor_turns, issue_id), do: :active, else: :none)
 
   # Whether the ticket's situation names a wait (a slot, a provider's reserve, a build...), the fact
   # the silent-wait detector reads as a recorded wait.

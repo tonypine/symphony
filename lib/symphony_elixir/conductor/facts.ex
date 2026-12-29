@@ -15,7 +15,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       walk it), the newest brief, the person's decisions, notes and messages, and answers to
       questions;
     * `standing`: phase, coding attempt (the implementation and rework runs started), the pull
-      request and its head;
+      request with its head's `ci` as the watcher last read it, and its head;
     * `last_run`: the newest run that ended, other than the Conductor's own: its kind, model, exit,
       tokens, steps and their results (each step's `outcome` is its one word,
       `SymphonyElixir.TicketEvents.StepWord`: a QA check reads what it judged), the files it
@@ -1197,13 +1197,23 @@ defmodule SymphonyElixir.Conductor.Facts do
     %{
       phase: record.phase,
       attempt: Enum.count(events, &(&1.type == "run.started" and payload(&1, :run_kind) in @coding_kinds)),
-      pull_request: pull_request_facts(pull_request),
+      pull_request: pull_request_facts(pull_request, TicketState.pr_watch(record)),
       head: pull_request && Map.get(pull_request, :head_sha)
     }
   end
 
-  defp pull_request_facts(%{} = pull_request), do: %{number: Map.get(pull_request, :number), url: Map.get(pull_request, :url), state: Map.get(pull_request, :state)}
-  defp pull_request_facts(_none), do: nil
+  defp pull_request_facts(%{} = pull_request, watch) do
+    %{number: Map.get(pull_request, :number), url: Map.get(pull_request, :url), state: Map.get(pull_request, :state)}
+    |> Map.merge(ci_facts(watch, Map.get(pull_request, :head_sha)))
+  end
+
+  defp pull_request_facts(_none, _watch), do: nil
+
+  # The head's CI as the watcher decided on it; a head it has not read yet gives none.
+  defp ci_facts(%{head_sha: head, facts: %{ci: ci, failing_check: failing_check}}, head) when is_binary(head),
+    do: drop_nil(%{ci: Atom.to_string(ci), failing_check: if(ci == :red, do: failing_check)})
+
+  defp ci_facts(_watch, _head), do: %{}
 
   # The last run.
 
