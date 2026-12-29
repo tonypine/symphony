@@ -645,7 +645,7 @@ each marked `closed`, `partly` or `open`), and QA's its summary,
 steps and findings, all as typed fields, beside the open `details` of Symphony's own bookkeeping,
 which a verdict stored before them still reads from), `decision.requested`,
 `decision.recorded`, `decision.withdrawn` (legacy), `person.action` (`stop`, `move`, `unblock`,
-`restart`; `force` is legacy), `ticket.cancelled` (the Director's cancel, with its note, or Symphony's own of a ticket it filed and no longer needs, with why), `ticket.moved` (the
+`restart`; `force` is legacy), `ticket.cancelled` (the Director's cancel, with its note, the Conductor's of a sub-ticket of its ticket, or Symphony's own of a ticket it filed and no longer needs, with why), `ticket.moved` (the
 Director's free move into any phase, with its note, or the Conductor's own move of its ticket made
 through it, whose actor is the Conductor's turn and whose note is its reason), `step.started` and `step.completed` (the step
 model below), `evidence`, `tests.ran` (a run's test result as data: how many `passed` and
