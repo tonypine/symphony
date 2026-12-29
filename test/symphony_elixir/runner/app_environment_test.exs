@@ -303,7 +303,9 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
 
     test "a record whose runner is gone is swept, even a group that ignores TERM; one whose runner lives elsewhere, and an unreadable one, are kept", context do
       File.mkdir_p!(context.records)
-      group = start_group("trap '' TERM; sleep 300")
+      group = start_group("trap '' TERM; echo trapped; sleep 300")
+      # TERM sent before the trap stands ends the group at once, and nothing waits for it.
+      assert_receive {_port, {:data, "trapped" <> _rest}}, 10_000
       write_record(context, group, %{"owner" => dead_os_pid(), "keeper" => "<0.1.0>"})
       write_record(context, 424_242, %{"owner" => "1", "keeper" => "<0.1.0>"})
       File.write!(Path.join(context.records, "garbage.json"), "not json")
