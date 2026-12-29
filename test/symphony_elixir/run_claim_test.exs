@@ -41,7 +41,8 @@ defmodule SymphonyElixir.RunClaimTest do
   end
 
   test "a claim Linear can't take now stands on the record, so the run starts" do
-    Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, {:linear_rate_limited, 1_791_000_030_000}})
+    rate_limited = {:error, {:linear_rate_limited, 1_791_000_030_000}}
+    Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, rate_limited)
 
     capture_log(fn -> assert {:ok, %Issue{state: "In Progress"}} = RunClaim.ensure_in_progress(issue(), []) end)
 

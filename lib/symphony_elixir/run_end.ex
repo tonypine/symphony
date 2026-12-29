@@ -824,7 +824,9 @@ defmodule SymphonyElixir.RunEnd do
     repo_key = run_repo_key(issue, run_context.opts)
     target = CiFix.return_state(repo_key, issue_id, origin, head, settings)
 
-    case TransitionGuard.perform(issue_id, :ci_fix_mechanical, %{target: target, settings: settings, repo_key: repo_key}) do
+    ctx = %{target: target, settings: settings, repo_key: repo_key}
+
+    case TransitionGuard.perform(issue_id, :ci_fix_mechanical, ctx) do
       :ok ->
         # A repair that pushed a new head re-binds Code Review's approval to it, so the ticket is not
         # reviewed a second time; QA's pass is the QA state's to carry (`CiFix.return_state/5`).
