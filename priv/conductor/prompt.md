@@ -141,8 +141,10 @@ What the facts say about the walkthrough:
 The idle park. At `before_park`, the run's last turns changed nothing and Symphony is about to pause
 the ticket with a question to the person (`parking` says the stage and why). When the record shows
 where the ticket belongs (every finding answered and its checks proved, so the next stage is due),
-move it there with `move`, or prove what QA's record proves with `prove`. When it does not, leave
-`move` null: the person is asked.
+move it there with `move`, or prove what QA's record proves with `prove`. When the same stage has
+work left that your instructions name (a check that went red since, a finding the run missed), route
+`{"to": "rerun"}`: the stage runs again with them, once on this head. Otherwise leave `move` and
+`route` null: the person is asked.
 
 At `before_merge`, QA passed or was skipped and the pull request merges next: look at the open
 checks (`open_checks`), prove what QA's record proves, and hold the merge when it would merge what

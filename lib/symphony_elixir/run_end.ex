@@ -1088,9 +1088,9 @@ defmodule SymphonyElixir.RunEnd do
   end
 
   # Before the park asks the person, the Conductor gets a turn (`Conductor.before_park/4`,
-  # `opts[:park_conductor]`): one that moved the ticket, or asked the person itself, routed it, so
-  # the ticket is not paused and the park asks nothing. One that did not route it (no move, a move
-  # the guard refused, a failed turn, the Conductor off) leaves the park as it was. One turn per
+  # `opts[:park_conductor]`): one that moved the ticket, asked the person itself or has the stage run
+  # again routed it, so the ticket is not paused and the park asks nothing. One that did not route it (no
+  # move, a move the guard refused, a failed turn, the Conductor off) leaves the park as it was. One turn per
   # park: a ticket that idles again on the same head after it is parked with the question.
   # A remote run that made progress is never parked: it waits on GitHub instead (`decide_after_remote_run/3`).
   defp park_idle_run(%Issue{} = issue, %{parkable: false} = run_context) do
@@ -1100,7 +1100,7 @@ defmodule SymphonyElixir.RunEnd do
 
   defp park_idle_run(%Issue{} = issue, run_context) do
     case conduct_before_park(issue, run_context) do
-      routed when routed in [:moved, :held] ->
+      routed when routed in [:moved, :held, :again] ->
         Logger.info("Not parking #{issue_context(issue)}: the Conductor's turn before the park routed it")
         forget_rework_base(issue, run_context.opts)
         :ok

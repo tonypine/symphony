@@ -738,11 +738,17 @@ defmodule SymphonyElixir.PhaseSteps do
   # With no manifest, a step that runs the manifest's commands has none to run.
   defp skip_reason(step, context) do
     cond do
-      reason = manifest_skip_reason(step, context) -> reason
+      reason = manifest_skip_reason(step, context) -> passed_in_failed_check_reason(step, context) || reason
       commands(step, context) == [Phases.e2e_tests_command()] -> EndToEndTests.skip_reason(context)
       true -> nil
     end
   end
+
+  defp passed_in_failed_check_reason(%ListStep{tier: :changed} = step, %{manifest: %RepoManifest{}} = context) do
+    if context.changes.existing != files_for(step, context), do: "the test files the branch changes passed in the failed-check step, on this commit"
+  end
+
+  defp passed_in_failed_check_reason(_step, _context), do: nil
 
   defp manifest_skip_reason(%ListStep{} = step, %{manifest: %RepoManifest{} = manifest} = context),
     do: StepList.skip_reason(step, manifest, files_for(step, context), manifest_opts(step, context))
@@ -761,7 +767,40 @@ defmodule SymphonyElixir.PhaseSteps do
   defp files_for(%ListStep{tier: :related}, %{conflicted_files: [_ | _] = files}), do: files
   defp files_for(%ListStep{tier: :related}, %{changed_since_pass: %{files: files}}), do: files
   defp files_for(%ListStep{tier: :changed}, %{conflicted_files: [_ | _] = files, changes: changes}), do: Enum.uniq(changes.existing ++ files)
+  defp files_for(%ListStep{tier: :changed}, context), do: context.changes.existing -- passed_as_failed_check(context)
   defp files_for(_step, context), do: context.changes.existing
+
+  # The changed test files the run's failed-check step ran and passed on this very commit, by their own names or with
+  # all the tests of their runner.
+  defp passed_as_failed_check(context) do
+    with head when is_binary(head) <- clean_head(context),
+         %{payload: %{outcome: "passed", signal_details: %{} = details}} <- failed_check_end(head, context) do
+      passed = TicketContext.with_atom_keys(details)
+      files = Map.get(passed, :passed_test_files, [])
+      runners = Map.get(passed, :passed_test_runners, [])
+      Enum.filter(context.changes.existing, &(&1 in files or (runners != [] and runner_name(&1, context) in runners)))
+    else
+      _none -> []
+    end
+  end
+
+  defp failed_check_end(head, context) do
+    context
+    |> step_events()
+    |> Enum.filter(&(&1.type == "step.completed" and &1.payload.step_id == "failed_check" and &1.run_id == Map.get(context, :run_id)))
+    |> Enum.max_by(&event_order/1, fn -> nil end)
+    |> case do
+      %{head_sha: ^head} = ended -> ended
+      _none_or_another_commit -> nil
+    end
+  end
+
+  defp runner_name(file, context) do
+    case context |> toolchain() |> TestRunner.entry_of(file) do
+      %{"name" => name} -> name
+      nil -> nil
+    end
+  end
 
   @test_steps ~w(tests_last_failures tests_changed tests_related tests_wider)
 
@@ -869,7 +908,7 @@ defmodule SymphonyElixir.PhaseSteps do
 
     case result do
       {:ok, {text, 0}} ->
-        run_commands(rest, context, env, deadline_ms, [output, text], Map.merge(passed, Map.take(details, [:reason, :plan_version])))
+        run_commands(rest, context, env, deadline_ms, [output, text], Map.merge(passed, Map.take(details, [:reason, :plan_version, :signal_details])))
 
       {:ask, text, request} ->
         {{:ask, request}, [output, text], details}
@@ -919,22 +958,22 @@ defmodule SymphonyElixir.PhaseSteps do
       command == Phases.findings_command() -> read_findings(context)
       command == Phases.checks_command() -> read_checks(context)
       command == Phases.e2e_tests_command() -> Map.get(context, :e2e_tests, &EndToEndTests.run/3).(context, timeout_ms, &runner(context).(&1, env, &2))
-      command == Phases.failed_check_command() -> FailedCheck.run(context, timeout_ms, &runner(context).(&1, env, &2), &run_test_runner(&1, context, env, &2))
+      command == Phases.failed_check_command() -> FailedCheck.run(context, timeout_ms, &runner(context).(&1, env, &2), &run_test_runner(&1, &2, context, env, &3))
       builtin = Map.get(Map.get(context, :builtins, %{}), command) -> builtin.(context)
       true -> runner(context).(command, env, timeout_ms)
     end
   end
 
-  # All the tests of the manifest's test runner `name` that the workspace holds, for the failed-check step
-  # (`t:FailedCheck.run_test_runner/0`).
-  defp run_test_runner(name, context, env, timeout_ms) do
+  # The `files` of the manifest's test runner `name`, or all its tests that the workspace holds, for the
+  # failed-check step (`t:FailedCheck.run_test_runner/0`).
+  defp run_test_runner(name, files, context, env, timeout_ms) do
     toolchain = toolchain(context)
     only_runner = %{toolchain | tests: Enum.filter(toolchain.tests, &(&1["name"] == name))}
     deadline_ms = System.monotonic_time(:millisecond) + timeout_ms
     opts = [start_services: Map.get(context, :start_test_services)] ++ box_opts(nil, context, env, deadline_ms)
 
-    with {:ok, listed} <- git(~w(ls-files --cached --others --exclude-standard -z), context),
-         {:ok, outcome} <- TestRunner.run(only_runner, :changed, String.split(listed, <<0>>, trim: true), opts) do
+    with {:ok, files} <- runner_files(files, context),
+         {:ok, outcome} <- TestRunner.run(only_runner, :changed, files, opts) do
       case tests_result(outcome) do
         {:passed, report, details} -> {:passed, report <> Map.get(details, :reason, "")}
         {:failed, report, details} -> {:failed, report, details}
@@ -945,6 +984,12 @@ defmodule SymphonyElixir.PhaseSteps do
       {:error, said} -> {:no_result, "", "git could not list the test files: #{said}"}
     end
   end
+
+  defp runner_files(:all, context) do
+    with {:ok, listed} <- git(~w(ls-files --cached --others --exclude-standard -z), context), do: {:ok, String.split(listed, <<0>>, trim: true)}
+  end
+
+  defp runner_files(files, _context), do: {:ok, files}
 
   # The manifest's commands of a box step, each run from its entry's directory through the step's
   # runner, which runs in the workspace, within the step's timeout for all of them. A finding or a

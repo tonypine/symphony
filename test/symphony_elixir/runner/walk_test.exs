@@ -274,8 +274,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
       ends = step_ends(context)
       assert for({"failed_check", outcome, _reason} <- ends, do: outcome) == ["failed", "passed"]
       assert for({id, "skipped", "a CI Fix run tests only what failed on GitHub" <> _rest} <- ends, do: id) == ~w(tests_related tests_wider)
-      # The gallery failed, passed on the fix, then ran with the changed tests, which hold every file the branch adds.
-      assert File.read!(context.ran) == "gallery\ngallery\ngallery\nunit\n"
+      # The gallery failed, then passed on the fix: the changed tests, on that same commit, run only the unit's file.
+      assert File.read!(context.ran) == "gallery\ngallery\nunit\n"
     end
 
     # The branch and the base branch each change `src/conflicted.txt`; the branch alone changes `src/mine.txt`. The

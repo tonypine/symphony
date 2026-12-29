@@ -3215,8 +3215,8 @@ conductor:
   check from the pass's own record (`prove`), and what it says is missing becomes the reason of the
   move to Rework, whose rework run then meets no second turn. Whenever the Conductor is on, a turn
   also runs before the idle park asks the person (`before_park`, not a configured junction): one
-  that moves the ticket on keeps it from being paused, and the park asks only when the turn did
-  not route it. `sub_ticket_ended` (a sub-ticket of a
+  that moves the ticket on, or has its stage run again with its instructions (`rerun`), keeps it from being
+  paused, and the park asks only when the turn did not route it. `sub_ticket_ended` (a sub-ticket of a
   groomed ticket reached Done or Canceled while others are open) and `final_check` (the last one
   ended) run on the parent, on a poll, outside any dispatch (**The tree**, below). `message` (a
   person sent a message on a groomed ticket) runs as the message is written, outside any dispatch:
@@ -4203,7 +4203,9 @@ failing output says so.
 The `failed_check` step is the CI Fix run's (TP-1555):
 it runs again, on the run's new commit, what failed on GitHub, so a fix is seen to pass before it is pushed.
 When the repository's manifest names test runners for the check (`ci[].test_runners`, matched by the check's
-name), it runs all their tests, with their `before` steps and services, as the test steps do:
+name), it runs, with their `before` steps and services, as the test steps do, the test files the check's job names as failed.
+It runs all their tests when the job names none, names a test without its file, or names a file that is gone or is not one of
+theirs. CI runs the rest on the pushed head, and the Changed tests step does not run again what passed here on the same commit:
 
 ```yaml
 ci:

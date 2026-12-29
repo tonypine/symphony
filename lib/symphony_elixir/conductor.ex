@@ -578,10 +578,11 @@ defmodule SymphonyElixir.Conductor do
 
   @typedoc """
   What a gate's turn answered (`before_merge_held/3`, `before_park/4`): it moved the ticket
-  (`:moved`), asked the person or held it (`:held`), or neither, with the instructions it wrote
+  (`:moved`), asked the person or held it (`:held`), had its stage run again (`:again`, only before a park),
+  or none of these, with the instructions it wrote
   (`{:none, text}`, nil when none, the Conductor is off or the turn failed).
   """
-  @type gate_turn :: :moved | :held | {:none, String.t() | nil}
+  @type gate_turn :: :moved | :held | :again | {:none, String.t() | nil}
 
   @doc """
   The `before_merge` turn of a QA pass the merge gate holds: the pass ended `pass`, but checks of
@@ -602,8 +603,8 @@ defmodule SymphonyElixir.Conductor do
   The turn before the idle park asks the person (`SymphonyElixir.RunEnd`): the run changed nothing,
   or its end waited on GitHub past its hour, and the ticket is about to be paused with a question. Its facts say so
   (`parking`: the stage and why), with the checks and their proofs and the last runs; its answer may
-  move the ticket through the same guarded path as any turn's move, prove a check from QA's own
-  record, or leave it, and the park then asks. One turn per park: none runs when a turn at this
+  move the ticket through the same guarded path as any turn's move, have the stage run again with its
+  instructions (`rerun`), prove a check from QA's own record, or leave it, and the park then asks. One turn per park: none runs when a turn at this
   junction already ran on the same head since the ticket last entered its stage, so a ticket the
   Conductor routed that idles again is parked with the question. It runs whenever the Conductor is
   on (`before_park` is not a configured junction); `{:none, nil}` when it is off, no provider can
@@ -652,6 +653,7 @@ defmodule SymphonyElixir.Conductor do
     case exclusive(issue_id, :wait, fn -> conduct(plan, issue, opts) end) do
       {:ok, {:moved, _route}} -> :moved
       {:ok, {:held, _route}} -> :held
+      {:ok, {:again, _route}} -> :again
       {:ok, {_ok, _route}} -> {:none, instructions_since(issue_id, plan.junction, since)}
     end
   rescue
@@ -2398,6 +2400,9 @@ defmodule SymphonyElixir.Conductor do
     if state == @rework, do: not_carried(plan, run_id, "the route `rework` was not taken: the ticket is in Rework already"), else: route
   end
 
+  # Before a park no run of the stage starts by itself: the route starts it (`rerouted/6`).
+  defp route_taken(%{route: %{to: "rerun"} = route}, %{junction: @before_park}, _issue, _run_id), do: route
+
   defp route_taken(%{route: %{to: to}}, plan, _issue, run_id),
     do: not_carried(plan, run_id, "the route `#{to}` was not taken: no QA pass waits to run again, and the stage's next run starts anyway")
 
@@ -2425,6 +2430,12 @@ defmodule SymphonyElixir.Conductor do
         not_carried(plan, run_id, "the route `rework` was refused: #{inspect(why)}")
         held
     end
+  end
+
+  # The run that ends keeps the ticket from being parked (`SymphonyElixir.RunEnd`), and its stage runs again.
+  defp rerouted(%{to: "rerun"}, :ok, %{junction: @before_park} = plan, issue, run_id, _opts) do
+    Logger.info("Conductor has the stage run again #{context(issue, plan)} run_id=#{run_id} junction=#{plan.junction}")
+    :again
   end
 
   defp rerouted(_route, held, _plan, _issue, _run_id, _opts), do: held
