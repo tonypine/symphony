@@ -22,7 +22,8 @@ defmodule SymphonyElixir.AgentEnv do
 
   `SSL_CERT_FILE` and `HEX_CACERTS_PATH` pass through too: a remote run's macOS sandbox cannot
   reach securityd, so OTP's `:public_key.cacerts_get/0` finds no root certificate there, and the
-  host agent names the system's bundle in them for Mix, Hex and OpenSSL's tools. `GIT_SSL_CAINFO`
+  host agent names the system's bundle in them for Mix, Hex and OpenSSL's tools. A local agent on
+  macOS that has no `SSL_CERT_FILE` gets one (`SymphonyElixir.AgentRootCertificates`). `GIT_SSL_CAINFO`
   passes through for the agent's own git: when Symphony serves hosts under its own authority, the
   host agent names that bundle in it, the only file Apple's git reads roots from. And
   `NODE_EXTRA_CA_CERTS` for the agent's CLI, a Node program: the model's endpoint may be served
@@ -48,6 +49,8 @@ defmodule SymphonyElixir.AgentEnv do
   A local agent in a Gradle project also gets its own Gradle daemon registry in
   its workspace (see `gradle_env/1`).
   """
+
+  alias SymphonyElixir.AgentRootCertificates
 
   @agent_runtime_env "SYMPHONY_AGENT_RUNTIME"
   @agent_runtime_env_value "1"
@@ -169,14 +172,17 @@ defmodule SymphonyElixir.AgentEnv do
   Builds the env list from the current process environment.
   """
   @spec build() :: [{charlist(), charlist() | false}]
-  def build, do: build(System.get_env())
+  def build, do: build_with(%{})
 
   @doc """
   Builds the env list from the current process environment plus explicit safe
   runtime overrides.
   """
   @spec build_with(%{optional(String.t()) => String.t()}) :: [{charlist(), charlist() | false}]
-  def build_with(extra_env) when is_map(extra_env), do: build(System.get_env(), extra_env)
+  def build_with(extra_env) when is_map(extra_env) do
+    host_env = System.get_env()
+    host_env |> Map.merge(AgentRootCertificates.env(host_env)) |> build(extra_env)
+  end
 
   @doc """
   Builds the env list from an explicit env map.
