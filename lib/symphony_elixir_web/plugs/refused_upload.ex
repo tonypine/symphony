@@ -32,16 +32,16 @@ defmodule SymphonyElixirWeb.Plugs.RefusedUpload do
 
   # The server answers with the request as it was before this read, and would take the connection's next request for
   # the rest of this one's body: a connection a body was dropped on ends with its answer.
+  # A sender that goes away meanwhile ends the request in the server.
   defp receive_unread(conn) do
     case Conn.read_body(conn, length: @read_bytes) do
       {:ok, "", conn} -> conn
-      received -> conn |> receive_rest(received, TransferLimits.body_max_bytes()) |> Conn.put_resp_header("connection", "close")
+      received -> received |> receive_rest(TransferLimits.body_max_bytes()) |> Conn.put_resp_header("connection", "close")
     end
   end
 
-  defp receive_rest(_conn, {:more, data, conn}, left) when byte_size(data) < left,
-    do: receive_rest(conn, Conn.read_body(conn, length: @read_bytes), left - byte_size(data))
+  defp receive_rest({:more, data, conn}, left) when byte_size(data) < left,
+    do: conn |> Conn.read_body(length: @read_bytes) |> receive_rest(left - byte_size(data))
 
-  defp receive_rest(_conn, {_status, _data, conn}, _left), do: conn
-  defp receive_rest(conn, {:error, _sender_gone}, _left), do: conn
+  defp receive_rest({_status, _data, conn}, _left), do: conn
 end

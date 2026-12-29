@@ -4,6 +4,7 @@ defmodule SymphonyElixirWeb.Plugs.RefusedUploadTest do
   import Plug.Test
 
   alias SymphonyElixirWeb.Endpoint
+  alias SymphonyElixirWeb.Plugs.RefusedUpload
 
   @upload_bytes 20_000_000
 
@@ -31,6 +32,19 @@ defmodule SymphonyElixirWeb.Plugs.RefusedUploadTest do
       :ok = :gen_tcp.send(socket, "GET /run-api/run-1/path_unlocks HTTP/1.1\r\nhost: localhost\r\n\r\n")
       assert {:ok, "HTTP/1.1 401" <> _rest} = :gen_tcp.recv(socket, 0, 5_000)
     end
+  end
+
+  test "a sender that goes away in the middle of a refused upload leaves the server answering others" do
+    assert RefusedUpload.init([]) == []
+    server = start_supervised!({Bandit, plug: Endpoint, port: 0, ip: :loopback, startup_log: false})
+    {:ok, {_ip, port}} = ThousandIsland.listener_info(server)
+
+    {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
+    head = "PUT /run-api/run-1/none HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/octet-stream\r\ncontent-length: #{@upload_bytes}\r\n\r\n"
+    :ok = :gen_tcp.send(socket, [head, :binary.copy("0", 3_000_000)])
+    :ok = :gen_tcp.close(socket)
+
+    assert upload(port, "/run-api/run-1/none") =~ "HTTP/1.1 404"
   end
 
   test "no more is received than one request may carry, an HTTP/2 answer waits for nothing, nor does another path's" do
