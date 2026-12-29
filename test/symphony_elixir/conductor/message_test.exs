@@ -631,7 +631,7 @@ defmodule SymphonyElixir.Conductor.MessageTest do
       assert turn.(rewrite, running: working.(:implementation)) == :ok
       refute_receive {CommandStream, :command, _command}
       assert length(events(ctx.issue_id, "conductor.steer")) == 5
-      assert Enum.any?(status_notes(ctx.issue_id), &(&1 =~ "`steer` was not delivered: run #{run_id} has ended on its host"))
+      assert Enum.any?(status_notes(ctx.issue_id), &(&1 =~ "`steer` was not delivered: run #{run_id} is on no host now"))
       assert TicketJourney.outdated(ctx.issue_id) == :rewritten
 
       # A run that writes no code gets no plan, and neither does a ticket with no run.
