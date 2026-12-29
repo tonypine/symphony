@@ -1,6 +1,8 @@
 defmodule SymphonyElixir.ProviderUsageTest do
   use ExUnit.Case, async: false
 
+  import SymphonyElixir.TestSupport, only: [eventually: 1]
+
   import ExUnit.CaptureLog
 
   alias SymphonyElixir.ProviderUsage
@@ -105,8 +107,7 @@ defmodule SymphonyElixir.ProviderUsageTest do
     subscriber = spawn(fn -> ProviderUsage.subscribe(server) end)
     ref = Process.monitor(subscriber)
     assert_receive {:DOWN, ^ref, :process, ^subscriber, _reason}
-    :sys.get_state(server)
-    assert map_size(:sys.get_state(server).subscribers) == 1
+    assert eventually(fn -> map_size(:sys.get_state(server).subscribers) == 1 end)
   end
 
   test "an ask that carries a subscriber subscribes it first, once, so a reader that restarted still answers it" do

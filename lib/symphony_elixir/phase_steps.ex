@@ -1214,7 +1214,7 @@ defmodule SymphonyElixir.PhaseSteps do
   # (`SymphonyElixir.TicketJourney.outdated/1`).
   defp read_checks(context) do
     version = sink(context).plan_version(context)
-    # Read before the checks too: one waived in between is then no longer open, and never taken for one nobody asked about.
+    # Read before the checks too: one waived in between is then no longer open, never one nobody asked about.
     requests = Map.new(sink(context).waiver_requests(context), &{&1.check_id, &1})
 
     case searched(sink(context).unproved_checks(context), context) ++ failed_proofs(context) do
