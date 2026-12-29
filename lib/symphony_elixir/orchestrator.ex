@@ -4652,8 +4652,10 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   # The ticket whose turn it is, by issue id, among the pass's `ordered` candidates: the first one in
-  # progress, running through an ancestor's slot, free to start, or held only by a wait on a
-  # dependency or its sub-tickets (`SymphonyElixir.Dispatch.Slots.waits_in_slot?/1`). A ticket a
+  # progress, running through an ancestor's slot, free to start, held only by a wait on a
+  # dependency or its sub-tickets (`SymphonyElixir.Dispatch.Slots.waits_in_slot?/1`), or held only
+  # until its hosts have room (`SymphonyElixir.Dispatch.HostHold.ends_by_itself?/1`): no ticket below
+  # it takes the slot to wait in. A ticket a
   # rule, a pause or anything else holds is passed over: it is not its turn. So is a ticket that has
   # not started and waits on a dependency that needs a slot to run (`yields_slot?/2`): the dependency
   # goes first, through the slot it would have taken (TP-1635). Nil when none is.
@@ -4673,8 +4675,9 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp head_id(%Issue{id: issue_id}, nil, _state), do: issue_id
 
-  defp head_id(%Issue{id: issue_id} = issue, gate, state) do
-    if Slots.waits_in_slot?(gate) and is_nil(taken_gate(issue, state)) and not yields_slot?(state, issue), do: issue_id
+  defp head_id(%Issue{id: issue_id} = issue, {_reason, _rule, hold} = gate, state) do
+    waits_in_slot? = Slots.waits_in_slot?(gate) and is_nil(taken_gate(issue, state)) and not yields_slot?(state, issue)
+    if waits_in_slot? or HostHold.ends_by_itself?(hold), do: issue_id
   end
 
   # Whether a ticket that has not started (still in Todo: its work begins with the move to In

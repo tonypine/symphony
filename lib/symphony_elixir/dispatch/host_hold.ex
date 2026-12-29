@@ -56,6 +56,15 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   @spec gates() :: [gate()]
   def gates, do: @gates
 
+  @doc """
+  Whether `gate` ends with no one's action: a host has room again, has its new size or its new agent, or
+  Symphony has built the runner. A ticket it holds keeps its turn in the queue
+  (`SymphonyElixir.Dispatch.Slots`).
+  """
+  @spec ends_by_itself?(term()) :: boolean()
+  def ends_by_itself?(gate),
+    do: gate in [:no_free_slot, :place_kept_for_github, :low_memory, :mac_full, :mac_place_for_github, :host_updating, :host_resizing, :runner_building]
+
   @type gate ::
           :no_clone
           | :clone_missing

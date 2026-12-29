@@ -5164,6 +5164,8 @@ Which ticket a free slot goes to:
   dependency (its own or a sibling under the same epic) goes first through that slot. With nothing
   running and a ticket that can start in the queue, the free slot goes to it. Any other ticket that
   cannot start takes no slot.
+  A ticket held only until its hosts have room (every host full, low on memory, updating, or its
+  runner still building) keeps its turn: a ticket below it that waits on a dependency takes no slot.
 - Nothing a ticket waited before gives it precedence. A retry that comes due (or is sent on when a
   pause lifts) on a ticket that holds no slot starts at once only when no candidate of the last
   cycle is ahead of it in the queue; otherwise it waits for a slot with its attempt and asks for a
