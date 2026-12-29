@@ -122,18 +122,18 @@ defmodule SymphonyElixir.TestRunner.JavaScriptRunnersTest do
     end
   end
 
-  test "a test is named by the runner's full name too, its describes and its title joined with spaces, the longest title first" do
-    tests = JavaScriptTests.read(~s|describe("/mcp (Postgres)", () => { it("adds", () => {}); it("a row adds", () => {}) })|)
-    assert [adds, row_adds] = tests
+  test "a test is found by the full name of the runner's reports: its describes and its title, joined with spaces" do
+    source = ~s|describe("/mcp (Postgres)", () => { it("adds", () => {}); it("a row adds", () => {}) })|
 
     for adapter <- [Vitest, Jest] do
-      assert adapter.named_test("/mcp (Postgres) adds", tests) == adds
-      assert adapter.named_test("/mcp (Postgres) a row adds", tests) == row_adds
-      assert adapter.named_test("/mcp (Postgres) readds", tests) == nil
+      assert adapter.declared_test("/mcp (Postgres) adds", source) == %{name: "adds", line: 1}
+      assert adapter.declared_test("/mcp (Postgres) a row adds", source) == %{name: "a row adds", line: 1}
+      # Only after the describes the file has: a name that merely ends as a title does is another test's.
+      for name <- ["the user adds", "/mcp (Postgres) readds", "/mcp (Postgres)"], do: assert(adapter.declared_test(name, source) == nil, name)
     end
   end
 
-  test "a test whose title is made as the tests run is named by what the runner prints of it, and runs by that" do
+  test "a test whose title is made as the tests run is found by what the runner prints of it, and runs alone by that" do
     source = """
     describe("every reader's fixtures", () => {
       for (const slug of slugs) it(`${slug}: the same rows`, () => {})
@@ -142,26 +142,16 @@ defmodule SymphonyElixir.TestRunner.JavaScriptRunnersTest do
     })
     """
 
-    tests = JavaScriptTests.read(source)
-
     for adapter <- [Vitest, Jest] do
-      for {name, run} <- [
-            {"calcadas (a): the same rows", "calcadas (a): the same rows"},
-            {"every reader's fixtures > calcadas: the same rows", "calcadas: the same rows"},
-            {"every reader's fixtures calcadas: the same rows", "every reader's fixtures calcadas: the same rows"}
-          ] do
-        assert %{name: ^run, line: 2} = test = adapter.named_test(name, tests)
-        refute test[:computed]
-      end
+      for name <- ["calcadas (a): the same rows", "every reader's fixtures > calcadas (a): the same rows", "every reader's fixtures calcadas (a): the same rows"],
+          do: assert(adapter.declared_test(name, source) == %{name: "calcadas (a): the same rows", line: 2}, name)
 
-      assert %{name: "bus keeps 3 rows", line: 3} = adapter.named_test("every reader's fixtures › bus keeps 3 rows", tests)
-      # The title as the file writes it is every one of its tests: it names no one of them.
-      assert %{computed: true} = adapter.named_test("${slug}: the same rows", tests)
-      for name <- ["calcadas: other rows", "every reader's fixtures > calcadas"], do: assert(adapter.named_test(name, tests) == nil, name)
+      assert adapter.declared_test("every reader's fixtures › bus keeps 3 rows", source) == %{name: "bus keeps 3 rows", line: 3}
+      for name <- ["calcadas: other rows", "every reader's fixtures > calcadas"], do: assert(adapter.declared_test(name, source) == nil, name)
     end
 
     assert {:ok, %{arguments: ["a.test.ts", "--testNamePattern=(?:^| )(?:calcadas \\(a\\): the same rows)$"]}} =
-             JavaScriptTests.pick(%{"run" => "vitest run"}, "a.test.ts", [JavaScriptTests.named_test("calcadas (a): the same rows", tests)])
+             JavaScriptTests.pick(%{"run" => "vitest run"}, "a.test.ts", [JavaScriptTests.declared_test(source, "calcadas (a): the same rows")])
   end
 
   test "Vitest writes a JUnit report", %{workspace: workspace} do

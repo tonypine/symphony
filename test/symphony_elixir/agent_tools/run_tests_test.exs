@@ -893,6 +893,35 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       assert {true, %{"passed" => 2, "ran_tests" => [%{"name" => "more"}], "tests_run" => ["more", "adds more"]}} = call(named(["more"], "web/a.test.js"), session)
     end
 
+    # MA-77, MA-129: the names were refused, and the runs ran the whole file.
+    test "a Vitest test runs alone by the name its reports give it, a title made as the tests run too", ctx do
+      file = "web/rows.test.js"
+      write!(ctx.workspace, file)
+      File.write!(Path.join(ctx.workspace, file), ~S|describe("rows", () => { it("adds", f); for (const s of all) it(`${s}: kept`, f) })|)
+      vitest = %{"name" => "web", "test_files" => ["web/*.test.js"], "run" => "npx vitest run {files}", "tool" => "vitest", "source" => "s"}
+      test = self()
+
+      runner = fn command, _dir, _env, _timeout ->
+        send(test, {:ran, command})
+        {:ok, {"", 0}}
+      end
+
+      manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [vitest]}]}
+      run = session(ctx, manifest: manifest, test_command_runner: runner)
+
+      for {name, title} <- [{"rows adds", "adds"}, {"rows calcadas: kept", "calcadas: kept"}, {"rows > calcadas: kept", "calcadas: kept"}] do
+        assert {true, _answer} = call(named([name], file), run)
+        assert_received {:ran, command}
+        assert command =~ "--testNamePattern=(?:^| )(?:#{title})$", command
+        assert List.last(recorded()).tests == ["#{file}: #{title}"]
+      end
+
+      assert {false, %{"error" => %{"reason" => "unknown_test"}}} = call(named(["columns adds"], file), run)
+      # As the file writes it, the title is every test it makes.
+      assert {false, %{"error" => %{"reason" => "no_single_tests", "message" => message}}} = call(named(["${s}: kept"], file), run)
+      assert message =~ "name the one you want as the runner prints it"
+    end
+
     test "a Playwright test runs alone by the name its failure gave, and a flaky one is named and fails a repeat", ctx do
       file = "a11y/stories.spec.ts"
       write!(ctx.workspace, file)

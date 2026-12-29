@@ -364,6 +364,16 @@ defmodule SymphonyElixir.TestRunner do
   end
 
   @doc """
+  As `named_test/4`, or the test of the file in `workspace` whose name its runner makes as the tests run
+  (`c:SymphonyElixir.TestRunner.Adapter.declared_test/2`); nil when the file declares neither.
+  """
+  @spec declared_test(Toolchain.t(), String.t(), String.t(), [Adapter.test()], Path.t()) :: Adapter.test() | nil
+  def declared_test(%Toolchain{} = toolchain, file, name, tests, workspace) do
+    adapter = adapter(runner_of(toolchain, file)["tool"])
+    named_test(toolchain, file, name, tests) || (exports?(adapter, :declared_test, 2) && adapter.declared_test(name, File.read!(Path.join(workspace, file)))) || nil
+  end
+
+  @doc """
   The failed tests of `outcome`, each its file (relative to the workspace) and its name, for a later run of
   `:last_failures`: only when its results name every one of them for certain, else none. A file whose command
   failed as a whole has none.

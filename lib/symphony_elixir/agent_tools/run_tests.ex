@@ -440,7 +440,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     else
       with {:ok, %{tests: tests}} <- TestRunner.tests_in(toolchain, file, workspace),
            [_file, name] = String.split(key, ": ", parts: 2),
-           %{} = test <- Enum.find(tests, &(key({file, &1}) == key)) || TestRunner.named_test(toolchain, file, name, tests) do
+           %{} = test <- Enum.find(tests, &(key({file, &1}) == key)) || TestRunner.declared_test(toolchain, file, name, tests, workspace) do
         TestRunner.pick_fault(toolchain, [{file, [test]}], opts) == nil
       else
         _not_declared -> false
@@ -553,22 +553,22 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   # Each named test as Symphony lists it in its file.
   defp picked_tests(named, toolchain, workspace) do
     Enum.reduce_while(named, {:ok, []}, fn {file, name}, {:ok, picked} ->
-      case picked_test(TestRunner.tests_in(toolchain, file, workspace), file, name, toolchain) do
+      case picked_test(TestRunner.tests_in(toolchain, file, workspace), file, name, {toolchain, workspace}) do
         {:ok, test} -> {:cont, {:ok, picked ++ [{file, test}]}}
         refused -> {:halt, refused}
       end
     end)
   end
 
-  defp picked_test({:ok, %{tests: tests} = read}, file, name, toolchain) do
-    case TestRunner.named_test(toolchain, file, name, tests) do
+  defp picked_test({:ok, %{tests: tests} = read}, file, name, {toolchain, workspace}) do
+    case TestRunner.declared_test(toolchain, file, name, tests, workspace) do
       nil -> refusal("unknown_test", "Symphony lists no test named #{inspect(name)} in #{file}. " <> names_listed(tests) <> left_out(read))
       test -> {:ok, test}
     end
   end
 
-  defp picked_test(:whole_file, file, _name, _toolchain), do: refusal("no_single_tests", "#{file} has no tests by name: its runner runs the whole file. Give it in `files`.")
-  defp picked_test(_unread, file, _name, _toolchain), do: refusal("no_single_tests", "Symphony could not read the tests of #{file}. Give it in `files` to run it whole.")
+  defp picked_test(:whole_file, file, _name, _where), do: refusal("no_single_tests", "#{file} has no tests by name: its runner runs the whole file. Give it in `files`.")
+  defp picked_test(_unread, file, _name, _where), do: refusal("no_single_tests", "Symphony could not read the tests of #{file}. Give it in `files` to run it whole.")
 
   defp names_listed([]), do: "It lists none there."
 
