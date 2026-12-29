@@ -439,7 +439,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   }
 
   // The pages shown now, the window's own first, and those an element of `frame` holds, itself an iframe or not.
-  const framesShown = async () => [{ frame: running().mainFrame(), place: null }, ...(await shownFrames(running().mainFrame(), null, placeOn))];
+  const framesShown = async (tab = running()) => [{ frame: tab.mainFrame(), place: null }, ...(await shownFrames(tab.mainFrame(), null, placeOn))];
   const framesWithin = async (node, frame) => shownFrames(frame, await placeOf(frame, placeOn), placeOn, (iframe) => answered(iframe.evaluate((inner, outer) => outer.contains(inner), node)));
 
   // What `read` answers of each page shown, without one that left meanwhile.
@@ -709,21 +709,27 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   const metrics = ({ width, height }) => ({ width, height, deviceScaleFactor: PIXEL_DENSITY });
 
   // The images in the window drawn, as a visitor soon sees them: a page loads one marked lazy only once it is scrolled near,
-  // and until then its place is empty. One that does not load in time is pictured as it is.
-  const imagesDrawn = async () => ofEach(await framesShown(), ({ frame }) => imagesDrawnIn(frame));
-  const imagesDrawnIn = (frame) =>
+  // and until then its place is empty. One that does not load in time is pictured as it is. For a picture of the whole page
+  // (`wholePage`), which nobody scrolls, every image shown on it counts, and a lazy one is loaded at once.
+  const imagesDrawn = async (tab = running(), wholePage = false) => ofEach(await framesShown(tab), ({ frame }) => imagesDrawnIn(frame, wholePage));
+  const imagesDrawnIn = (frame, wholePage) =>
     answered(
-      frame.evaluate(async (withinMs) => {
-        const isInWindow = (image) => {
-          const box = image.getBoundingClientRect();
-          return box.width > 0 && box.height > 0 && box.right > 0 && box.bottom > 0 && box.left < innerWidth && box.top < innerHeight;
-        };
-        const until = Date.now() + withinMs;
-        const inWindow = () => [...document.images].filter(isInWindow);
-        while (inWindow().some((image) => !image.complete) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 25));
-        const decoded = Promise.allSettled(inWindow().filter((image) => image.complete).map((image) => image.decode()));
-        await Promise.race([decoded, new Promise((resolve) => setTimeout(resolve, Math.max(0, until - Date.now())))]);
-      }, IMAGES_LOAD_WITHIN_MS),
+      frame.evaluate(
+        async ({ withinMs, wholePage }) => {
+          const isPictured = (image) => {
+            const box = image.getBoundingClientRect();
+            const inWindow = box.right > 0 && box.bottom > 0 && box.left < innerWidth && box.top < innerHeight;
+            return box.width > 0 && box.height > 0 && (wholePage || inWindow);
+          };
+          const until = Date.now() + withinMs;
+          const pictured = () => [...document.images].filter(isPictured);
+          if (wholePage) for (const image of pictured()) image.loading = "eager";
+          while (pictured().some((image) => !image.complete) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 25));
+          const decoded = Promise.allSettled(pictured().filter((image) => image.complete).map((image) => image.decode()));
+          await Promise.race([decoded, new Promise((resolve) => setTimeout(resolve, Math.max(0, until - Date.now())))]);
+        },
+        { withinMs: IMAGES_LOAD_WITHIN_MS, wholePage },
+      ),
     );
 
   // The part of a region the page has, counted from the window's corner as every frame is, and Playwright's shot
@@ -818,6 +824,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       await grantClipboardPermissions(drawer, window, tab);
       await go(address, tab);
       await storyDrawn(tab, catalog, entry);
+      await imagesDrawn(tab, true);
       // An animation caught midway would be another picture at each drawing: one that ends is drawn ended, and one
       // that never does as it is before it starts.
       return { pictures: [await picture("catalog", { fullPage: true, animations: "disabled" }, tab)] };

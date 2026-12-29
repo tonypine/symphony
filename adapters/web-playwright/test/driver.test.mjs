@@ -751,9 +751,8 @@ test("a text no element has is looked for in the names, the whole one before a p
 
 // A Playwright stand-in whose pages are a Storybook's: each story drawn, but for the one that fails.
 function storybookPlaywright(calls, onGoto) {
-  const newPage = () => ({
+  const newPage = () => withOwnFrameOnly({
     on: () => {},
-    mainFrame: () => ({}),
     evaluate: async () => null,
     viewportSize: () => ({ width: 1440, height: 900 }),
     setViewportSize: async (size) => calls.push(["size", size]),
