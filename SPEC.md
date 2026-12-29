@@ -5176,6 +5176,8 @@ Which ticket a free slot goes to:
   cannot start takes no slot.
   A ticket held only until its hosts have room (every host full, low on memory, updating, or its
   runner still building) keeps its turn: a ticket below it that waits on a dependency takes no slot.
+  A ticket whose next step is its plan (Grooming, the plan's trace, or a split carried out) is not held for that room:
+  the Conductor plans on Symphony's own machine, in the slot the ticket takes, and only its run waits for a host.
 - Nothing a ticket waited before gives it precedence. A retry that comes due (or is sent on when a
   pause lifts) on a ticket that holds no slot starts at once only when no candidate of the last
   cycle is ahead of it in the queue; otherwise it waits for a slot with its attempt and asks for a

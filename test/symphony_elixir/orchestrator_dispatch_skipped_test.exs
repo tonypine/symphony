@@ -952,6 +952,63 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
     end
   end
 
+  describe "a ticket whose plan comes before its first run, with no room on the hosts" do
+    setup ctx do
+      write_skipped_workflow!(ctx, max_concurrent_agents: 1)
+      SymphonyElixir.HostDispatchDouble.install()
+      SymphonyElixir.HostDispatchDouble.hold_for(:no_free_slot)
+      on_exit(fn -> RunStore.clear() end)
+      ticket = issue("plan-first", "MA-146", "Todo")
+      tracked([ticket])
+      record!(ticket)
+      %{ticket: ticket}
+    end
+
+    # MA-146: its plan was drafted in 1 min 46 s, then waited 2 min 30 s for a host before the plan was traced.
+    test "is planned meanwhile: the Conductor plans on this Mac, and only the run waits for the host", %{ticket: ticket} do
+      conductor_on!()
+      assert Orchestrator.should_dispatch_issue_for_test(ticket, orchestrator_state())
+
+      draft = Map.put(draft("single"), :began_at, "2026-12-29T16:12:18Z")
+      {:ok, _event} = TicketEvents.record("default", ticket.id, "plan.drafted", draft, run_id: "conductor-1")
+      assert Orchestrator.should_dispatch_issue_for_test(ticket, orchestrator_state())
+
+      planned!(ticket, "single")
+      refute Orchestrator.should_dispatch_issue_for_test(ticket, orchestrator_state())
+      assert %{gate: :no_free_slot} = Orchestrator.dispatch_chosen_issues_for_test([ticket], orchestrator_state()).dispatch_skipped[ticket.id]
+    end
+
+    test "is split into its sub-tickets meanwhile: a split starts no run", %{ticket: ticket} do
+      conductor_on!()
+      planned!(ticket, "split")
+      assert Orchestrator.should_dispatch_issue_for_test(ticket, orchestrator_state())
+    end
+
+    test "waits as before when what holds it needs someone, or no Conductor plans", %{ticket: ticket} do
+      refute Orchestrator.should_dispatch_issue_for_test(ticket, orchestrator_state())
+
+      conductor_on!()
+      SymphonyElixir.HostDispatchDouble.hold_for(:no_clone)
+      refute Orchestrator.should_dispatch_issue_for_test(ticket, orchestrator_state())
+    end
+
+    defp conductor_on! do
+      path = Workflow.symphony_file_path()
+      File.write!(path, File.read!(path) <> "conductor:\n  enabled: true\n")
+      Cache.clear()
+    end
+
+    defp draft(shape) do
+      check = %{id: "c1", kind: "evidence", statement: "The filter survives a reload.", proof: "test"}
+      words = %{summary: "The list keeps its filter.", text: "Store it.", reason: "Grooming", by: "grooming"}
+      Map.merge(words, %{shape: shape, layers: ["logic"], checks: [check], size: %{tokens: 1, runs: 1}, version: 1})
+    end
+
+    defp planned!(ticket, shape) do
+      {:ok, _event} = TicketEvents.record("default", ticket.id, "plan.written", draft(shape), run_id: "conductor-1")
+    end
+  end
+
   describe "the Conductor's look before a merge" do
     setup do
       path = Workflow.symphony_file_path()

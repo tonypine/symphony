@@ -5236,10 +5236,20 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   # Whether the hosts have room for a run matters once the ticket has its turn: one that needs a slot of
-  # its own while none is free waits for the slot, whatever room the hosts have now.
-  defp hold_in_turn({_reason, _rule, gate} = hold, %Issue{id: issue_id}, %State{} = state) do
+  # its own while none is free waits for the slot, whatever room the hosts have now. Nor does it matter
+  # before the ticket is planned: the Conductor plans on this Mac, and the run takes its place on a host
+  # after that (`take_host_place/4`).
+  defp hold_in_turn({_reason, _rule, gate} = hold, %Issue{id: issue_id} = issue, %State{} = state) do
     waits_for_slot? = slot_cost(state, issue_id) == 1 and available_slots(state) == 0
-    if waits_for_slot? and HostHold.ends_by_itself?(gate), do: nil, else: hold
+    if HostHold.ends_by_itself?(gate) and (waits_for_slot? or planned_next?(issue, state)), do: nil, else: hold
+  end
+
+  # Whether the ticket's next dispatch is a step of its Grooming, or carries its split out
+  # (`SymphonyElixir.Conductor.plan/4`), and that turn can be planned now.
+  defp planned_next?(%Issue{} = issue, %State{} = state) do
+    %{kind: kind} = run_profile_for_issue(state, issue, false)
+    plan = Conductor.plan(issue, kind, hold_repo_key(issue), conductor_opts(state, issue))
+    match?(%{junction: "grooming"}, plan) and not Map.has_key?(plan, :unavailable)
   end
 
   # A ticket whose run lives or waits on a host is not dispatched again
