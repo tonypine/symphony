@@ -11,14 +11,20 @@ defmodule SymphonyElixir.Runner.AppServices do
   image on another registry unless a product of the manifest names it.
 
   A service the run can reach is told to its commands in the variables its clients read by
-  convention (`connection_env/1`): `REDIS_URL` for `redis` and `valkey`, `DATABASE_URL` for
+  convention (`connection_env/2`): `REDIS_URL` for `redis` and `valkey`, `DATABASE_URL` for
   `postgres`, `mysql` and `mariadb`, `MONGODB_URL`, `AMQP_URL` (`rabbitmq`) and `NATS_URL`.
+
+  The run's app and its tests use the same servers and never the same data: the app's is what QA's
+  seed fills, and the tests start from what they put there themselves, as in CI. So the tests have
+  a place of their own on each server that has places (`t:reader/0`): the database `tests` of
+  `postgres`, `mysql`, `mariadb` and `mongodb`, the database 1 of `redis` and `valkey`, the bucket
+  `tests` of `file-storage`. A server of another kind is the same for both.
 
   `file-storage` is S3-compatible file storage (VersityGW), the service a deployed app gets under the
   same name, and its clients read the variables a deploy gives: `FILE_STORAGE_ENDPOINT`,
   `FILE_STORAGE_REGION`, `FILE_STORAGE_BUCKET`, and `FILE_STORAGE_ACCESS_KEY_ID_FILE` and
   `FILE_STORAGE_SECRET_ACCESS_KEY_FILE`, which name files that hold the keys. Once its server is ready,
-  `start/4` and `add/5` write those files and create the bucket, from the sandbox the runner is in, so
+  `start/4` and `add/5` write those files and create the app's bucket and the tests', from the sandbox the runner is in, so
   both are there before an app or a test uses them. `minio` is the same server at MinIO's port with
   MinIO's default keys: no variables, and no bucket. Both run the one version Symphony pins, whatever
   the manifest's says; `minio/minio` with a version is MinIO's own image, as any other image is.
@@ -104,8 +110,8 @@ defmodule SymphonyElixir.Runner.AppServices do
   @file_storage_access_key_id "symphony-run-access-key-id"
   @file_storage_secret_access_key "symphony-run-secret-access-key"
   @file_storage_region "us-east-1"
-  @file_storage_bucket "files"
-  # Fixed, so `connection_env/1` answers the same paths in Symphony and in the run's sandbox.
+  @file_storage_buckets %{app: "files", tests: "tests"}
+  # Fixed, so `connection_env/2` answers the same paths in Symphony and in the run's sandbox.
   @file_storage_key_folder "/tmp/symphony-file-storage"
   @access_key_id_file "file_storage_access_key_id"
   @secret_access_key_file "file_storage_secret_access_key"
@@ -131,9 +137,10 @@ defmodule SymphonyElixir.Runner.AppServices do
         "ROOT_ACCESS_KEY_ID" => "minioadmin",
         "ROOT_SECRET_ACCESS_KEY" => "minioadmin"
       }),
-    "postgres" => %{"POSTGRES_HOST_AUTH_METHOD" => "trust"},
-    "mysql" => %{"MYSQL_ALLOW_EMPTY_PASSWORD" => "yes"},
-    "mariadb" => %{"MARIADB_ALLOW_EMPTY_ROOT_PASSWORD" => "1"},
+    # Each of the three creates the database named, the tests', beside the one it always has, the app's.
+    "postgres" => %{"POSTGRES_HOST_AUTH_METHOD" => "trust", "POSTGRES_DB" => "tests"},
+    "mysql" => %{"MYSQL_ALLOW_EMPTY_PASSWORD" => "yes", "MYSQL_DATABASE" => "tests"},
+    "mariadb" => %{"MARIADB_ALLOW_EMPTY_ROOT_PASSWORD" => "1", "MARIADB_DATABASE" => "tests"},
     "elasticsearch" => %{"discovery.type" => "single-node", "xpack.security.enabled" => "false"},
     "opensearch" => %{"discovery.type" => "single-node", "DISABLE_SECURITY_PLUGIN" => "true"}
   }
@@ -154,6 +161,9 @@ defmodule SymphonyElixir.Runner.AppServices do
           required(:env) => %{String.t() => String.t()},
           optional(:port) => pos_integer()
         }
+
+  @typedoc "Who reads a service's data: the run's app (and its agent's own commands), or its tests."
+  @type reader :: :app | :tests
 
   @doc """
   The services the products of `manifest` with an app environment name in `app.services`, once
@@ -304,38 +314,49 @@ defmodule SymphonyElixir.Runner.AppServices do
   @doc """
   The variables a client of `service` reads by convention, with the service's address as the run
   reaches it; none for a service with no such convention. A database is open, as it started; the
-  keys of `file-storage` are in the files its variables name (see the moduledoc).
+  keys of `file-storage` are in the files its variables name. The app and the tests each have
+  their own place on it (see the moduledoc): `reader` says whose.
   """
-  @spec connection_env(service()) :: %{String.t() => String.t()}
-  def connection_env(%{name: "file-storage", image: "versity/versitygw:" <> _version} = service) do
+  @spec connection_env(service(), reader()) :: %{String.t() => String.t()}
+  def connection_env(service, reader \\ :app), do: get_connection_variables(service, address(service), reader)
+
+  defp get_connection_variables(%{name: "file-storage", image: "versity/versitygw:" <> _version}, address, reader) do
     %{
-      "FILE_STORAGE_ENDPOINT" => "http://#{address(service)}",
+      "FILE_STORAGE_ENDPOINT" => "http://#{address}",
       "FILE_STORAGE_REGION" => @file_storage_region,
-      "FILE_STORAGE_BUCKET" => @file_storage_bucket,
+      "FILE_STORAGE_BUCKET" => @file_storage_buckets[reader],
       "FILE_STORAGE_ACCESS_KEY_ID_FILE" => Path.join(@file_storage_key_folder, @access_key_id_file),
       "FILE_STORAGE_SECRET_ACCESS_KEY_FILE" => Path.join(@file_storage_key_folder, @secret_access_key_file)
     }
   end
 
-  def connection_env(%{name: name} = service) do
-    address = address(service)
+  defp get_connection_variables(%{name: "postgres"} = service, address, reader),
+    do: %{"DATABASE_URL" => "postgres://postgres@#{address}/#{get_database(service, reader, "POSTGRES_DB", "postgres")}"}
 
-    case name do
-      "postgres" -> %{"DATABASE_URL" => "postgres://postgres@#{address}/postgres"}
-      mysql when mysql in ~w(mysql mariadb) -> %{"DATABASE_URL" => "mysql://root@#{address}/mysql"}
-      redis when redis in ~w(redis valkey) -> %{"REDIS_URL" => "redis://#{address}"}
-      "mongodb" -> %{"MONGODB_URL" => "mongodb://#{address}"}
-      "rabbitmq" -> %{"AMQP_URL" => "amqp://#{address}"}
-      "nats" -> %{"NATS_URL" => "nats://#{address}"}
-      _other -> %{}
-    end
-  end
+  defp get_connection_variables(%{name: "mysql"} = service, address, reader),
+    do: %{"DATABASE_URL" => "mysql://root@#{address}/#{get_database(service, reader, "MYSQL_DATABASE", "mysql")}"}
+
+  defp get_connection_variables(%{name: "mariadb"} = service, address, reader),
+    do: %{"DATABASE_URL" => "mysql://root@#{address}/#{get_database(service, reader, "MARIADB_DATABASE", "mysql")}"}
+
+  defp get_connection_variables(%{name: name}, address, :app) when name in ~w(redis valkey), do: %{"REDIS_URL" => "redis://#{address}"}
+  defp get_connection_variables(%{name: name}, address, :tests) when name in ~w(redis valkey), do: %{"REDIS_URL" => "redis://#{address}/1"}
+  defp get_connection_variables(%{name: "mongodb"}, address, :app), do: %{"MONGODB_URL" => "mongodb://#{address}"}
+  defp get_connection_variables(%{name: "mongodb"}, address, :tests), do: %{"MONGODB_URL" => "mongodb://#{address}/tests"}
+  defp get_connection_variables(%{name: "rabbitmq"}, address, _reader), do: %{"AMQP_URL" => "amqp://#{address}"}
+  defp get_connection_variables(%{name: "nats"}, address, _reader), do: %{"NATS_URL" => "nats://#{address}"}
+  defp get_connection_variables(_other, _address, _reader), do: %{}
+
+  # The tests' database is the one the service was started with (`variable`), so it exists; one started
+  # without has only the database it always has.
+  defp get_database(%{env: env}, :tests, variable, always), do: Map.get(env, variable, always)
+  defp get_database(_service, :app, _variable, always), do: always
 
   @doc """
   Asks the host agent at `socket` to start `services` for the pass `pass_id`. `:ok` when there are
   none to start; `{:error, detail}`, the environment fault's words, when the agent cannot, or when
-  `file-storage` runs but has no keys' files or bucket. Options, a test's: `key_folder` (where those
-  files are written) and `req_options` (`Req`'s, for the call that creates the bucket).
+  `file-storage` runs but has no keys' files or buckets. Options, a test's: `key_folder` (where those
+  files are written) and `req_options` (`Req`'s, for the calls that create the buckets).
   """
   @spec start(Path.t() | nil, [service()], String.t(), keyword()) :: :ok | {:error, String.t()}
   def start(socket, services, pass_id, options \\ []), do: if(services == [], do: :ok, else: start_all(socket, services, pass_id, options))
@@ -359,7 +380,7 @@ defmodule SymphonyElixir.Runner.AppServices do
   Why the host started no service: it answered `status` with its words (501 on a host with no
   container runtime, 422 for an image it may not or could not pull, 400 for a request that names
   no service, else a service that did not run or get ready), or it could not be asked. `:not_ready` is
-  a `file-storage` the host started that the runner could not give its keys' files or its bucket.
+  a `file-storage` the host started that the runner could not give its keys' files or its buckets.
   """
   @type refusal :: {:refused, pos_integer(), String.t()} | {:unreachable, String.t()} | {:not_ready, String.t()}
 
@@ -375,12 +396,12 @@ defmodule SymphonyElixir.Runner.AppServices do
          do: prepare_file_storage(services, options)
   end
 
-  # What the clients of `file-storage` expect to find: the files its variables name and its bucket. Done
+  # What the clients of `file-storage` expect to find: the files its variables name and its buckets. Done
   # again for one that runs already, it changes nothing.
   defp prepare_file_storage(services, options) do
     with %{image: "versity/versitygw:" <> _version} = service <- Enum.find(services, :ok, &(&1.name == "file-storage")),
          :ok <- write_file_storage_keys(Keyword.get(options, :key_folder, @file_storage_key_folder)),
-         :ok <- create_file_storage_bucket(service, Keyword.get(options, :req_options, [])) do
+         :ok <- create_file_storage_buckets(service, Keyword.get(options, :req_options, [])) do
       :ok
     else
       {:error, why} -> {:error, {:not_ready, "app service file-storage started, but #{why}"}}
@@ -400,12 +421,20 @@ defmodule SymphonyElixir.Runner.AppServices do
 
   # The runner is in the sandbox, on the service's network, so it asks the server itself. Req reads no
   # proxy variable, so the call goes straight to it. The empty body sends a Content-Length.
-  defp create_file_storage_bucket(service, req_options) do
+  defp create_file_storage_buckets(service, req_options) do
+    @file_storage_buckets
+    |> Map.values()
+    |> Enum.find_value(:ok, fn bucket ->
+      with :ok <- create_file_storage_bucket(service, bucket, req_options), do: nil
+    end)
+  end
+
+  defp create_file_storage_bucket(service, bucket, req_options) do
     keys = [access_key_id: @file_storage_access_key_id, secret_access_key: @file_storage_secret_access_key]
 
     request = [
       method: :put,
-      url: "http://#{address(service)}/#{@file_storage_bucket}",
+      url: "http://#{address(service)}/#{bucket}",
       body: "",
       aws_sigv4: [service: :s3, region: @file_storage_region] ++ keys,
       retry: false,
@@ -416,8 +445,8 @@ defmodule SymphonyElixir.Runner.AppServices do
 
     case Req.request(Keyword.merge(request, req_options)) do
       {:ok, %{status: 200}} -> :ok
-      {:ok, %{status: status, body: body}} -> if body =~ "BucketAlreadyOwnedByYou", do: :ok, else: {:error, "its bucket #{@file_storage_bucket} could not be created (#{status}): #{String.trim(body)}"}
-      {:error, reason} -> {:error, "its bucket #{@file_storage_bucket} could not be created: #{FailureCause.describe(reason)}"}
+      {:ok, %{status: status, body: body}} -> if body =~ "BucketAlreadyOwnedByYou", do: :ok, else: {:error, "its bucket #{bucket} could not be created (#{status}): #{String.trim(body)}"}
+      {:error, reason} -> {:error, "its bucket #{bucket} could not be created: #{FailureCause.describe(reason)}"}
     end
   end
 

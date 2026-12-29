@@ -15,7 +15,8 @@ defmodule SymphonyElixir.Runner.RunServices do
 
     * `services` answers, for every service or the one named, whether the manifest declares it,
       whether it runs for this run, and how the run reaches it: its host, its port and the
-      variables its clients read (`REDIS_URL`, `DATABASE_URL`, `FILE_STORAGE_ENDPOINT`, `AppServices.connection_env/1`).
+      variables its clients read (`REDIS_URL`, `DATABASE_URL`, `FILE_STORAGE_ENDPOINT`, `AppServices.connection_env/2`),
+      and, where the tests have their own place on it, the ones that differ for them (`tests_env`).
       The agent asks again whenever it needs them.
     * `start_service` has the host agent start one beside the sandbox, on its network
       (`AppServices.add/5`), next to the ones that run, until the run ends, and answers the same
@@ -29,7 +30,9 @@ defmodule SymphonyElixir.Runner.RunServices do
   The variables of the running services reach every command of the run: the agent's shell through
   its env file (`SymphonyElixir.Runner.Runtimes.set_variables/2`), and the commands the runner
   starts (machine steps, `run_tests`, `run_checks`) through the runner's own environment
-  (`SymphonyElixir.AgentEnv.pass_through/1`). With them goes `NO_PROXY` with the services' names: one
+  (`SymphonyElixir.AgentEnv.pass_through/1`). They are the app's (`t:SymphonyElixir.Runner.AppServices.reader/0`);
+  a test runner's command gets the tests' over them (`start_for_tests/6`), so the tests never read what the
+  app, its seed or the agent's own commands stored, nor write where they do. With them goes `NO_PROXY` with the services' names: one
   that speaks HTTP (file-storage, elasticsearch) is on the sandbox's own network, and the host agent's proxy,
   which every other host is reached by, serves only what is outside it.
   """
@@ -47,7 +50,8 @@ defmodule SymphonyElixir.Runner.RunServices do
       "name" => @read_tool,
       "description" =>
         "The services of this run (databases, caches, queues, file storage): for each, whether the repository's manifest declares it, whether it is running for this run, " <>
-          "and its host, port and the variables your commands read it from (REDIS_URL, DATABASE_URL, FILE_STORAGE_ENDPOINT, ...). Name one to read only it; ask again whenever you need the details.",
+          "and its host, port and the variables your commands read it from (REDIS_URL, DATABASE_URL, FILE_STORAGE_ENDPOINT, ...). " <>
+          "The tests' data is kept apart from the app's: `tests_env` has the variables that differ for them. Name one to read only it; ask again whenever you need the details.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -141,7 +145,8 @@ defmodule SymphonyElixir.Runner.RunServices do
   workspace's manifest adds to it now) needs for `files`
   (`SymphonyElixir.Runner.AppServices.list_needed_for_tests/3`) and that do not run yet, beside the ones
   that do, each until the run ends, as `start_service` does; they are recorded as the manifest's.
-  Answers the variables of all it needs, or why the first one that did not start did not, naming it.
+  Answers the variables the tests reach the run's services with, every one it has, so none is left reading
+  the app's data, or why the first one that did not start did not, naming it.
   They all start within `timeout_ms`. `options` as `call/5`'s.
   """
   @spec start_for_tests(Path.t() | nil, String.t(), map(), [String.t()], pos_integer(), keyword()) ::
@@ -150,7 +155,7 @@ defmodule SymphonyElixir.Runner.RunServices do
     manifest = catalogue(options)
     needed = AppServices.list_needed_for_tests(manifest, runner_now(runner, manifest), files)
 
-    with {:error, {service, why}} <- start_needed(needed, socket, run_id, timeout_ms, options),
+    with {:error, {service, why}} <- start_needed(needed, :tests, socket, run_id, timeout_ms, options),
          do: {:error, "the service #{service.name}, which these tests need, did not start, so none of them ran: #{why}"}
   end
 
@@ -164,25 +169,30 @@ defmodule SymphonyElixir.Runner.RunServices do
   @spec start_for_app(Path.t() | nil, String.t(), RepoManifest.t(), String.t(), keyword()) ::
           {:ok, %{String.t() => String.t()}} | {:error, String.t()}
   def start_for_app(socket, run_id, manifest, product, options) do
-    case manifest |> AppServices.needed([product]) |> start_needed(socket, run_id, AppServices.start_timeout_ms(), options) do
-      {:ok, variables} -> {:ok, options |> listed() |> variables() |> Map.merge(variables)}
-      {:error, {service, why}} -> {:error, "the service #{service.name}, which the app of #{product} needs, did not start, so #{product} was not started: #{why}"}
-    end
+    needed = AppServices.needed(manifest, [product])
+    timeout_ms = AppServices.start_timeout_ms()
+
+    with {:error, {service, why}} <- start_needed(needed, :app, socket, run_id, timeout_ms, options),
+         do: {:error, "the service #{service.name}, which the app of #{product} needs, did not start, so #{product} was not started: #{why}"}
   end
 
   # A change that makes the tests need another service names it in its own manifest.
   defp runner_now(%{"services" => names} = runner, manifest), do: %{runner | "services" => Enum.uniq(names ++ RepoManifest.test_services(manifest.raw, runner))}
   defp runner_now(runner, _manifest), do: runner
 
-  defp start_needed(needed, socket, run_id, timeout_ms, options) do
+  # Answers the variables `reader` reads every service of the run with: those kept in the run's list, and those needed.
+  defp start_needed(needed, reader, socket, run_id, timeout_ms, options) do
     deadline = System.monotonic_time(:millisecond) + timeout_ms
 
-    Enum.reduce_while(needed, {:ok, %{}}, fn service, {:ok, variables} ->
-      case start_unless_running(socket, run_id, service, deadline, options) do
-        {:ok, running} -> {:cont, {:ok, Map.merge(variables, AppServices.connection_env(running))}}
-        {:error, refusal} -> {:halt, {:error, {service, join_lines(error(refusal)["detail"])}}}
-      end
-    end)
+    started =
+      Enum.reduce_while(needed, {:ok, %{}}, fn service, {:ok, variables} ->
+        case start_unless_running(socket, run_id, service, deadline, options) do
+          {:ok, running} -> {:cont, {:ok, Map.merge(variables, AppServices.connection_env(running, reader))}}
+          {:error, refusal} -> {:halt, {:error, {service, join_lines(error(refusal)["detail"])}}}
+        end
+      end)
+
+    with {:ok, variables} <- started, do: {:ok, options |> listed() |> variables(reader) |> Map.merge(variables)}
   end
 
   defp start_unless_running(socket, run_id, service, deadline, options) do
@@ -229,16 +239,20 @@ defmodule SymphonyElixir.Runner.RunServices do
   defp details(service, manifest, running) do
     started = Enum.find(running, &(&1.service.name == service.name))
     service = if started, do: started.service, else: service
+    env = AppServices.connection_env(service)
+    tests_env = Map.reject(AppServices.connection_env(service, :tests), fn {name, value} -> env[name] == value end)
 
-    %{
+    details = %{
       "service" => service.name,
       "image" => service.image,
       "declared" => Enum.any?(AppServices.declared(manifest), &(&1.name == service.name)),
       "running" => started != nil,
       "host" => service.name,
       "port" => service[:port],
-      "env" => AppServices.connection_env(service)
+      "env" => env
     }
+
+    if tests_env == %{}, do: details, else: Map.put(details, "tests_env", tests_env)
   end
 
   defp next(service, manifest) do
@@ -364,9 +378,9 @@ defmodule SymphonyElixir.Runner.RunServices do
     Keyword.get(options, :set_env, &set_runner_env/1).(variables)
   end
 
-  @doc "The variables the clients of the `running` services read (`AppServices.connection_env/1`)."
-  @spec variables([running()]) :: %{String.t() => String.t()}
-  def variables(running), do: Enum.reduce(running, %{}, &Map.merge(&2, AppServices.connection_env(&1.service)))
+  @doc "The variables `reader`'s clients of the `running` services read (`AppServices.connection_env/2`)."
+  @spec variables([running()], AppServices.reader()) :: %{String.t() => String.t()}
+  def variables(running, reader \\ :app), do: Enum.reduce(running, %{}, &Map.merge(&2, AppServices.connection_env(&1.service, reader)))
 
   defp reached_straight([]), do: %{}
 

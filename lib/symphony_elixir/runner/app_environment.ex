@@ -35,7 +35,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   the host's read-only runtime cache), the product's `app.env`, the step's own `env`, and the secrets named
   in `app.secrets`, read through the run's secret reader, and the connection variables of the
   services the run started (the `service_env` option: `DATABASE_URL`, `REDIS_URL`, ...,
-  `SymphonyElixir.Runner.AppServices.connection_env/1`), which `app.env` and the secrets override.
+  `SymphonyElixir.Runner.AppServices.connection_env/2`), which `app.env` and the secrets override.
   Nothing else of the runner's environment (its run token, the model's credentials, a
   `DATABASE_URL` no started service gives) reaches the app. What leaves this module of the app's
   output (`log_lines/2`, `log_contents/2`, error messages) has the secrets' values redacted.

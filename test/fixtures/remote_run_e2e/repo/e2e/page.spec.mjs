@@ -8,6 +8,8 @@ test("the page greets the world", async ({ page }) => {
 });
 
 // The database the run started for the tests (DATABASE_URL), with the row the migration before them put in it.
-test("the database holds the greeting", async () => {
+// It is the tests' own, beside the one the site itself reads on the same server.
+test("the tests' own database holds the greeting", async () => {
+  expect(await query("select current_database()")).toEqual(["tests"]);
   expect(await query("select greeting from greetings")).toEqual(["Hello from the database"]);
 });

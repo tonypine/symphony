@@ -2621,14 +2621,17 @@ answered with the end of what its own command printed, never with what its build
 runner runs (`run_tests`, or a tests step), the services it needs and that do not run yet MUST be started, within that run's time limit:
 those its entry names in `services` (none for an empty list), with those the branch's own entry of the runner adds, else every service `required_by` the stage `tests` (one that names
 `parts` only for test files of theirs, or for a run of everything). Their variables MUST be in the environment of the runner's
-`before` steps and its command, under the manifest's own `env`, and they stay for the run (`service.started`, `by` `manifest`). A service that
+`before` steps and its command, under the manifest's own `env`, and they stay for the run (`service.started`, `by` `manifest`).
+The tests MUST NOT read or write what the run's app, its seed or the agent's own commands store: on a server that has places, a test
+runner's variables name the tests' own (the database `tests` of `postgres`, `mysql`, `mariadb` and `mongodb`, the database 1 of
+`redis` and `valkey`, the bucket `tests` of `file-storage`), for every service the run has. A service that
 could not start MUST be told as that, with its name and its own error, and as no result, never as a failed test; nothing of the runner runs then.
 The run's agent also reads the catalogue and starts what its work needs with two tools the runner answers
 (`SymphonyElixir.Runner.RunServices`). `services` answers, for every service or the one named,
 whether the manifest declares it, whether it runs for this run, and its host, port and the
-variables its clients read (`REDIS_URL`, `DATABASE_URL`, `MONGODB_URL`, `AMQP_URL`, `NATS_URL`, and for
+variables its clients read, with those that differ for the tests (`tests_env`) (`REDIS_URL`, `DATABASE_URL`, `MONGODB_URL`, `AMQP_URL`, `NATS_URL`, and for
 `file-storage` the five a deploy gives: `FILE_STORAGE_ENDPOINT`, `FILE_STORAGE_REGION`, `FILE_STORAGE_BUCKET`,
-`FILE_STORAGE_ACCESS_KEY_ID_FILE`, `FILE_STORAGE_SECRET_ACCESS_KEY_FILE`). The files of its keys and its bucket MUST
+`FILE_STORAGE_ACCESS_KEY_ID_FILE`, `FILE_STORAGE_SECRET_ACCESS_KEY_FILE`). The files of its keys and its buckets MUST
 exist before an app or a test uses it; when they cannot be made, the service did not start, and the answer names it
 with the server's own words. Its keys in a run are fixed, public test values.
 `start_service` starts one (a name the manifest declares, as declared; a name the schema knows;

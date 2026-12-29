@@ -65,7 +65,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
   On a host, the services a file's runner needs (its own `services`, else the ones the manifest says the
   tests need) are started before it when they do not run yet, and stay for the run
-  (`SymphonyElixir.Runner.RunServices.start_for_tests/6`). One that does not start is an error naming it,
+  (`SymphonyElixir.Runner.RunServices.start_for_tests/6`). The tests have their own place on each (their own
+  database), so what the run's app stored is never in it. One that does not start is an error naming it,
   with its own cause: the files got no result, never a failed test.
 
   A file that holds no test (a helper) runs the manifest's `related` tests in place of its own.

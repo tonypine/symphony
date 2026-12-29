@@ -50,16 +50,29 @@ defmodule SymphonyElixir.Runner.RunServicesTest do
       "running" => false,
       "host" => "postgres",
       "port" => 5432,
-      "env" => %{"DATABASE_URL" => "postgres://postgres@postgres:5432/postgres"}
+      "env" => %{"DATABASE_URL" => "postgres://postgres@postgres:5432/postgres"},
+      "tests_env" => %{"DATABASE_URL" => "postgres://postgres@postgres:5432/tests"}
     }
 
-    redis = %{"service" => "redis", "image" => "redis:7", "declared" => true, "running" => false, "host" => "redis", "port" => 6379, "env" => %{"REDIS_URL" => "redis://redis:6379"}}
+    redis = %{
+      "service" => "redis",
+      "image" => "redis:7",
+      "declared" => true,
+      "running" => false,
+      "host" => "redis",
+      "port" => 6379,
+      "env" => %{"REDIS_URL" => "redis://redis:6379"},
+      "tests_env" => %{"REDIS_URL" => "redis://redis:6379/1"}
+    }
+
     assert %{"success" => true} = answer = RunServices.call("services", nil, "run-1", nil, options)
     assert decode(answer) == %{"services" => [postgres, redis]}
     assert decode(RunServices.call("services", nil, "run-1", %{"service" => "redis"}, options)) == redis
     # One the manifest does not declare reads as it would start.
-    assert %{"service" => "nats", "image" => "nats:latest", "declared" => false, "running" => false, "port" => 4222} =
-             decode(RunServices.call("services", nil, "run-1", %{"service" => "nats"}, options))
+    nats = decode(RunServices.call("services", nil, "run-1", %{"service" => "nats"}, options))
+    assert %{"service" => "nats", "image" => "nats:latest", "declared" => false, "running" => false, "port" => 4222} = nats
+    # The tests have no place of their own on it.
+    refute Map.has_key?(nats, "tests_env")
 
     # A declared service starts as the manifest declares it, and answers what services answers of it.
     started = decode(RunServices.call("start_service", "/agent.sock", "run-1", %{"service" => "redis"}, options))
@@ -167,25 +180,44 @@ defmodule SymphonyElixir.Runner.RunServicesTest do
       start_supervised!({ReportBuffer, directory: Path.join(root, "buffer"), name: buffer})
       services = for {name, version} <- [{"postgres", "16"}, {"redis", "7"}], do: %{"name" => name, "version" => version, "required_by" => [%{"stage" => "tests"}]}
       manifest = %RepoManifest{version: 7, products: [], raw: %{"services" => services}}
-      %{options: Keyword.merge(options, manifest: manifest, report_buffer: buffer, on_asked: fn -> send(self(), :asked) end), buffer: buffer}
+      %{options: Keyword.merge(options, manifest: manifest, report_buffer: buffer, on_asked: fn -> send(self(), :asked) end), buffer: buffer, manifest: manifest}
     end
 
-    test "starts what the runner needs once, for the run, and answers its variables each time", %{options: options, buffer: buffer} do
-      url = "postgres://postgres@postgres:5432/postgres"
+    test "starts what the runner needs once, for the run, and answers the tests' variables each time", %{options: options, buffer: buffer} do
+      url = "postgres://postgres@postgres:5432/tests"
       assert RunServices.start_for_tests("/agent.sock", "run-1", %{"services" => ["postgres"]}, ["a_test.exs"], 5_000, options) == {:ok, %{"DATABASE_URL" => url}}
       assert_received :asked
       assert_received {:added, "/agent.sock", [%{name: "postgres", image: "postgres:16"}], "run-1"}
       assert_received {:within, timeout_ms} when timeout_ms in 1..5_000
-      assert_received {:set_env, %{"DATABASE_URL" => ^url}}
+      # The agent's own commands read the app's.
+      assert_received {:set_env, %{"DATABASE_URL" => "postgres://postgres@postgres:5432/postgres"}}
 
       # A runner that names none needs both: only the other one is started.
-      assert {:ok, %{"DATABASE_URL" => ^url, "REDIS_URL" => "redis://redis:6379"}} = RunServices.start_for_tests("/agent.sock", "run-1", %{}, [], 5_000, options)
+      both = %{"DATABASE_URL" => url, "REDIS_URL" => "redis://redis:6379/1"}
+      assert {:ok, ^both} = RunServices.start_for_tests("/agent.sock", "run-1", %{}, [], 5_000, options)
       assert_received {:added, "/agent.sock", [%{name: "redis"}], "run-1"}
       refute_received {:added, _socket, _services, _run_id}
       recorded = for %{"type" => "service.started", "payload" => payload} <- ReportBuffer.journal(buffer), do: {payload["service"], payload["by"]}
       assert recorded == [{"postgres", "manifest"}, {"redis", "manifest"}]
 
-      assert RunServices.start_for_tests("/agent.sock", "run-1", %{"services" => []}, [], 5_000, options) == {:ok, %{}}
+      # One that needs none is not left with the app's variables, which its command has from the runner.
+      assert RunServices.start_for_tests("/agent.sock", "run-1", %{"services" => []}, [], 5_000, options) == {:ok, both}
+      refute_received {:added, _socket, _services, _run_id}
+    end
+
+    test "tests on a server the run's app filled first read their own database, and the app still reads its own", %{options: options, manifest: manifest} do
+      api = %Product{name: "api", kind: :backend, platform: :web, app: %App{services: ["postgres"]}}
+      manifest = %{manifest | products: [api]}
+      app = %{"DATABASE_URL" => "postgres://postgres@postgres:5432/postgres"}
+
+      assert RunServices.start_for_app("/agent.sock", "run-1", manifest, "api", options) == {:ok, app}
+      assert_received {:added, _socket, [%{name: "postgres", env: %{"POSTGRES_DB" => "tests"}}], _run_id}
+
+      assert RunServices.start_for_tests("/agent.sock", "run-1", %{"services" => ["postgres"]}, [], 5_000, options) ==
+               {:ok, %{"DATABASE_URL" => "postgres://postgres@postgres:5432/tests"}}
+
+      refute_received {:added, _socket, _services, _run_id}
+      assert RunServices.start_for_app("/agent.sock", "run-1", manifest, "api", options) == {:ok, app}
     end
 
     test "starts the ones the workspace's manifest adds to the runner too, though the run began with another manifest", %{options: options, root: root} do

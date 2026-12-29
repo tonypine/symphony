@@ -1441,6 +1441,18 @@ defmodule SymphonyElixir.SituationTest do
       assert cause == "Dispatch is paused: close to limit. " <> reason <> "."
     end
 
+    test "a check that turns red after auto-merge was turned on reads as the PR's next read, never as not known" do
+      arm = %{kind: :arm, rule: "R30", owner: nil, reason: "PR #915 is waiting on checks or branch protection: GitHub auto-merge lands it"}
+      with_checks = fn ci -> put_in(conflicted("Merging", arm).pr_watch.facts.ci, ci) end
+
+      assert %{kind: "waiting_for_ci", word: "Waiting for CI"} = compute(with_checks.(:pending))
+
+      for ci <- [:red, :green] do
+        assert %{kind: "waiting_for_ci", word: "Reading the PR", cause: "The PR watcher reads its PR next."} = compute(with_checks.(ci))
+        refute Situation.not_known?(with_checks.(ci), live())
+      end
+    end
+
     test "when Symphony can't tell what the ticket waits on, it says exactly that, and the Inbox lists it" do
       to_rework = conflicted("QA", %{kind: :to_rework, rule: "R15a", owner: nil, reason: "x"})
       unknowns = [to_rework, record(%{phase: "Human Review"})]

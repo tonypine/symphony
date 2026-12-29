@@ -1678,7 +1678,10 @@ a branch that makes its API need `redis` has it at the next start. One that cann
 by name with its own error. Before a test runner of the
 manifest runs (`run_tests`, or the Changed tests step), the services it needs start, unless they run already.
 They are the ones its entry names in `services` (`services: [postgres]`; `[]` for none), else every service
-`required_by` the stage `tests`; `before` and the tests have their variables. One that cannot start is
+`required_by` the stage `tests`; `before` and the tests have their variables. The tests start from a clean
+place, as in CI: they have their own database (`tests`) on the server the app uses too, their own Redis
+database (1) and their own bucket (`tests`), so an app the agent opened, and its QA seed, never show in them. A
+server with no such places (`rabbitmq`, `nats`, any other image) is the same for both. One that cannot start is
 reported by name with its own error, as no result of the tests. The manifest's `services` are the catalogue, and the
 run's agent also reads it with the `services` tool and starts the one its work needs with
 `start_service` (a declared name, a known name such as `redis`, or a Docker Hub image). The
@@ -1686,7 +1689,7 @@ service runs beside the sandbox until the run ends, its address is in the enviro
 commands (`REDIS_URL`, `DATABASE_URL`, ...), and the ticket's record shows it (`service.started`).
 The Conductor attaches the services a ticket's plan needs when it plans the ticket; the ticket's
 runs then start with them already running.
-`file-storage` gives a run the server, variables and bucket (`files`) a deploy gives, with throwaway
+`file-storage` gives a run the server, variables and bucket (`files`, and `tests` for the tests) a deploy gives, with throwaway
 data and public test keys. `minio` starts the same server on port 9000 with the keys
 `minioadmin`/`minioadmin`, no variables and no bucket; name `minio/minio` with a version for MinIO itself.
 Each service holds half a CPU and 512 MB of the run's slot and a process limit; too many for that

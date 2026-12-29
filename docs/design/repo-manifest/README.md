@@ -286,7 +286,8 @@ folders to projects. v5 has one toolchain for the whole repository:
 - `before` on a runner: steps run each time before it, each from its own `dir` (default the root,
   never the runner's `dir`), with the runner's `env`.
 - `services` on a runner: the services it needs, by name. Symphony starts them before its `before`
-  steps when they do not run yet, and gives both their variables (`DATABASE_URL`). Left out, it needs every
+  steps when they do not run yet, and gives both their variables (`DATABASE_URL`), which name the tests' own
+  database, never the one the run's app fills. Left out, it needs every
   service `required_by` the stage `tests` (one that names `parts` only for test files of theirs); `[]` is none.
   Added to v7 with no new version: a manifest without it reads as before.
 - `test_runners` on a `ci` entry: the test runners (`toolchain.tests[].name`) that run what the check runs. When
