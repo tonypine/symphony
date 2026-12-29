@@ -4,7 +4,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
   alias SymphonyElixir.{Artifacts, Infrastructure, Paths, PhaseSteps, RepoManifest, StepList, TicketEvents, TicketPlan}
   alias SymphonyElixir.Infrastructure.{CommandStream, Secret}
   alias SymphonyElixir.PhaseSteps.LocalSink
-  alias SymphonyElixir.RemoteRuns.{Dispatcher, RefusedReports, Report, RunToken}
+  alias SymphonyElixir.RemoteRuns.{ArtifactCompression, Dispatcher, RefusedReports, Report, RunToken}
   alias SymphonyElixir.RemoteRuns.{SavedWork, SessionTranscripts, TicketContext}
   alias SymphonyElixir.Runner.{ReportBuffer, RunApiClient}
 
@@ -410,6 +410,18 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
     assert File.read!(path) == bytes
   end
 
+  test "an artifact sent compressed is kept as it was before" do
+    session = String.duplicate(~s({"type":"user"}\n), 20_000)
+    meta = %{"kind" => "transcript", "label" => "Agent session s-1", "extension" => ".jsonl"}
+    sent = ArtifactCompression.compress(report(1, "agent.event", nil, %{"artifact" => Base.encode64(session), "artifact_meta" => meta}))
+
+    assert sent["artifact_compression"] == "zstd"
+    assert Report.apply(@run_id, [sent]) == {:ok, 1}
+    assert [%{artifacts: [artifact_id]}] = events()
+    assert {:ok, path} = Artifacts.path(artifact_id)
+    assert File.read!(path) == session
+  end
+
   test "an artifact with no description is kept as step output named for the report's type" do
     assert Report.apply(@run_id, [report(1, "agent.event", nil, %{"artifact" => Base.encode64("out")})]) == {:ok, 1}
 
@@ -720,6 +732,9 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
     test "an artifact that is not base64, or not text, is refused" do
       assert [%{reasons: ["artifact is not valid base64"]}] = refused([report(1, "agent.event", nil, %{"artifact" => "***"})])
       assert [%{reasons: ["artifact must be base64 text"]}] = refused([report(1, "agent.event", nil, %{"artifact" => 7})])
+      compression = fn name -> %{"artifact" => Base.encode64("not compressed"), "artifact_compression" => name} end
+      assert [%{reasons: ["artifact is not valid zstd"]}] = refused([report(1, "agent.event", nil, compression.("zstd"))])
+      assert [%{reasons: ["artifact_compression must be zstd"]}] = refused([report(1, "agent.event", nil, compression.("gzip"))])
       assert [%{reasons: ["artifact_meta needs an artifact"]}] = refused([report(1, "agent.event", nil, %{"artifact_meta" => %{"kind" => "log"}})])
 
       assert [%{reasons: ["artifact is refused: unsupported_mime"]}] =

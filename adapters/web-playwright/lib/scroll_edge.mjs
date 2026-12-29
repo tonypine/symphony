@@ -61,7 +61,8 @@ export async function inPageScrollToEdge(element, { point, edge, restMs, turnMs,
 }
 
 // What a scroll with no target scrolls: the page, or, when the page does not scroll the way asked (an app
-// laid out to the window), the scroll area at the middle of the window. Sent to the page whole, as above.
+// laid out to the window), the scroll area at the middle of the window; null when neither does. Sent to the page
+// whole, as above.
 export function inPageWindowScrollArea({ sideways }) {
   const { documentElement: root, body } = document;
   const overflowOf = (node) => (sideways ? getComputedStyle(node).overflowX : getComputedStyle(node).overflowY);
@@ -76,7 +77,7 @@ export function inPageWindowScrollArea({ sideways }) {
 
   let area = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
   while (area && !(scrollsByStyle(area) && isLonger(area))) area = area.parentElement;
-  return area ?? page;
+  return area;
 }
 
 // Scrolls an area by a distance at once, answering how far it moved. Sent to the page whole, as above.
@@ -84,4 +85,17 @@ export function inPageScrollBy(area, { x, y }) {
   const before = { x: area.scrollLeft, y: area.scrollTop };
   area.scrollBy({ left: x, top: y, behavior: "instant" });
   return { x: area.scrollLeft - before.x, y: area.scrollTop - before.y };
+}
+
+// Whether anything scrolls at a page's point: an element there, or the page. Sent to the page whole, as above.
+export function inPageScrollsAt({ x, y }) {
+  const page = document.scrollingElement ?? document.documentElement;
+  const isLonger = (node) => node.scrollHeight > node.clientHeight || node.scrollWidth > node.clientWidth;
+  let node = document.elementFromPoint(x, y);
+  while (node && node !== document.body && node !== document.documentElement) {
+    const { overflowX, overflowY } = getComputedStyle(node);
+    if (/(auto|scroll|overlay)/.test(overflowY + overflowX) && isLonger(node)) return true;
+    node = node.parentElement;
+  }
+  return isLonger(page);
 }

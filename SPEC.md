@@ -6189,7 +6189,7 @@ SHA-256 digest alone, and revoked when the run ends; a token that does not open 
 The sandbox runs untrusted code, so nothing the runner sends names what it acts on: every call acts
 on the run's own ticket, repository and branch, read from the spec Symphony kept.
 
-- `POST reports` (`{protocol, reports: [{seq, type, payload, artifact?, artifact_meta?, head_sha?}]}`
+- `POST reports` (`{protocol, reports: [{seq, type, payload, artifact?, artifact_compression?, artifact_meta?, head_sha?}]}`
   → `{applied_through}`): the run's events, numbered from 1 and resent from `applied_through` until
   acknowledged. A batch is checked whole before any of it is applied: each `type` MUST be one the
   step walker records or one of the runner's own (`run.prepared`, `run.setup_step`, `runtime.added`, `runtime.not_added`, `service.started`,
@@ -6326,9 +6326,9 @@ repository supplies only the commands, through its manifest's toolchain boxes. I
 `tests_changed`, `tests_related`, `tests_wider`, `e2e_tests` (only when a scenario has a run
 line), `handoff` (delegated); every machine step returns to `code` on failure.
 Rework reads the open findings first (`findings`) and enters at `code`, as Review Feedback does;
-CI Fix enters at `fix`, runs `failed_check` before `tests_changed` and hands off with no plan check. Its
-`tests_related` and `tests_wider` MUST end skipped, with the reason: CI runs them on the pushed head. In a run
-sent for a merge conflict `tests_related` MUST run instead, for the files that conflicted: the ones that conflict
+CI Fix enters at `fix`, runs `failed_check` before `tests_changed` and hands off with no plan check. The
+`tests_related` and `tests_wider` of a Rework and of a CI Fix MUST end skipped, with the reason: CI runs them on
+the pushed head. In a CI Fix sent for a merge conflict `tests_related` MUST run instead, for the files that conflicted: the ones that conflict
 when git merges again the parents of each merge the branch made since the head the conflict was found on. When
 they cannot be known (the branch was rebased, git cannot make a merge again, or no merge conflicted in a file still there), it MUST run
 for every file the branch changes.

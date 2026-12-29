@@ -3995,7 +3995,8 @@ toolchain `install` and `prepare` commands, in the run's runtimes), `code` (dele
 tests in four tiers (`tests_last_failures`, `tests_changed`, `tests_related`, `tests_wider`),
 `e2e_tests` (only for a repository whose manifest has a scenario with a run line) and
 `handoff` (delegated). Every machine step returns to `code` on failure. A Rework run reads the open
-findings first (`findings`) and enters at `code`, as a Review Feedback run does; a CI Fix run enters
+findings first (`findings`) and enters at `code`, as a Review Feedback run does, and skips `tests_related` and
+`tests_wider`, as a CI Fix run does; a CI Fix run enters
 at its own agent step (`fix`), runs again what failed on GitHub (`failed_check`) after
 `tests_last_failures` and before `tests_changed`, skips `tests_related` and `tests_wider` (CI runs them
 on the pushed head, and each step's reason says so), and hands off with no plan check. A CI Fix run sent for a

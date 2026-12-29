@@ -106,11 +106,12 @@ func (m *Machine) copyMaking() hostvm.Making { return hostvm.MakingIn(m.vmFolder
 func (m *Machine) jobCopyReady(vms map[string]string) error {
 	m.copying.mu.Lock()
 	defer m.copying.mu.Unlock()
-	if m.copying.making {
-		return errors.New(makingCopy)
-	}
+	// First, as a making keeps the whole copy and deletes the older ones a moment before it ends.
 	if m.jobCopyThere(vms) {
 		return nil
+	}
+	if m.copying.making {
+		return errors.New(makingCopy)
 	}
 	if m.copying.failure != nil && m.now().Sub(m.copying.failedAt) < m.CopyRetry {
 		return fmt.Errorf("This Mac could not make its job VM's copy, and tries again at %s: %w", m.copying.failedAt.Add(m.CopyRetry).Format("15:04"), m.copying.failure)

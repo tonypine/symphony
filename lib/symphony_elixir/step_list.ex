@@ -18,9 +18,9 @@ defmodule SymphonyElixir.StepList do
   to `code` on failure, as the handoff does when GitHub refuses the branch Symphony pushes there. A Rework run reads the open findings first (`findings`) and enters at
   `code`, as a Review Feedback run does, which answers its pull request's review comments; a CI
   Fix run enters at its own agent step (`fix`), runs again what failed on GitHub (`failed_check`)
-  before its changed tests, and hands off with no plan check. It skips the related and the wider
-  tests, saying so (`skip_reason/4`): CI runs them on the head it pushes. One sent for a merge conflict
-  runs the related tests, for the files that conflicted (`SymphonyElixir.PhaseSteps`).
+  before its changed tests, and hands off with no plan check. A Rework and a CI Fix run skip the related
+  and the wider tests, saying so (`skip_reason/4`): CI runs them on the head they push. A CI Fix run sent
+  for a merge conflict runs the related tests, for the files that conflicted (`SymphonyElixir.PhaseSteps`).
 
   A step bound to a box runs when an entry of that box applies to the changed files on the run's
   host (`skip_reason/4`, through `SymphonyElixir.StaticChecks.entries/4` and
@@ -45,6 +45,7 @@ defmodule SymphonyElixir.StepList do
     tests: "test runner",
     wider: "wider test run"
   }
+  @rework_left_to_ci "a Rework run tests only what failed last and the test files the branch changes; CI runs the rest on the pushed head"
   @left_to_ci "a CI Fix run tests only what failed on GitHub and the test files the branch changes; CI runs the rest on the pushed head"
   @conflict_left_to_ci "a CI Fix run for a merge conflict tests only the files that conflicted and the test files the branch changes; CI runs the rest on the pushed head"
   @tier_words %{last_failures: "last failures", changed: "changed tests", related: "related tests"}
@@ -68,7 +69,8 @@ defmodule SymphonyElixir.StepList do
     case kind do
       :implementation -> [prepare() | coding_steps(manifest, "code")]
       :ci_fix -> ci_fix_steps(manifest, Keyword.get(opts, :conflict?, false))
-      kind when kind in [:rework, :review_feedback] -> [findings() | coding_steps(manifest, "code")]
+      :rework -> [findings() | manifest |> coding_steps("code") |> Enum.map(&leave_to_ci(&1, [:related, :wider], @rework_left_to_ci))]
+      :review_feedback -> [findings() | coding_steps(manifest, "code")]
     end
   end
 
@@ -235,17 +237,16 @@ defmodule SymphonyElixir.StepList do
 
   # What failed on GitHub runs before the changed tests, after the tests the run itself failed in its last round.
   defp ci_fix_steps(manifest, conflict?) do
+    {left_tiers, reason} = if conflict?, do: {[:wider], @conflict_left_to_ci}, else: {[:related, :wider], @left_to_ci}
     {before_changed_tests, changed_tests_on} = "fix" |> check_steps() |> Enum.split_while(&(&1.id != "tests_changed"))
 
     [%Step{id: "fix", title: if(conflict?, do: "Resolve the merge conflict", else: "Fix the failed check"), mode: "delegated"} | before_changed_tests] ++
       [%Step{id: "failed_check", title: "The failed check", mode: "machine", timeout_ms: 3_600_000, on_fail: "fix"}] ++
-      Enum.map(changed_tests_on, &leave_to_ci(&1, conflict?)) ++
+      Enum.map(changed_tests_on, &leave_to_ci(&1, left_tiers, reason)) ++
       e2e_tests(manifest, "fix") ++ [handoff("Hand off: push the fix", "fix")]
   end
 
-  defp leave_to_ci(%Step{tier: :wider} = step, true), do: %{step | skip_reason: @conflict_left_to_ci}
-  defp leave_to_ci(%Step{tier: tier} = step, false) when tier in [:related, :wider], do: %{step | skip_reason: @left_to_ci}
-  defp leave_to_ci(step, _conflict?), do: step
+  defp leave_to_ci(%Step{tier: tier} = step, left_tiers, reason), do: if(tier in left_tiers, do: %{step | skip_reason: reason}, else: step)
 
   defp code_step(agent_step), do: %Step{id: agent_step, title: "Write the code", mode: "delegated"}
 

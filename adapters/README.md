@@ -107,10 +107,15 @@ to `registry.yml`.
   window's picture leaves out. A platform that cannot tell the window from the screen declares
   `ui_look.window` `limited`, and one with no screen around it `ui_look.screen` `unsupported`: never
   answer another picture than the one asked for without saying so. The web waits up to 3 seconds for the
-  images in the window to load before its picture: a page loads one marked lazy only once it is scrolled near.
+  images in the window to load before its picture: a page loads one marked lazy only once it is scrolled near. A
+  `catalog_draw` waits for every image of the entry's page, which it pictures whole.
 - An element's states say whether it is in view (`visible`) or shown and scrolled out of it (`out_of_view`), where the
   platform tells that from hidden: web and macOS by what cuts it off, a scroll area or something that does not scroll;
-  Android only says it is not displayed, so an element says neither. A wait takes both as shown.
+  Android only says it is not displayed, so an element says neither. A wait takes both as shown. A control the web
+  draws nowhere, a radio or a checkbox drawn as its label, says what its label is, since that is where it is clicked.
+- A page the app shows inside another (an iframe) is part of it: `look` gives its elements under the iframe, a `group`
+  named by its title, a find looks in it, and every frame counts from the window's corner, at the size it is drawn.
+  A handle or a point in it is acted on and scrolled as any other. One whose iframe is not shown is left out.
 - `current` is `aria-current` alone (a navigation's link to the open page): web-playwright says it, and the other
   platforms, which have nothing like it, never do. What a native app marks as picked is `selected`.
 - `x` and `y` are a position everywhere but in a scroll's `by` and `moved`, its distances.

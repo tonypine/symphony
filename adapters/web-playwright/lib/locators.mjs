@@ -65,12 +65,14 @@ const NEVER_DESCRIBED = "self::script or self::style or self::template or self::
 // An element with no role of its own: no explicit one, or one that hides its implicit role.
 const ROLELESS = `not(${NEVER_DESCRIBED}) and (@role = 'none' or @role = 'presentation' or @role = 'generic' or ((not(@role) or normalize-space(@role) = '') and not(${IMPLICIT_ROLE})))`;
 const OWN_TEXT = "text()[normalize-space()]";
+// An iframe with no role of its own, or a hidden one, is the group of what its page shows.
+const IFRAME_GROUP = "not(@role) or normalize-space(@role) = '' or @role = 'none' or @role = 'presentation' or @role = 'generic'";
 
 // The XPath of the elements look gives a role that no ARIA role stands for, by protocol role.
 function roleOfNoAriaRole(role, testIdAttribute) {
   const xpaths = {
     text: `.//*[${ROLELESS}][${OWN_TEXT}]`,
-    group: testIdAttribute ? `.//*[${ROLELESS}][@${testIdAttribute}][not(${OWN_TEXT})]` : null,
+    group: [`.//iframe[${IFRAME_GROUP}]`, ...(testIdAttribute ? [`.//*[${ROLELESS}][@${testIdAttribute}][not(${OWN_TEXT})]`] : [])].join(" | "),
     textbox: ".//*[@contenteditable and @contenteditable != 'false' and not(@role) and not(ancestor::*[@contenteditable and @contenteditable != 'false'])]",
     button: ".//summary[not(@role)]",
   };

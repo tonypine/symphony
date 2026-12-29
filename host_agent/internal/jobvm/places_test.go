@@ -149,6 +149,16 @@ func TestATicketsVMIsClonedFromAnOlderCopyWhileTheNewOneIsMade(t *testing.T) {
 	}
 }
 
+func TestAWholeCopyIsUsedWhileItsMakingStillEnds(t *testing.T) {
+	m, _ := newWorld(t).machine(DefaultSettings)
+	m.copying.making = true
+	name, done, err := m.UseCopy(context.Background())
+	if err != nil || name != jobCopy() {
+		t.Fatalf("%q %v", name, err)
+	}
+	done()
+}
+
 func TestACopyThatDoesNotSayWhatItOffersIsNotKept(t *testing.T) {
 	w := newWorld(t).withoutJobCopy()
 	w.fail = []string{"tart exec " + copyMakingName + " /usr/bin/sudo -n " + agentProgram + " " + CapabilitiesCommand}
