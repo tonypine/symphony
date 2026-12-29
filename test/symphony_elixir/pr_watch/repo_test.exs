@@ -1913,7 +1913,8 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
     end
 
     test "a rework run that starts while GitHub is read is at work: its red head gets no CI Fix beside it", %{repo_key: repo_key} do
-      {:ok, _hold} = TicketEvents.record(repo_key, "1", "conductor.instructions", %{junction: "before_merge", text: "CI is red.", route: "hold"})
+      hold = %{junction: "before_merge", text: "CI is red.", route: "hold"}
+      {:ok, _hold} = TicketEvents.record(repo_key, "1", "conductor.instructions", hold)
       issues!([with_pr(repo_key, issue("1", "Rework"), 1)])
       red = %{ci: :red, failing_check: "specs", failed_checks: [], check_names: ["specs"], new_test_failure: true}
       reads!(%{pr_url(1) => {:ok, read_of(pr_url(1), red)}})
@@ -1921,7 +1922,8 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       pid = start_repo!(repo_key, tracker: AskingTracker, github: DisarmingGitHub, fetch: RunStartingFetch)
       assert {:ok, _summary} = Repo.poll(pid)
 
-      assert %{facts: %Facts{run: :active, merge_guard: :clear}, decision: %{rule: "R9", kind: :wait}} = watch(repo_key, "1")
+      assert %{facts: %Facts{run: :active, merge_guard: :clear}, decision: decision} = watch(repo_key, "1")
+      assert %{rule: "R9", kind: :wait} = decision
       refute_received {:moved, "1", _state}
     end
 
