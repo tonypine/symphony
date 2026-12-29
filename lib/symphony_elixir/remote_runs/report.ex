@@ -4,7 +4,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   `SymphonyElixirWeb.RunApiController`): the same events and artifacts the step walker records on
   the Mac through `SymphonyElixir.PhaseSteps.LocalSink`.
 
-  A report is `%{"seq", "type", "payload", "artifact", "artifact_meta", "head_sha"}`: the runner
+  A report is `%{"seq", "type", "payload", "artifact", "artifact_compression", "artifact_meta", "head_sha"}`: the runner
   numbers its reports from 1 and resends what Symphony has not acknowledged. The sandbox runs
   untrusted code, so a batch is checked whole before any of it is applied (`validate/1`): the `type`
   must be one the walker records through its sink (`step.started`, `step.completed`, `note`) or one
@@ -31,8 +31,8 @@ defmodule SymphonyElixir.RemoteRuns.Report do
       with the transcript as its artifact: the artifact is kept and put on that event
       (`SymphonyElixir.TicketEvents.attach_artifacts/2`).
 
-  An `artifact` must be base64 of a size
-  and type the store keeps, described by an `artifact_meta` with a store `kind`, a short `label` and
+  An `artifact` must be base64, of the artifact or, when `artifact_compression` is `zstd`, of it compressed
+  (`SymphonyElixir.RemoteRuns.ArtifactCompression`), of a size and type the store keeps, described by an `artifact_meta` with a store `kind`, a short `label` and
   a plain `extension` (`.log`); `head_sha` is a 40-digit hex string or nothing. A batch with any
   invalid report is refused with each report's `seq` and reasons, and nothing of it is applied.
 
@@ -59,8 +59,8 @@ defmodule SymphonyElixir.RemoteRuns.Report do
 
   alias SymphonyElixir.{Artifacts, CheckProof, ChecksHold, CodeSpan, RunStore, TicketEvents, TicketJourney}
   alias SymphonyElixir.PhaseSteps.LocalSink
-  alias SymphonyElixir.RemoteRuns.{Dispatcher, FinishedRun, HostRun, RefusedReports, RunSpec, SavedWork}
-  alias SymphonyElixir.RemoteRuns.SessionTranscripts
+  alias SymphonyElixir.RemoteRuns.{ArtifactCompression, Dispatcher, FinishedRun, HostRun, RefusedReports}
+  alias SymphonyElixir.RemoteRuns.{RunSpec, SavedWork, SessionTranscripts, TransferLimits}
   alias SymphonyElixir.TicketEvents.Types
 
   # What the step walker records through its sink, the runner's own events and what the agent's
@@ -615,6 +615,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
 
   defp decode_artifact(encoded, report) do
     with {:ok, bytes} <- decode(encoded),
+         {:ok, bytes} <- decompress(bytes, report["artifact_compression"]),
          {:ok, meta} <- check_meta(report["artifact_meta"], report["type"]),
          :ok <- fits(meta, bytes) do
       {:ok, bytes, meta}
@@ -627,6 +628,15 @@ defmodule SymphonyElixir.RemoteRuns.Report do
       :error -> {:error, ["artifact is not valid base64"]}
     end
   end
+
+  defp decompress(bytes, nil), do: {:ok, bytes}
+
+  defp decompress(bytes, "zstd") do
+    most_bytes = TransferLimits.artifact_max_bytes()
+    with {:error, reason} <- ArtifactCompression.decompress(bytes, most_bytes), do: {:error, [reason]}
+  end
+
+  defp decompress(_bytes, _other), do: {:error, ["artifact_compression must be zstd"]}
 
   defp fits(%{kind: kind, extension: extension}, bytes) do
     case Artifacts.check_bytes(kind, bytes, extension) do

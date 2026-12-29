@@ -5,6 +5,16 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
 
   alias SymphonyElixir.Runner.{EgressProxy, ReportBuffer, RunApiClient}
 
+  # In place of the network: tells the test how long the client waits for the answer to each report it sends alone.
+  defmodule WaitTeller do
+    @spec run(Req.Request.t()) :: {Req.Request.t(), Req.Response.t()}
+    def run(%{body: body, options: options} = request) do
+      [%{"seq" => seq, "payload" => %{"test" => test}}] = body |> IO.iodata_to_binary() |> Jason.decode!() |> Map.fetch!("reports")
+      send(String.to_existing_atom(test), {:waits, seq, options.receive_timeout})
+      {request, Req.Response.json(%{"applied_through" => seq})}
+    end
+  end
+
   @fake_run_token "run-token-test-not-a-real-token"
   @api_url "https://symphony.test/run-api/run-1"
   # A test tunnel quiet this long is closed, so none outlives its test.
@@ -156,7 +166,22 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
     {:ok, {_ip, port}} = ThousandIsland.listener_info(bandit)
     start_client(context, api_url: "http://127.0.0.1:#{port}/run-api/run-1", req_options: [])
 
-    for seq <- 1..3, do: assert_receive({:request, _auth, %{"reports" => [%{"seq" => ^seq}]}})
+    for seq <- 1..3, do: assert_receive({:request, _auth, %{"reports" => [%{"seq" => ^seq, "artifact_compression" => "zstd"}]}})
+  end
+
+  test "a report with a large artifact is waited for as long as Cloudflare waits, any other 30 s", context do
+    test = :"waits_#{System.unique_integer([:positive])}"
+    Process.register(self(), test)
+    start_buffer(context)
+
+    for {bytes, seq} <- [{"small", 1}, {:crypto.strong_rand_bytes(1_000_000), 2}] do
+      artifact = %{id: "runner-#{seq}", bytes: bytes, kind: "file", label: "output", extension: ".bin"}
+      ReportBuffer.append("step.completed", %{test: test}, artifact, server: context.buffer)
+    end
+
+    start_client(Map.put(context, :plug, nil), req_options: [adapter: WaitTeller])
+    assert_receive {:waits, 1, 30_000}
+    assert_receive {:waits, 2, 100_000}
   end
 
   test "503 acks what Symphony applied and resends the rest", context do

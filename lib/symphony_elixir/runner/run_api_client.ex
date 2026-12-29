@@ -6,7 +6,8 @@ defmodule SymphonyElixir.Runner.RunApiClient do
 
   `flush/1` is the trigger: the buffer calls it after each append, and the client flushes once when
   it starts, which sends what a restarted runner left unacknowledged. A flush sends the unacknowledged
-  reports in batches of at most 100 reports and at most 1 MB (a larger report goes alone) until none
+  reports in batches of at most 100 reports and at most 1 MB (a larger report goes alone, its artifact
+  compressed, `SymphonyElixir.RemoteRuns.ArtifactCompression`) until none
   is left, and acknowledges each batch with the `applied_through` Symphony answers:
 
     * `200`: acknowledged up to `applied_through`; the rest is sent next.
@@ -60,7 +61,7 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   require Logger
 
   alias SymphonyElixir.FailureCause
-  alias SymphonyElixir.RemoteRuns.RunSpec
+  alias SymphonyElixir.RemoteRuns.{ArtifactCompression, RunSpec, TransferLimits}
   alias SymphonyElixir.Runner.{ReportBuffer, SecretRedaction}
 
   @batch_reports 100
@@ -321,10 +322,14 @@ defmodule SymphonyElixir.Runner.RunApiClient do
 
   # The one way out of the runner to Symphony.
   defp send_request(method, path, options, connection) do
-    options = if options[:json], do: Keyword.update!(options, :json, &SecretRedaction.redact_request/1), else: options
+    options = if options[:json], do: Keyword.update!(options, :json, &(&1 |> SecretRedaction.redact_request() |> compress_artifacts())), else: options
     target = [method: method, url: connection.api_url <> path, auth: {:bearer, connection.run_token.()}, retry: false]
     Req.request(target ++ options ++ connection.req_options)
   end
+
+  # After the secrets are taken out, which are not found in compressed bytes.
+  defp compress_artifacts(%{"reports" => reports} = body), do: %{body | "reports" => Enum.map(reports, &ArtifactCompression.compress/1)}
+  defp compress_artifacts(body), do: body
 
   @impl true
   def init(options) do
@@ -429,8 +434,10 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   defp acknowledge(_body, _state), do: :ok
 
   defp post(batch, state) do
-    body = %{protocol: RunSpec.protocol(), reports: Enum.map(batch, &Map.take(&1, @envelope))}
-    send_request(:post, "/reports", [json: body, receive_timeout: @receive_timeout_ms], state)
+    body = %{"protocol" => RunSpec.protocol(), "reports" => Enum.map(batch, &Map.take(&1, @envelope))}
+    large? = Enum.any?(batch, &(byte_size(&1["artifact"] || "") > @batch_bytes))
+    receive_timeout = if large?, do: TransferLimits.answer_wait_ms(), else: @receive_timeout_ms
+    send_request(:post, "/reports", [json: body, receive_timeout: receive_timeout], state)
   end
 
   # At most @batch_reports reports and @batch_bytes of JSON; the first report goes whatever its size.

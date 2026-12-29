@@ -10,7 +10,7 @@ defmodule SymphonyElixir.RemoteRuns.TransferLimits do
   | Command stream (`GET /agent/commands`) | Symphony → host | events | a keep-alive every 15 s |
   | Agent reports, acks, enrolment (`/agent/*` JSON) | host → Symphony | under Plug.Parsers' 8 MB | answered at once |
   | Agent binary, runner tarball (`/agent/binary`, `/agent/runner`) | Symphony → host | any: a response | sent from disk at once |
-  | Run reports, artifacts and transcripts (`POST /run-api/:run_id/reports`) | runner → Symphony | ≤ `body_max_bytes/0`: an artifact is at most `artifact_max_bytes/0` | answered at once |
+  | Run reports, artifacts and transcripts (`POST /run-api/:run_id/reports`) | runner → Symphony | ≤ `body_max_bytes/0`: an artifact is at most `artifact_max_bytes/0`, and a large one goes compressed (`SymphonyElixir.RemoteRuns.ArtifactCompression`) | answered once received: a runner waits `answer_wait_ms/0` for a large one |
   | Ledger tool's attached files (`POST /run-api/:run_id/tools/ticket_record`) | runner → Symphony | ≤ `body_max_bytes/0`, checked by the runner first | as a forwarded tool |
   | Forwarded tools (`POST /run-api/:run_id/tools/:name`) | runner → Symphony | small | ≤ `response_wait_ms/0`, then `202` and the call is waited for again (`GET /run-api/:run_id/tool_calls/:id`) |
   | The Conductor's answers on waivers (`POST /run-api/:run_id/waiver_answers`) | runner → Symphony | small | as a forwarded tool |
@@ -30,6 +30,7 @@ defmodule SymphonyElixir.RemoteRuns.TransferLimits do
   @body_max_bytes 95_000_000
   # A report's envelope around its artifact's base64 (`SymphonyElixirWeb.Plugs.RawBodyReader`).
   @envelope_bytes 2_000_000
+  @answer_wait_ms 100_000
   @response_wait_ms 60_000
   @keep_alive_ms 20_000
 
@@ -51,6 +52,10 @@ defmodule SymphonyElixir.RemoteRuns.TransferLimits do
   """
   @spec artifact_max_bytes(pos_integer()) :: pos_integer()
   def artifact_max_bytes(configured \\ Config.artifact_max_bytes()), do: min(configured, div((@body_max_bytes - @envelope_bytes - 4) * 3, 4))
+
+  @doc "How long the sender of a large body waits for its answer: as long as Cloudflare does, since one sent again meanwhile slows the first."
+  @spec answer_wait_ms() :: pos_integer()
+  def answer_wait_ms, do: @answer_wait_ms
 
   @doc "How long Symphony holds a request before it answers that the work goes on: well under Cloudflare's 100 s."
   @spec response_wait_ms() :: pos_integer()
