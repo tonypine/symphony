@@ -5023,8 +5023,9 @@ installed with `runtime_add`, or by the next command that needs it when it is on
 
 ### The `run_checks` tool
 
-A coding run (not the reviewer, not QA) formats and checks its own change with `run_checks`, which
-takes no argument. It works on the files the step list gives its own steps: what the workspace
+A coding run (not the reviewer, not QA) formats and checks its own change with `run_checks`. Its one
+argument, `slow`, also runs the entries with `cost: slow` (a whole repository's type check, say), which
+the step list otherwise runs after the code step. It works on the files the step list gives its own steps: what the workspace
 changed against the merge-base with the repository's base branch, committed or not, the files nobody
 tracks yet included and the deleted ones left out. It runs on Symphony's host in the run's workspace
 (a workspace on an SSH worker is refused).
@@ -5044,8 +5045,8 @@ and any other file `git status --porcelain` lists only afterwards), which the ru
 findings as `check: file:line: message` lines read from what the tool printed (one finding
 with its last 30 lines when nothing reads; a check that failed and printed nothing says so, with its exit status), `not_run` when its checks checked nothing, or `empty` when the manifest has
 nothing in that box for the files, which is never a pass. A check that did not run (the host lacks
-its tool, a timeout, a command that cannot start) is listed in `not_run` with why, never as a
-finding.
+its tool, a timeout, a command that cannot start, a slow one the call did not ask for) is listed in
+`not_run` with why, never as a finding.
 At most 30 findings are returned over all the checks, plus `more_findings`; never the full output. A
 run with no manifest is refused (`no_manifest`).
 

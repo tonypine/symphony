@@ -304,9 +304,11 @@ defmodule SymphonyElixir.PhaseSteps.ToolRows do
   defp fields_summary("run_tests", %{"passed" => passed, "failed" => failed}) when is_integer(passed) and is_integer(failed),
     do: if(failed > 0, do: "#{passed} passed, #{failed} failed", else: "#{passed} passed")
 
+  defp fields_summary("run_checks", %{"checks" => []}), do: "nothing to check"
+
   defp fields_summary("run_checks", %{"checks" => checks}) when is_list(checks) do
     case Enum.count(checks, &(Map.get(&1, "result") == "findings")) do
-      0 -> if checks == [], do: "nothing to check", else: "all clear"
+      0 -> if Enum.all?(checks, &(&1["result"] == "not_run")), do: "nothing checked", else: "all clear"
       boxes -> counted(boxes, "check") <> " with findings"
     end
   end

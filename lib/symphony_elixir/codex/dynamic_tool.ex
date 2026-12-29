@@ -694,7 +694,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     "run_tests" => ["files", "tests", "repeat", "runner"],
     "list_tests" => ["files"],
     "run_e2e_tests" => ["scenario", "tests"],
-    "run_checks" => [],
+    "run_checks" => ["slow"],
     "manifest_check" => ["show", "sections"],
     "manifest_write_entry" => ["section", "name", "entry"],
     "review_verdict" => Verdict.tool_arguments(),
@@ -899,7 +899,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp execute_tool("list_tests", context, args, _opts), do: ListTests.run(context, args)
   defp execute_tool("run_e2e_tests", context, args, opts), do: RunEndToEndTests.run(context, args, opts)
   defp execute_tool("infrastructure_" <> _rest = tool, context, args, _opts), do: InfrastructureTools.call(tool, context, args)
-  defp execute_tool("run_checks", context, _args, opts), do: RunChecks.run(context, opts)
+  defp execute_tool("run_checks", context, args, opts), do: RunChecks.run(context, args, opts)
   defp execute_tool("manifest_check", context, args, _opts), do: ManifestCheck.run(context, args)
   defp execute_tool("manifest_write_entry", context, args, _opts), do: ManifestWriteEntry.run(context, args)
   defp execute_tool("code_search", context, args, _opts), do: CodeLookup.search(context, args)

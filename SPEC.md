@@ -7053,7 +7053,8 @@ Scoped GitHub tool extension contract:
 - A test step whose command passes MUST pass when it was given no test file, saying when no test ran
   or no result was read, and MUST fail when it was given test files and ran none of their tests.
 - `run_checks`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's) and MUST
-  take no argument: it works on the files the workspace changed against its base, the ones the step
+  take no argument but `slow`, which also runs the slow checks; without it, its answer MUST name the
+  slow checks that apply and did not run. It works on the files the workspace changed against its base, the ones the step
   list gives its own steps, deleted ones left out. It MUST find what to run from the workspace (the
   nearest project marker at or above each file) and MUST NOT run a formatter or a check the project
   does not declare. It runs the formatters in write mode, then the static checks, and MUST return

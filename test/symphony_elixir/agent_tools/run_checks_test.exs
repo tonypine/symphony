@@ -72,8 +72,11 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
     |> Keyword.merge(extra)
   end
 
-  defp call(opts) do
-    response = DynamicTool.execute("run_checks", %{}, opts)
+  # A slow check a call leaves out, as its box says it.
+  @left_out ["swift build: a slow check: it runs after your code step, or now with `slow: true`"]
+
+  defp call(opts, args \\ %{}) do
+    response = DynamicTool.execute("run_checks", args, opts)
     {response["success"], Jason.decode!(response["output"])}
   end
 
@@ -85,13 +88,14 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
     end
   end
 
-  test "a coding run has the tool, with no argument; the reviewer and QA do not" do
+  test "a coding run has the tool, whose one argument is `slow`; the reviewer and QA do not" do
     assert "run_checks" in Enum.map(DynamicTool.tool_specs(), & &1["name"])
     refute "run_checks" in Enum.map(DynamicTool.tool_specs(:read_only), & &1["name"])
     refute "run_checks" in Enum.map(DynamicTool.tool_specs(:qa), & &1["name"])
 
     spec = RunChecks.tool_spec()
-    assert spec["inputSchema"]["properties"] == %{}
+    assert %{"slow" => %{"type" => "boolean"}} = spec["inputSchema"]["properties"]
+    assert map_size(spec["inputSchema"]["properties"]) == 1
 
     assert spec["description"] ==
              "Format the files this run changed and run the repo's fast static checks on them. " <>
@@ -110,7 +114,7 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
     assert result["checks"] == [
              %{"box" => "format", "ran" => ["mix format"], "result" => "ok"},
              %{"box" => "lint", "ran" => ["credo"], "result" => "findings", "findings" => ["credo: lib/new.ex:1: Modules should have a @moduledoc tag."]},
-             %{"box" => "types", "ran" => ["compile"], "result" => "ok"}
+             %{"box" => "types", "ran" => ["compile"], "result" => "ok", "not_run" => @left_out}
            ]
 
     refute Map.has_key?(result, "more_findings")
@@ -199,7 +203,8 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
     assert ran() == []
 
     Process.put(:listing, "M\ttest/a.ex\n")
-    assert {true, %{"checks" => [%{"box" => "format", "result" => "ok"}, %{"box" => "lint", "result" => "empty"}, %{"box" => "types", "result" => "empty"}]}} = call(session(ctx))
+    assert {true, %{"checks" => [%{"box" => "format", "result" => "ok"}, %{"box" => "lint", "result" => "empty"}, types]}} = call(session(ctx))
+    assert types == %{"box" => "types", "ran" => [], "result" => "not_run", "not_run" => @left_out}
     assert ran() == ["mix format"]
     :ok = RunStore.clear()
     :ok = put_ticket_record(@issue_id, @repo_key)
@@ -208,6 +213,23 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
     refute Map.has_key?(result, "recorded")
     assert ran() == []
     assert RunStore.list_ticket_events(@issue_id, types: ["checks.ran"]) == []
+  end
+
+  test "with `slow` it runs the slow checks too, and leaves none out", ctx do
+    assert {true, %{"checks" => [_format, _lint, types]}} = call(session(ctx), %{"slow" => true})
+    assert types == %{"box" => "types", "ran" => ["compile", "swift build"], "result" => "ok"}
+    assert List.last(ran()) =~ "swift build"
+  end
+
+  test "a change only a slow check applies to runs nothing and names it", ctx do
+    [toolchain] = @manifest.toolchains
+    manifest = %{@manifest | toolchains: [%{toolchain | format: [], lint: [], types: Enum.filter(toolchain.types, &(&1["cost"] == "slow"))}]}
+
+    assert {true, %{"checks" => checks, "message" => message} = result} = call(session(ctx, manifest: manifest))
+    assert checks == [%{"box" => "types", "ran" => [], "result" => "not_run", "not_run" => @left_out}]
+    assert message =~ "nothing ran"
+    refute Map.has_key?(result, "recorded")
+    assert ran() == []
   end
 
   test "with no runner given it reads the changed files from the workspace itself", ctx do
