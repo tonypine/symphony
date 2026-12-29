@@ -27,16 +27,18 @@ func sayUse(t *testing.T, containers *Containers, name, text string) {
 // from an empty one. What a disk held, or why it was made, goes with its volume.
 func TestAJobNeverStartsOnADiskTooFullForIt(t *testing.T) {
 	const docker, cache = "symphony-github-web-2-docker.img", "symphony-github-web-2-cache.img"
+	large := func(says string) string { return strings.Replace(says, "16384", "65536", 1) }
 	for name, c := range map[string]struct {
 		disk, says string
 		// why is why the disk is made again, "" for one that is kept.
 		why string
 	}{
-		"Docker's with 40% of its bytes free":   {disk: docker, says: summary(400000, 990)},
-		"Docker's with less":                    {disk: docker, says: summary(390000, 990), why: "the one kept had 1.5 of its 3.8 GB free, and a job starts with 40% free"},
-		"Docker's with too few files left":      {disk: docker, says: summary(900000, 399), why: "the one kept had room for 399 of its 1000 files, and a job starts with room for 40%"},
+		"Docker's with 8 GB free":               {disk: docker, says: summary(524288, 990)},
+		"Docker's with less":                    {disk: docker, says: summary(390000, 990), why: "the one kept had 6.0 of its 15.3 GB free, and a job starts with 8.0"},
+		"a large one of Docker's":               {disk: docker, says: large(summary(390000, 990)), why: "the one kept had 23.8 of its 61.0 GB free, and a job starts with 24.4"},
+		"Docker's with too few files left":      {disk: docker, says: summary(900000, 399), why: "the one kept had room for 399000 of its 1000000 files, and a job starts with room for 400000"},
 		"the caches' with 20% of it free":       {disk: cache, says: summary(200000, 200)},
-		"the caches' with less":                 {disk: cache, says: summary(190000, 990), why: "the one kept had 0.7 of its 3.8 GB free, and a job starts with 20% free"},
+		"the caches' with less":                 {disk: cache, says: summary(190000, 990), why: "the one kept had 2.9 of its 15.3 GB free, and a job starts with 3.1"},
 		"one in use when the VM broke":          {disk: docker, says: strings.Replace(summary(900000, 990), "has_journal", "has_journal needs_recovery", 1), why: "could not be read: its file system was not unmounted well"},
 		"one whose file system has errors":      {disk: docker, says: strings.Replace(summary(900000, 990), "clean", "clean with errors", 1), why: `could not be read: its file system was not unmounted well (state "clean with errors")`},
 		"one whose summary leaves out a number": {disk: docker, says: strings.Replace(summary(900000, 990), "Free inodes", "Inodes", 1), why: "could not be read: dumpe2fs says no free inodes"},
@@ -110,8 +112,8 @@ func listOne(t *testing.T, containers *Containers) Found {
 // The disk goes with the runner, and the one that had room stays.
 func TestADiskAJobFilledIsSaidWithItsEndAndGoesWithIt(t *testing.T) {
 	containers, disks := ranJob(t, `{"name":"docker","size_bytes":12884901888,"reused":true,"start":{"used_bytes":3,"size_bytes":1000,"used_inodes":1,"inodes":100}}`)
-	use := func(usedPercent, usedInodes int64) manifest.DiskUse {
-		return manifest.DiskUse{UsedBytes: usedPercent * 10000 * 4096, SizeBytes: 1000000 * 4096, UsedInodes: usedInodes, Inodes: 1000}
+	use := func(usedPercent, usedThousandsOfInodes int64) manifest.DiskUse {
+		return manifest.DiskUse{UsedBytes: usedPercent * 10000 * 16384, SizeBytes: 1000000 * 16384, UsedInodes: usedThousandsOfInodes * 1000, Inodes: 1000000}
 	}
 	uses := map[string]manifest.DiskUse{"/volumes/docker": use(96, 50), "/volumes/cache": use(94, 50)}
 	containers.MountedUse = func(path string) (manifest.DiskUse, bool) { use, mounted := uses[path]; return use, mounted }
@@ -218,14 +220,14 @@ func TestARealDiskJustMadeHasRoom(t *testing.T) {
 		}
 	}
 	file, ctx := filepath.Join(t.TempDir(), "docker.img"), context.Background()
-	made, err := prepareDisk(ctx, "docker", file, 1<<30, 40)
+	made, err := prepareDisk(ctx, "docker", file, 1<<30, neededRoom{percent: 40})
 	if err != nil || made.Reused || made.Problem != "" || made.MadeWhy != "none was kept" {
 		t.Fatalf("%+v, err = %v", made, err)
 	}
 	if use := made.Start; use.SizeBytes < 800<<20 || use.SizeBytes > 1<<30 || use.UsedBytes < 0 || use.UsedBytes > 100<<20 || use.Inodes < 10000 || use.UsedInodes > 100 {
 		t.Fatalf("%+v", made.Start)
 	}
-	if kept, err := prepareDisk(ctx, "docker", file, 1<<30, 40); err != nil || !kept.Reused || *kept.Start != *made.Start {
+	if kept, err := prepareDisk(ctx, "docker", file, 1<<30, neededRoom{percent: 40}); err != nil || !kept.Reused || *kept.Start != *made.Start {
 		t.Fatalf("%+v, err = %v", kept, err)
 	}
 }

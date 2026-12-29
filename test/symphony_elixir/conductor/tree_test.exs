@@ -1645,8 +1645,8 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       parent = waiting!(ctx, subs, entries)
       test = self()
 
-      cancel = fn identifier, note ->
-        send(test, {:cancelled, identifier, note})
+      cancel = fn identifier, note, by ->
+        send(test, {:cancelled, identifier, note, by})
         {:ok, %{}}
       end
 
@@ -1678,7 +1678,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert recalibrate(ctx, operations) == :ok
 
       by = ctx.issue.identifier
-      assert_received {:cancelled, "MT-3", note}
+      assert_received {:cancelled, "MT-3", note, {:conductor, _run_id}}
       assert note == "The Conductor of #{by} cancelled this sub-ticket: The API exports already."
       assert_received {:stopped, "MT-2"}
       assert [_s1, _s2, %{key: "s4", identifier: docs}] = TicketPlan.current(ctx.issue_id).sub_tickets
@@ -1717,7 +1717,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
         %{"op" => "rewrite", "ticket" => "MT-2", "ask" => "Something else.", "stop" => true, "reason" => "Its run can't be stopped."}
       ]
 
-      cancel = fn _identifier, _note -> {:error, :pr_close_failed} end
+      cancel = fn _identifier, _note, _by -> {:error, :pr_close_failed} end
       opts = [cancel: cancel, stop: fn _identifier -> {:ok, %{stopped: false}} end]
       log = capture_log(fn -> assert recalibrate(ctx, refused, opts) == :ok end)
 
@@ -1863,7 +1863,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
 
       test = self()
       stop = fn identifier -> send(test, {:stopped, identifier}) && {:ok, %{stopped: true}} end
-      cancel = fn identifier, _note -> send(test, {:cancelled, identifier}) && {:ok, %{}} end
+      cancel = fn identifier, _note, _by -> send(test, {:cancelled, identifier}) && {:ok, %{}} end
       recalibrate = fn issue_id, ask -> send(test, {:recalibrate, issue_id, ask.payload.text}) end
 
       # The Director's queue move, but for a move to the top, which it refuses as it would for a dependency.

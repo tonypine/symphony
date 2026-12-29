@@ -32,13 +32,18 @@ func hasLessFree(used, size, percent int64) bool {
 	return size > 0 && float64(size-used)*100 < float64(size)*float64(percent)
 }
 
-// getLackOfRoom says what use leaves less than percent free of, "" when it leaves that much of both bytes and files.
-func getLackOfRoom(use manifest.DiskUse, percent int64) string {
-	switch {
-	case hasLessFree(use.UsedBytes, use.SizeBytes, percent):
-		return fmt.Sprintf("had %.1f of its %.1f GB free, and a job starts with %d%% free", inGB(use.SizeBytes-use.UsedBytes), inGB(use.SizeBytes), percent)
-	case hasLessFree(use.UsedInodes, use.Inodes, percent):
-		return fmt.Sprintf("had room for %d of its %d files, and a job starts with room for %d%%", use.Inodes-use.UsedInodes, use.Inodes, percent)
+// neededRoom is what a job needs free of a disk that was used before: percent of its bytes and of its files, and never less
+// than bytes and files.
+type neededRoom struct{ percent, bytes, files int64 }
+
+// getLack says what use leaves too little of for the job, "" when it leaves enough bytes and files.
+func (n neededRoom) getLack(use manifest.DiskUse) string {
+	bytes, files := max(use.SizeBytes*n.percent/100, n.bytes), max(use.Inodes*n.percent/100, n.files)
+	if free := use.SizeBytes - use.UsedBytes; free < bytes {
+		return fmt.Sprintf("had %.1f of its %.1f GB free, and a job starts with %.1f", inGB(free), inGB(use.SizeBytes), inGB(bytes))
+	}
+	if free := use.Inodes - use.UsedInodes; free < files {
+		return fmt.Sprintf("had room for %d of its %d files, and a job starts with room for %d", free, use.Inodes, files)
 	}
 	return ""
 }

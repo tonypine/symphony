@@ -1754,6 +1754,10 @@ defmodule SymphonyElixir.Situation do
   # Symphony's own cancel says why in its note.
   defp cancelled_sentence(%Event{payload: %{note: note}, actor: %{kind: :machine}}) when is_binary(note), do: "Symphony cancelled it. #{note}"
 
+  # The Conductor of the ticket's parent cancels it with a note that says so
+  # (`SymphonyElixir.Conductor.Tree`).
+  defp cancelled_sentence(%Event{payload: %{note: note}, actor: %{kind: :agent}}) when is_binary(note), do: note
+
   defp cancelled_sentence(%Event{payload: payload, actor: actor}) do
     who = if match?(%{kind: :person}, actor), do: "You cancelled it", else: "It was cancelled"
 
