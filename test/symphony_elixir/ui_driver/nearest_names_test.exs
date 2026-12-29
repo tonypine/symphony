@@ -71,4 +71,14 @@ defmodule SymphonyElixir.UiDriver.NearestNamesTest do
     assert said =~ ~s|No element is named "Item", and 9 names hold it: "Item 1", |
     assert String.ends_with?(said, ~s|"Item 8" and others. Give one of them whole.|)
   end
+
+  test "a long name is told whole, since a cut one names no element" do
+    long = "Move down: " <> String.duplicate("São Paulo ", 15) <> "em 2025"
+    assert NearestNames.describe_several("Move down", [long, "Move down: x"]) =~ ~s|"#{long}", |
+    assert NearestNames.describe_left("Move down", [long]) =~ ~s|"#{long}"|
+
+    row = %{"role" => "row", "name" => nil, "text" => String.duplicate("x", 301)}
+    tree = %{"children" => [%{"role" => "row", "name" => long}, row, %{"role" => "row", "name" => nil, "text" => nil}]}
+    assert NearestNames.of_role(%{"role" => "row"}, tree) == [long, String.duplicate("x", 300) <> "…"]
+  end
 end

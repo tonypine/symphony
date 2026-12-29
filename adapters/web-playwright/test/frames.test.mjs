@@ -26,8 +26,14 @@ const prototype = `<!doctype html><title>Prototype</title><body style="margin: 0
 
 const nested = `<!doctype html><title>Nested</title><body style="margin: 0"><iframe title="Outer" src="/admin" style="position: absolute; left: 20px; top: 30px; width: 600px; height: 400px; border: 0"></iframe></body>`;
 
+// A preview that lets nothing in it run, as one of a message is: the browser runs no script there, a timer's included.
+const message = `<!doctype html><title>Message</title><body style="margin: 0"><h1>Budget</h1><a href="#sources">Read</a>
+<div style="height: 1000px"></div><p id="sources">Sources</p></body>`;
+const preview = `<!doctype html><title>Editor</title><body style="margin: 0">
+<iframe title="Preview" src="/message" sandbox="" style="display: block; width: 400px; height: 300px; border: 0"></iframe></body>`;
+
 async function startedOn(t, path) {
-  const pages = { "/article": article, "/admin": admin, "/prototype": prototype, "/nested": nested };
+  const pages = { "/article": article, "/admin": admin, "/prototype": prototype, "/nested": nested, "/message": message, "/preview": preview };
   const server = createServer((request, response) => response.writeHead(pages[request.url] ? 200 : 404, { "content-type": "text/html" }).end(pages[request.url] ?? ""));
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "frames-"));
@@ -107,4 +113,20 @@ test("a scroll over an iframe says how far its page moved, and one with no targe
 
   await driver.open({ location: "/prototype" });
   assert.deepEqual(await driver.scroll({ by: { y: 300 } }), { moved: { x: 0, y: 300 } });
+});
+
+test("a page that lets no script run is pictured, scrolled and pressed as any other, and prints no error of it", async (t) => {
+  const driver = await startedOn(t, "/preview");
+  const { tree } = await driver.look({ target: "window" });
+  assert.deepEqual(tree.children[0].children.slice(0, 2).map(({ name }) => name), ["Budget", "Read"]);
+
+  const { at_edge: isAtEdge, visible } = await driver.scroll({ target: { handle: tree.children[0].handle }, to: "bottom" });
+  assert.deepEqual([isAtEdge, visible.last], [true, "Sources"]);
+  const read = await only(driver, { role: "link", name: "Read" });
+  await driver.scroll({ reveal: read.handle });
+  await driver.click({ target: { handle: read.handle } });
+  // The browser holds back Playwright's listeners for the mouse there, and prints that as an error of the page's.
+  const { entries } = await driver.logs({});
+  assert.ok(entries.length > 0);
+  for (const { level, text } of entries) assert.deepEqual([level, /This tool's own mouse prints it too/.test(text)], ["info", true]);
 });

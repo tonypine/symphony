@@ -38,7 +38,7 @@ import { captureMagnified, keepMagnifierSized } from "./magnified_picture.mjs";
 import { withDensity } from "./picture_density.mjs";
 import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
 import { changedBy } from "./screen_change.mjs";
-import { inPageScrollBy, inPageScrollsAt, inPageScrollToEdge, inPageWindowScrollArea } from "./scroll_edge.mjs";
+import { inPageScrollArea, inPageScrollBy, inPageScrollsAt, inPageWindowScrollArea, scrollToEdgeForATurn } from "./scroll_edge.mjs";
 import { TEXT_ENGINE_NAME, textEngine } from "./text_engine.mjs";
 
 // The colour scheme Playwright gives a context that names none.
@@ -63,7 +63,7 @@ const FILE_PICKER_WITHIN_MS = 2_000;
 // How long a wheel's scroll has to stop.
 const SCROLL_STOP_MS = 2_000;
 // How long a scroll area stays at its edge before the edge is its last: a page of rows it loads there
-// comes later. A turn in the page ends after EDGE_TURN_MS, for a call Symphony gave up on to stop.
+// comes later. A turn ends after EDGE_TURN_MS, for a call Symphony gave up on to stop.
 const EDGE_REST_MS = 1_000;
 const EDGE_TURN_MS = 3_000;
 const EDGE_POLL_MS = 50;
@@ -73,8 +73,10 @@ const TAB_OPENS_WITHIN_MS = 500;
 const CHANGES_WITHIN_MS = 500;
 const SHOWN_WITHIN_MS = 1_000;
 const CHANGES_POLL_MS = 25;
+const BLOCKED_SCRIPT_CAUSE = "(The iframe's sandbox attribute asks for this. This tool's own mouse prints it too, so it is no fault of the page.)";
 // How long the images in the window have to load before a picture of them is taken.
 const IMAGES_LOAD_WITHIN_MS = 3_000;
+const IMAGES_POLL_MS = 25;
 // A page may leave its images' decoding to the background (`decoding="async"`). Chromium then paints without the ones still
 // decoding at the size they are shown, loaded as they are, and a picture taken at that moment has empty places.
 const DRAW_WITH_IMAGES = "--disable-checker-imaging";
@@ -128,6 +130,32 @@ function partInside({ x: left = 0, y: top = 0, width: across, height: down }, re
 function shownMiddle(viewport, box) {
   const { x, y, width, height } = partInside(viewport, box) ?? box;
   return { x: x + width / 2, y: y + height / 2 };
+}
+
+// What `answer` gives, or undefined once the time passed.
+async function answerWithin(answer, milliseconds) {
+  let timer;
+  const passed = new Promise((resolve) => (timer = setTimeout(resolve, milliseconds)));
+  try {
+    return await Promise.race([answer, passed]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Runs in the page: whether every image a picture of the window, or of the whole page, shows is loaded, once they are
+// decoded too. On the whole page a lazy one is loaded at once.
+async function inPageImagesDrawn(wholePage) {
+  const isPictured = (image) => {
+    const box = image.getBoundingClientRect();
+    const inWindow = box.right > 0 && box.bottom > 0 && box.left < innerWidth && box.top < innerHeight;
+    return box.width > 0 && box.height > 0 && (wholePage || inWindow);
+  };
+  const pictured = [...document.images].filter(isPictured);
+  if (wholePage) for (const image of pictured) image.loading = "eager";
+  if (pictured.some((image) => !image.complete)) return false;
+  await Promise.allSettled(pictured.map((image) => image.decode()));
+  return true;
 }
 
 // Runs in the page: puts the entries in its local storage, null removing a key, and answers what it held before.
@@ -351,7 +379,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       dialogOpened.resolve();
     });
     watched.on("console", (message) => {
-      logs.push({ level: LOG_LEVELS[message.type()] ?? "info", text: printedText(message), source: "console" });
+      logs.push({ level: LOG_LEVELS[message.type()] ?? "info", text: printedText(message), source: "console", ...blockedByIframe(message) });
     });
     watched.on("pageerror", (error) => logs.push({ level: "error", text: String(error?.message ?? error), source: "page" }));
     watched.on("requestfinished", (request) => record(request, false));
@@ -373,6 +401,14 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     if (message.args().length > 0) return text;
     const { url } = message.location();
     return url === "" || text.includes(url) ? text : `${text} (${url})`;
+  }
+
+  // Playwright listens for the mouse in every page. In an iframe whose `sandbox` lets no script run, the browser prints an
+  // error each time it holds such a listener back, the same one as for a script of the page: nothing that went wrong, as
+  // the app asked for it.
+  function blockedByIframe(message) {
+    const isBlocked = message.args().length === 0 && /^Blocked script execution in .* because the document's frame is sandboxed/.test(message.text());
+    return isBlocked ? { level: "info", text: `${message.text()} ${BLOCKED_SCRIPT_CAUSE}` } : {};
   }
 
   async function record(request, failed) {
@@ -725,25 +761,13 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   // and until then its place is empty. One that does not load in time is pictured as it is. For a picture of the whole page
   // (`wholePage`), which nobody scrolls, every image shown on it counts, and a lazy one is loaded at once.
   const imagesDrawn = async (tab = running(), wholePage = false) => ofEach(await framesShown(tab), ({ frame }) => imagesDrawnIn(frame, wholePage));
-  const imagesDrawnIn = (frame, wholePage) =>
-    answered(
-      frame.evaluate(
-        async ({ withinMs, wholePage }) => {
-          const isPictured = (image) => {
-            const box = image.getBoundingClientRect();
-            const inWindow = box.right > 0 && box.bottom > 0 && box.left < innerWidth && box.top < innerHeight;
-            return box.width > 0 && box.height > 0 && (wholePage || inWindow);
-          };
-          const until = Date.now() + withinMs;
-          const pictured = () => [...document.images].filter(isPictured);
-          if (wholePage) for (const image of pictured()) image.loading = "eager";
-          while (pictured().some((image) => !image.complete) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 25));
-          const decoded = Promise.allSettled(pictured().filter((image) => image.complete).map((image) => image.decode()));
-          await Promise.race([decoded, new Promise((resolve) => setTimeout(resolve, Math.max(0, until - Date.now())))]);
-        },
-        { withinMs: IMAGES_LOAD_WITHIN_MS, wholePage },
-      ),
-    );
+  // Waited for here and not in the page: one that lets no script run (a sandboxed iframe) runs no timer either, and
+  // prints an error for each it is asked for.
+  const imagesDrawnIn = async (frame, wholePage) => {
+    const until = Date.now() + IMAGES_LOAD_WITHIN_MS;
+    const areDrawn = () => answerWithin(answered(frame.evaluate(inPageImagesDrawn, wholePage)), until - Date.now());
+    while (!(await areDrawn()) && Date.now() < until) await pause(IMAGES_POLL_MS);
+  };
 
   // Has the images that offer versions of themselves (`srcset`) pick theirs again, one frame after the other. Chromium
   // takes a larger version than the one that fits when its memory cache holds it, so which one an image shows depends on
@@ -945,13 +969,14 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   async function scrollToEdge(scrollTarget, edge, signal) {
     const until = Date.now() + callBudgetMs;
     const scrolled = scrollTarget?.point ? await scrolledFrameAt(scrollTarget.point) : null;
-    const turn = { point: scrolled?.point ?? null, edge, restMs: EDGE_REST_MS, turnMs: EDGE_TURN_MS, pollMs: EDGE_POLL_MS };
+    const turn = { edge, restMs: EDGE_REST_MS, turnMs: EDGE_TURN_MS, pollMs: EDGE_POLL_MS, ask: answered };
     let rounds = 0;
     for (;;) {
       let node = null;
       if (!scrollTarget) node = await windowScrollArea(false);
       else if (scrollTarget.handle) node = await scrolledFrom(await element(scrollTarget.handle));
-      const reached = await answered(node ? node.evaluate(inPageScrollToEdge, turn) : scrolled.frame.evaluate(`(${inPageScrollToEdge})(null, ${JSON.stringify(turn)})`));
+      const held = await answered(node ? node.evaluateHandle(inPageScrollArea) : scrolled.frame.evaluateHandle(`(${inPageScrollArea})(null, ${JSON.stringify(scrolled.point)})`));
+      const reached = await scrollToEdgeForATurn(held, turn);
       rounds += reached.rounds;
       const place = node ? await placeAround(node) : scrolled.place;
       if (reached.rested || signal?.aborted || Date.now() >= until) return { at_edge: reached.rested, rounds, scroll_area: convertRegionToWindow(place, reached.scroll_area), visible: reached.visible };

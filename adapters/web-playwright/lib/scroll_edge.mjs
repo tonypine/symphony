@@ -1,12 +1,32 @@
-// The scroll area at a target, scrolled to its top or bottom from inside the page, past what it loads
-// there. `inPageScrollToEdge` is sent to the page whole (Playwright serializes its source), so it uses
-// nothing from outside itself.
-//
-// The area is the nearest element, the target's own first, that scrolls vertically, else the page, which is
-// also the one of the window. It is put at the edge, and again each time it is no longer there (a page of
-// rows loaded, earlier ones put before it), until it stayed there for `restMs`. A turn takes `turnMs` at
-// most, so the caller stops between two when Symphony gave up on the call.
-export async function inPageScrollToEdge(element, { point, edge, restMs, turnMs, pollMs }) {
+// The scroll area at a target, scrolled to its top or bottom from inside the page, past what it loads there. The
+// `inPage…` functions are sent to the page whole (Playwright serializes their source), so they use nothing from
+// outside themselves. What waits does so here and not in the page: one that lets no script run (a sandboxed iframe)
+// runs no timer either, and prints an error for each it is asked for.
+import { setTimeout as pause } from "node:timers/promises";
+
+// The scroll area `held` names (inPageScrollArea) put at the edge, and again each time it is no longer there (a page of
+// rows loaded, earlier ones put before it), until it stayed there for `restMs`. A turn takes `turnMs` at most, so the
+// caller stops between two when Symphony gave up on the call. `ask` gets a page's answer in time.
+export async function scrollToEdgeForATurn(held, { edge, restMs, turnMs, pollMs, ask }) {
+  const isMovedToEdge = () => ask(held.evaluate(inPageMoveToEdge, edge));
+  const started = Date.now();
+  let restedSince = started;
+  let rounds = 0;
+  let rested = false;
+  while (!rested && Date.now() - started < turnMs) {
+    if (await isMovedToEdge()) {
+      rounds += 1;
+      restedSince = Date.now();
+    }
+    await pause(pollMs);
+    rested = Date.now() - restedSince >= restMs && !(await isMovedToEdge());
+  }
+  return { rested, rounds, ...(await ask(held.evaluate(inPageScrollAreaShown))) };
+}
+
+// The nearest element to the target, itself first, that scrolls vertically, else the page, which is also the one of the
+// window; and whether it is the page.
+export function inPageScrollArea(element, point) {
   const { documentElement: root, body } = document;
   const scrollsByStyle = (node) => /(auto|scroll|overlay)/.test(getComputedStyle(node).overflowY);
   // The body's overflow is the page's, unless the root element has one of its own.
@@ -14,29 +34,21 @@ export async function inPageScrollToEdge(element, { point, edge, restMs, turnMs,
 
   let area = element ?? document.elementFromPoint(point.x, point.y);
   while (area && area !== body && area !== root && !(scrollsByStyle(area) && area.scrollHeight > area.clientHeight)) area = area.parentElement;
-  if (!area || area === body || area === root) area = page;
+  const isPage = !area || area === body || area === root;
+  return { area: isPage ? page : area, isPage };
+}
 
-  // Past the edge either way: the browser stops at it, also in an area laid out from its bottom up.
-  const movedToEdge = () => {
-    const before = area.scrollTop;
-    area.scrollTo({ top: edge === "bottom" ? area.scrollHeight : -area.scrollHeight, behavior: "instant" });
-    return Math.abs(area.scrollTop - before) >= 1;
-  };
+// Whether the area was not at its edge yet. Past the edge either way: the browser stops at it, also in an area laid out
+// from its bottom up.
+function inPageMoveToEdge({ area }, edge) {
+  const before = area.scrollTop;
+  area.scrollTo({ top: edge === "bottom" ? area.scrollHeight : -area.scrollHeight, behavior: "instant" });
+  return Math.abs(area.scrollTop - before) >= 1;
+}
 
-  const started = performance.now();
-  let restedSince = started;
-  let rounds = 0;
-  let rested = false;
-  while (!rested && performance.now() - started < turnMs) {
-    if (movedToEdge()) {
-      rounds += 1;
-      restedSince = performance.now();
-    }
-    await new Promise((resolve) => setTimeout(resolve, pollMs));
-    rested = performance.now() - restedSince >= restMs && !movedToEdge();
-  }
-
-  const box = area === page ? { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight } : area.getBoundingClientRect();
+// Where the area is, and the first and last text it shows.
+function inPageScrollAreaShown({ area, isPage }) {
+  const box = isPage ? { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight } : area.getBoundingClientRect();
   const frame = { x: box.x, y: box.y, width: box.width, height: box.height };
   const shown = { top: Math.max(frame.y, 0), bottom: Math.min(frame.y + frame.height, window.innerHeight) };
 
@@ -57,7 +69,7 @@ export async function inPageScrollToEdge(element, { point, edge, restMs, turnMs,
   while (walker.nextNode()) if (isShown(walker.currentNode)) texts.push(walker.currentNode);
   const visible = { first: texts.length ? lineOf(texts[0]) : null, last: texts.length ? lineOf(texts[texts.length - 1]) : null };
 
-  return { rested, rounds, scroll_area: frame, visible };
+  return { scroll_area: frame, visible };
 }
 
 // What a scroll with no target scrolls: the page, or, when the page does not scroll the way asked (an app

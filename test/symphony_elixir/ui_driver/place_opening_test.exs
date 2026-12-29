@@ -329,7 +329,7 @@ defmodule SymphonyElixir.UiDriver.PlaceOpeningTest do
       links = for number <- 1..9, do: %{"role" => "link", "name" => nil, "text" => "Link #{number} " <> String.duplicate("x", 80), "states" => ["visible"]}
       hidden = %{"role" => "link", "name" => "Skip", "states" => []}
       said = NearestNames.of_role(%{"role" => "link"}, %{"children" => [hidden, %{"role" => "link", "name" => ""} | links]})
-      assert length(said) == 8 and hd(said) == "Link 1 " <> String.duplicate("x", 53) <> "…"
+      assert length(said) == 8 and hd(said) == "Link 1 " <> String.duplicate("x", 80)
     end
   end
 end
