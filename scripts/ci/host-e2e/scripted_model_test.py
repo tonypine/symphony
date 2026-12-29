@@ -133,6 +133,19 @@ class ScriptedModelTest(unittest.TestCase):
         self.post({"tools": TOOLS, "messages": [{"role": "user", "content": "go"}]})
         self.assertFalse(self.logged()[-1]["last_tool_error"])
 
+    def test_what_follows_the_last_tool_result_is_logged(self):
+        result = lambda text: {"type": "tool_result", "tool_use_id": "t1", "content": text}
+        messages = [
+            {"role": "user", "content": [result("first"), {"type": "text", "text": "beside the first"}]},
+            {"role": "assistant", "content": []},
+            {"role": "user", "content": [result("second"), {"type": "text", "text": "beside"}]},
+            {"role": "system", "content": "a hook's text"},
+        ]
+        self.post({"tools": TOOLS, "messages": messages})
+        self.assertEqual(self.logged()[-1]["after_last_tool_result"], "beside a hook's text")
+        self.post({"tools": TOOLS, "messages": [{"role": "user", "content": "go"}]})
+        self.assertIsNone(self.logged()[-1]["after_last_tool_result"])
+
     def test_cwd_in_a_tool_input_is_the_working_directory_the_system_prompt_names(self):
         request = {"system": [{"type": "text", "text": "<env>\nPrimary working directory: /work/workspace\n</env>"}]}
         script = [[{"type": "tool_use", "name": "Write", "input": {"file_path": "{{cwd}}/a.txt", "lines": ["{{cwd}}"]}}]]

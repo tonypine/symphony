@@ -73,7 +73,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
              settings,
              mcp_session,
              {remote_socket_path, remote_shim_path},
-             Keyword.take(opts, [:read_only, :unlocked_paths, :sandbox, :builtin_tools])
+             Keyword.take(opts, [:read_only, :unlocked_paths, :sandbox, :builtin_tools, :take_guidance])
            ) do
       # Every turn of the session starts Claude with the profile chosen at dispatch, and with
       # the caller's `:extra_env` (a QA pass's own `CLAUDE_CODE_TMPDIR`) on the local host.
