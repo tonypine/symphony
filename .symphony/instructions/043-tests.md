@@ -25,8 +25,8 @@
   `{{ "run_tests" | tool_name }}` the file and `runner`, how to run it. Once a test passes or fails,
   Symphony writes the runner to `.symphony/manifest.yml`: commit that file with your change.
 - `{{ "run_tests" | tool_name }}` returns the counts and the failures, and records them on
-  the ticket as `tests.ran`: never record that event yourself. When a test fails, its `whole_output` names
-  the file that holds everything the command printed, and a step that comes back names its own the same way.
+  the ticket as `tests.ran`: never record that event yourself. Its `whole_output` names the file that holds
+  everything the command printed, what a passing test prints included, and a step that comes back names its own the same way.
   Read that file when the lines you were given do not say why; never run the test again only to see more of its output.
 - The code step does not end `passed` while your last `{{ "run_tests" | tool_name }}` of a file in
   the step failed or left a coverage gap: fix it and run the file again first.

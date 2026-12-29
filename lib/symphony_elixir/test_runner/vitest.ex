@@ -1,7 +1,8 @@
 defmodule SymphonyElixir.TestRunner.Vitest do
   @moduledoc """
   The `SymphonyElixir.TestRunner.Adapter` of Vitest (`tool: vitest`): its `junit` reporter writes
-  to the report path, read as JUnit XML (`SymphonyElixir.TestRunner.JUnitReport`).
+  to the report path, read as JUnit XML (`SymphonyElixir.TestRunner.JUnitReport`). Its `default` one prints what
+  the tests print and what broke the run, which the command's output would otherwise not have.
   """
 
   @behaviour SymphonyElixir.TestRunner.Adapter
@@ -15,7 +16,7 @@ defmodule SymphonyElixir.TestRunner.Vitest do
   def test_commands, do: ["vitest", "npx vitest", "pnpm vitest", "pnpm exec vitest", "yarn vitest", "bunx vitest"]
 
   @impl true
-  def report_arguments(%{report_path: report_path}), do: ["--reporter=junit", "--outputFile=" <> report_path]
+  def report_arguments(%{report_path: report_path}), do: ["--reporter=default", "--reporter=junit", "--outputFile=" <> report_path]
 
   @impl true
   def tests_in(file, source), do: {:ok, %{select: [file], tests: JavaScriptTests.read(source)}}

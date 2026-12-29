@@ -4,9 +4,9 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
   @moduledoc """
   The `run_tests` agent tool: runs some of the repository's test files, or some tests of them, in the
-  run's workspace and returns what failed (`SymphonyElixir.TestRunner` and its adapters run them). When
-  something failed it also names the file that holds all its commands printed (`whole_output`), so a
-  runner whose results no reader understands, which gives the start and the end of its output, hides nothing.
+  run's workspace and returns what failed (`SymphonyElixir.TestRunner` and its adapters run them). It also
+  names the file that holds all its commands printed (`whole_output`), passed or failed, so what a test
+  prints can be read, and a runner whose results no reader understands hides nothing.
 
   `files` are plain paths relative to the workspace, or to a folder a part of the manifest owns (its
   product's, when the agent works in there): one that is no file of the workspace's root but is one in
@@ -330,7 +330,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
         files_without_result: whole.files_without_result ++ single.files_without_result,
         tests_without_result: single.tests_without_result,
         tests_run: single.tests_run,
-        failed_outputs: whole.failed_outputs ++ single.failed_outputs,
+        outputs: whole.outputs ++ single.outputs,
         duration_ms: whole.duration_ms + single.duration_ms
     }
   end
@@ -993,7 +993,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     |> put_when(outcome.not_built_here != [], "not_run_on_this_host", outcome.not_built_here)
     |> put_when(outcome.maybe_not_built != [], "not_counted_as_run", outcome.maybe_not_built)
     |> put_when(outcome.errors != [], "errors", Enum.map(outcome.errors, &error_json/1))
-    |> put_whole_output(TestRunner.whole_failed_output(outcome), call.context)
+    |> put_whole_output(TestRunner.whole_output(outcome), call.context)
   end
 
   defp put_whole_output(answer, nil, _context), do: answer

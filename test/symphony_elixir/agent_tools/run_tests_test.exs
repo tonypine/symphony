@@ -108,7 +108,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert %{passed: 1, failed: 1, skipped: 1, duration_ms: 200, files: ["test/a_test.exs"], failed_files: ["test/a_test.exs"]} = payload
   end
 
-  test "a failure names the file that holds all its commands printed, and a pass names none", ctx do
+  test "a failure names the file that holds all its commands printed, and so does a pass", ctx do
     folder = Path.join(ctx.workspace, "agent-tmp")
     noise = Enum.map_join(1..300, "\n", &"compiling #{&1}")
     Process.put(:test_output, "** (CompileError) lib/app.ex:3\n#{noise}\nthe build stopped\n")
@@ -128,9 +128,10 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert %{command_errors: [_why, "** (CompileError) lib/app.ex:3" | kept]} = List.last(recorded())
     assert List.last(kept) == "the build stopped" and length(kept) == 18
 
-    ends!("3 tests, 0 failures\n", 0)
-    assert {true, passed} = call(%{"files" => ["test/b_test.exs"]}, session(ctx, agent_tmp_dir: folder))
-    refute Map.has_key?(passed, "whole_output")
+    # MA-129: a test that measures says so by what it prints, and it passed.
+    ends!("peak 317 MB\n3 tests, 0 failures\n", 0)
+    assert {true, %{"whole_output" => "The whole output is in " <> named}} = call(%{"files" => ["test/b_test.exs"]}, session(ctx, agent_tmp_dir: folder))
+    assert named |> String.trim_trailing(".") |> File.read!() == "$ mix test test/b_test.exs\npeak 317 MB\n3 tests, 0 failures\n\n"
 
     # With nowhere to write it, the answer is as it was.
     ends!("boom\n", 1)

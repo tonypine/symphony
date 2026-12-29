@@ -4797,8 +4797,8 @@ command was given counts as failed, but one whose tests the results all name as 
 may then be of no file the call knows: it is in the answer, and holds no file.
 Any other is not reached, as after a crash: the answer names it in `no_result`, with the command's exit
 status and the first and last lines in `errors`. A single test beside one that failed is told the same way. A failure whose file the results do not tell fails every file of its command. `command_errors`
-on the `tests.ran` keeps why, with the start and the end of what the command printed. When anything failed, the answer's `whole_output` names the
-file that holds all the commands printed, which the agent reads when the lines do not say enough. A test step of the step list
+on the `tests.ran` keeps why, with the start and the end of what the command printed. The answer's `whole_output` names the
+file that holds all the commands printed, passed or failed, which the agent reads when the lines do not say enough or to see what a test prints. A test step of the step list
 that fails keeps its `failed_files` on its `step.completed`, which the next pass runs first. When the results name
 every failed test for certain, it keeps them too (`signal_details.failed_tests`, each `file: name`, at most 100),
 and the next pass runs only those of a file whose runner can run them alone, then the changed files whole as
@@ -4871,7 +4871,7 @@ entry's `tool`, and adds the arguments its reader needs (a report file) after th
 | `gradle` | the JUnit XML of `<module>/build/test-results/<task>/` the run wrote; `{test_names}` are the classes of the files that hold tests, in Kotlin or Java | nothing |
 | `swift` | the xUnit report; `{test_names}` are a filter for each XCTest class, Swift Testing suite and `@Test` function of the files (`^\w+\.ShiftTests/`) | `--parallel --xunit-output <report>` |
 | `go` | the JSON event stream; `{test_names}` are the files' test functions, fuzz tests and checked examples | `-json` |
-| `vitest` | the JUnit report | `--reporter=junit --outputFile=<report>` |
+| `vitest` | the JUnit report; the `default` reporter prints what the tests print | `--reporter=default --reporter=junit --outputFile=<report>` |
 | `jest` | the JSON report | `--json --outputFile=<report>`, and `--runTestsByPath` when it is given test files |
 | `playwright` | the JSON report, its path given in `PLAYWRIGHT_JSON_OUTPUT_FILE` (and `PLAYWRIGHT_JSON_OUTPUT_NAME`, which older versions read); the exit status when the command wrote none | `--reporter=list,json` |
 | `unittest` | the text output; no test by name in `{test_names}` | nothing |

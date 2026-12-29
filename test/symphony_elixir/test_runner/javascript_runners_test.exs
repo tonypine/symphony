@@ -157,7 +157,7 @@ defmodule SymphonyElixir.TestRunner.JavaScriptRunnersTest do
   test "Vitest writes a JUnit report", %{workspace: workspace} do
     report = Path.join(workspace, "r.xml")
     assert Vitest.name() == "vitest"
-    assert Vitest.report_arguments(%{report_path: report}) == ["--reporter=junit", "--outputFile=" <> report]
+    assert Vitest.report_arguments(%{report_path: report}) == ["--reporter=default", "--reporter=junit", "--outputFile=" <> report]
 
     File.write!(report, @vitest_report)
     assert {:ok, {%{passed: 1}, [], 2}} = Vitest.read_results(%{report_path: report})
