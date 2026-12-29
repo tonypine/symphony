@@ -660,6 +660,18 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       assert {true, %{"repeats_passed" => 5}} = call(%{"files" => ["test/a_test.exs"], "repeat" => 5}, session)
     end
 
+    # MA-131, 2026-12-29: five repeats of a test that measures left the numbers of the last alone.
+    test "the file of the whole output holds what every repeat printed", ctx do
+      peaks = for peak <- [317, 402], do: {:ok, {"peak #{peak} MB\n3 tests, 0 failures\n", 0}}
+      session = [agent_tmp_dir: Path.join(ctx.workspace, "agent-tmp")] ++ repeating(ctx, peaks)
+
+      assert {true, %{"whole_output" => "The whole output is in " <> named}} = call(%{"files" => ["test/a_test.exs"], "repeat" => 2}, session)
+
+      assert named |> String.trim_trailing(".") |> File.read!() ==
+               "$ mix test test/a_test.exs # repeat 1 of 2\npeak 317 MB\n3 tests, 0 failures\n\n\n" <>
+                 "$ mix test test/a_test.exs # repeat 2 of 2\npeak 402 MB\n3 tests, 0 failures\n\n"
+    end
+
     test "it stops at the first repeat that fails and names it; the failure holds the code step", ctx do
       session = repeating(ctx, [:passed, :passed, :failed])
 

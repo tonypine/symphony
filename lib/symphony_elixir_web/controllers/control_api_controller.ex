@@ -216,12 +216,29 @@ defmodule SymphonyElixirWeb.ControlApiController do
 
   @spec pause(Conn.t(), map()) :: Conn.t()
   def pause(conn, params) do
-    reason = string_param(params["reason"])
-    respond(conn, Orchestrator.pause_dispatch(orchestrator(conn), reason))
+    with nil <- refuse_narrower(conn, "pause", params) do
+      respond(conn, Orchestrator.pause_dispatch(orchestrator(conn), string_param(params["reason"])))
+    end
+  end
+
+  # A pause meant for one ticket or repository must not hold them all.
+  defp refuse_narrower(conn, action, params) do
+    case Enum.find(["scope", "repo_key", "issue_identifier"], &is_map_key(params, &1)) do
+      nil ->
+        nil
+
+      field ->
+        message = "#{String.capitalize(action)} is for the whole of Symphony and takes no #{field}. One repository's is /control/repos/<repo_key>/#{action}."
+        error_response(conn, 422, "invalid_#{action}", message)
+    end
   end
 
   @spec resume(Conn.t(), map()) :: Conn.t()
   def resume(conn, params) do
+    with nil <- refuse_narrower(conn, "resume", params), do: resume_symphony(conn, params)
+  end
+
+  defp resume_symphony(conn, params) do
     case {string_param(params["condition"]), string_param(params["kind"]), string_param(params["version"])} do
       {nil, nil, _version} ->
         respond_resume(conn, Orchestrator.resume_dispatch(orchestrator(conn)))

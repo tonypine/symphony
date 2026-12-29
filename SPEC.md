@@ -982,7 +982,8 @@ joined by `; `. The log line names the kind too (`Dispatch pause active kind=bui
 - The Director's Pause (`POST /api/v1/control/pause`) sets a `person` reason that waits on
   `unblock`, its line the given reason cut to 300 characters (`You paused Symphony` without one).
   The menu bar app's update pause (reason `updating to v<version>`) sets a `build` reason that waits
-  on that version instead. Resume (`POST /api/v1/control/resume`) clears both. A pause holding
+  on that version instead. Resume (`POST /api/v1/control/resume`) clears both. Either MUST refuse a call that
+  names a ticket, a repository or a scope (`422`): it is for the whole of Symphony. A pause holding
   neither answers `409` `nothing_to_resume` with its reasons and lifts nothing. Resume with `kind`
   (`build` and its `version`, or `person`) lifts that one reason and keeps the others: after an
   update, a rollback or a failed launch the menu bar app lifts only its own update's `build` reason,
@@ -3830,6 +3831,10 @@ ticket, and an answer that sends it to its `on_fail` step gives that turn the ou
 run of the same commands passed on the workspace's current head, with nothing uncommitted then and
 now, MUST NOT run again: it is `skipped`, naming that pass, and the walk goes on (a restarted run on
 the same head). A step of Symphony's own commands, which read the ticket, always runs.
+
+In a run on a host with something to push, the runner MUST merge a base branch that moved into the branch before the
+checks that follow an agent's turn, and again before the push for what moved during them; one that conflicts goes to the
+run's agent, with the files named.
 
 When a step that runs tests the change did not write (`tests_last_failures`, `tests_related`,
 `tests_wider`, `e2e_tests`) fails in a run on a host and the base branch moved since the run took it in,

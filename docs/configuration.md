@@ -4028,8 +4028,11 @@ its agent turn then opens the pull request.
   last installed, the manifest's `install` and `prepare` commands run again, shown as another "Install dependencies" step.
   Otherwise nothing is installed again. When it fails, the agent gets the end of its output before any check runs.
 
-**A base branch that moved goes in before the push.** As the handoff of a run with something to push starts,
-the runner fetches the base branch, which Symphony reads from GitHub for it:
+**A base branch that moved goes in before the checks, and again before the push.** As the checks of an agent's turn
+start, in a run with something to push, the runner fetches the base branch, which Symphony reads from GitHub for it. One
+that moved and merges cleanly is merged, so the checks run once, on what the push will hold. One that conflicts goes to the
+run's agent at once, in the session it worked in, before any check runs. As the handoff starts the runner does the same
+for what moved during the checks:
 
 - It did not move, or the branch holds it: the branch is pushed as it is.
 - It moved and merges cleanly: Symphony merges it, installs the dependencies again, and walks from the check
@@ -4038,7 +4041,7 @@ the runner fetches the base branch, which Symphony reads from GitHub for it:
 - It moved and conflicts: the run's agent resolves it in the session it worked in, told the files in conflict and
   what the base branch changed. The steps that read what changed run again and the push follows.
 
-Each is a `note` on the ticket. A run takes the base branch in, or asks about a conflict, at most twice, and never asks
+Each is a `note` on the ticket. A run's handoffs take the base branch in, or it asks about a conflict, at most twice, and it never asks
 twice about the same one: after that the branch is pushed as it is. A base branch that moves after the push, or a
 conflict the agent left, is the PR watcher's (rule R14: a fix run).
 
@@ -4843,7 +4846,7 @@ The repeats share the 20 minutes of one call, and the call stops at the first th
 adds `repeat`, `repeats_passed` and, when one failed, `failed_repeat` (its number, from 1); when a
 repeat reached no result (the time ran out) or skipped every test, the call stops and `repeats_message` says how far the call came. The call is
 one `tests.ran` with the same three fields. It runs whatever it is given, changed or not. The counts are the last repeat's, so one that gave no
-result passed nothing. With files and single tests in one call, each event says how its own repeats went.
+result passed nothing. The file of the whole output holds what every repeat printed. With files and single tests in one call, each event says how its own repeats went.
 
 The agent's own shell refuses the repository's test commands, so its tests run where the ticket
 records them. Refused are each `tests` entry's `run` and `related` commands, up to the words that make

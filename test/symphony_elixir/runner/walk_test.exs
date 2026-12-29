@@ -1567,16 +1567,23 @@ defmodule SymphonyElixir.Runner.WalkTest do
       %{spec: spec}
     end
 
-    defp push_to_main!(context, file, text) do
-      seed = Path.join(context.root, "seed")
-      File.write!(Path.join(seed, file), text)
-      commit!(seed, "main moves")
-      git!(seed, ["push", "-q", context.origin, "main"])
+    # Main gains `file` while the wider tests run for the `run`th time.
+    defp move_main_during_wider!(context, run, file) do
+      wider = Path.join(context.root, "wider.sh")
+      ran = Path.join(context.root, "wider")
+      commit = "git add . && git -c user.name=t -c user.email=t@t commit -qm 'main moves' && git push -q #{context.origin} main"
+
+      File.write!(wider, """
+      if [ "$(cat #{ran} 2>/dev/null | wc -l)" -eq #{run - 1} ]; then (cd #{Path.join(context.root, "seed")} && echo "main's own" > #{file} && #{commit}); fi
+      #{File.read!(wider)}
+      """)
     end
 
     defp lines(context, file), do: context.root |> Path.join(file) |> File.read!() |> String.split("\n", trim: true) |> length()
 
     test "go to the agent at once when the base moved: it is merged in, and the agent gets the failure, what the merge brought in and what to run first", context do
+      move_main_during_wider!(context, 1, "fixed.txt")
+
       script = fn
         "code", prompt, session, _turn_options ->
           if prompt =~ "After that failure" do
@@ -1586,7 +1593,6 @@ defmodule SymphonyElixir.Runner.WalkTest do
           else
             File.write!(Path.join(session.workspace, "README.md"), "changed\n")
             commit!(session.workspace, "change")
-            push_to_main!(context, "fixed.txt", "")
           end
 
           record_step(session, "code", %{outcome: "passed"})
@@ -1617,6 +1623,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     test "that fail again after the merge, on what the agent did not change, get a turn on the merged branch before the run ends", context do
       turns = :counters.new(1, [])
+      move_main_during_wider!(context, 1, "moved.txt")
       File.write!(Path.join(context.root, "install.sh"), "test ! -e moved.txt || { echo the lockfile is out of date; exit 1; }\n")
       install = [%{"run" => "sh #{Path.join(context.root, "install.sh")}", "source" => "test"}]
       context = put_in(context.spec["manifest"]["toolchain"]["install"], install)
@@ -1627,7 +1634,6 @@ defmodule SymphonyElixir.Runner.WalkTest do
         if :counters.get(turns, 1) == 1 do
           File.write!(Path.join(session.workspace, "README.md"), "changed\n")
           commit!(session.workspace, "change")
-          push_to_main!(context, "moved.txt", "")
         end
 
         record_step(session, "code", %{outcome: "passed"})
@@ -1650,13 +1656,13 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     test "go to the agent when the base did not move, and with the files in conflict when it can't be merged", context do
       turns = :counters.new(1, [])
+      move_main_during_wider!(context, 2, "README.md")
 
       script = fn
         "code", _prompt, session, _turn_options ->
           :counters.add(turns, 1, 1)
           turn = :counters.get(turns, 1)
           File.write!(Path.join(session.workspace, "README.md"), "changed #{turn}\n")
-          if turn == 2, do: push_to_main!(context, "README.md", "main's own\n")
           if turn == 3, do: File.write!(Path.join(session.workspace, "fixed.txt"), "")
           commit!(session.workspace, "change #{turn}")
           record_step(session, "code", %{outcome: "passed"})
@@ -1671,15 +1677,15 @@ defmodule SymphonyElixir.Runner.WalkTest do
       refute same_base =~ "git merge origin/main"
       assert_received {:turn, "code", _session, conflicting}
       assert conflicting =~ "GitHub's main has commits this branch does not, and they conflict with it in README.md. Run `git merge origin/main`"
-      # The handoff asks once more about the conflict the agent left, then pushes the branch as it is.
-      assert_received {:turn, "code", _session, at_the_handoff}
-      assert at_the_handoff =~ "main moved while you worked, and the two conflict in README.md"
+      # It is asked once more about the conflict it left, before the checks run again; then the branch is pushed.
+      assert_received {:turn, "code", _session, before_the_checks}
+      assert before_the_checks =~ "main moved while you worked, and the two conflict in README.md"
       refute_received {:turn, "code", _session, _again}
-      assert {lines(context, "wider"), lines(context, "installs")} == {4, 1}
+      assert {lines(context, "wider"), lines(context, "installs")} == {3, 1}
     end
   end
 
-  describe "a base branch that moved, at the handoff," do
+  describe "a base branch that moved" do
     setup context do
       # `types` reads `notes/` alone, by the files its command is given; the wider tests read everything.
       toolchain = %{
@@ -1734,6 +1740,18 @@ defmodule SymphonyElixir.Runner.WalkTest do
       git!(seed, ["push", "-q", context.origin, "main"])
     end
 
+    # Main gains `files` once, while the wider tests run: the checks started on a base that had not moved.
+    defp move_main_during_checks!(context, files) do
+      moved = Path.join(context.root, "moved")
+      write = for file <- files, do: "mkdir -p #{Path.dirname(file)} && echo \"main's\" > #{file} && "
+
+      File.write!(Path.join(context.root, "wider.sh"), [
+        "test -e #{moved} && exit 0\ntouch #{moved}\ncd #{Path.join(context.root, "seed")} && ",
+        write,
+        "git add . && git -c user.name=t -c user.email=t@t commit -qm main && git push -q #{context.origin} main\n"
+      ])
+    end
+
     defp step_outcomes(context, step_id),
       do: for(%{"type" => "step.completed", "payload" => %{"step_id" => ^step_id} = ended} <- ReportBuffer.journal(context.names.buffer), do: ended["outcome"])
 
@@ -1742,6 +1760,38 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     defp pushed_with_main?(context), do: git!(context.origin, ["merge-base", "tp-1-change", "main"]) == git!(context.origin, ["rev-parse", "main"])
 
+    test "while the agent worked is merged in before the checks, which run once, on what is pushed", context do
+      assert run_walk(context, notes_script(fn -> move_main!(context, "docs/main.md", "main's\n") end)) == {:done, :handed_off}
+
+      # The agent had nothing to do about it.
+      assert_received {:turn, "code", _session, _prompt}
+      refute_received {:turn, "code", _session, _prompt}
+      assert {step_outcomes(context, "types"), step_outcomes(context, "tests_wider")} == {["passed"], ["passed"]}
+      assert pushed_with_main?(context)
+
+      assert [{"base_merged_before_push", %{"branch" => "main", "files" => ["docs/main.md"], "reason" => reason}}] = base_notes(context)
+      assert reason == "main had moved since this run took it in, so Symphony merged it into tp-1-change before its checks."
+    end
+
+    # MA-131, 2026-12-29: seven minutes of checks ran before the agent was told of a conflict main already had.
+    test "while the agent worked, in conflict with its work, goes back to it before any check runs", context do
+      later = fn workspace ->
+        {_output, 1} = System.cmd("git", ["merge", "origin/main"], cd: workspace, stderr_to_stdout: true)
+        write_and_commit!(workspace, "notes/a.txt", "the run's and main's\n")
+      end
+
+      assert run_walk(context, notes_script(fn -> move_main!(context, "notes/a.txt", "main's\n") end, later)) == {:done, :handed_off}
+      assert_received {:turn, "code", nil, _first}
+      assert_received {:turn, "code", "session-1", asked}
+      refute_received {:turn, "code", _session, _third}
+
+      assert asked =~ "- Your work is done, but main moved while you worked, and the two conflict in notes/a.txt. Nothing is pushed yet. "
+      assert asked =~ "- After this turn Symphony runs the checks, then pushes the branch."
+      assert {step_outcomes(context, "types"), step_outcomes(context, "tests_wider")} == {["passed"], ["passed"]}
+      assert [{"base_conflict_before_push", %{"files" => ["notes/a.txt"]}}] = base_notes(context)
+      assert pushed_with_main?(context)
+    end
+
     test "but did not, leaves the push as it was", context do
       assert run_walk(context, notes_script(fn -> :ok end)) == {:done, :handed_off}
       assert {step_outcomes(context, "types"), step_outcomes(context, "tests_wider")} == {["passed"], ["passed"]}
@@ -1749,8 +1799,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert git!(context.origin, ["log", "--format=%s", "main..tp-1-change"]) == "change notes/a.txt\n"
     end
 
-    test "is merged in, and only the steps that read what it brought run again before the push", context do
-      assert run_walk(context, notes_script(fn -> move_main!(context, "docs/main.md", "main's\n") end)) == {:done, :handed_off}
+    test "during the checks is merged in, and only the steps that read what it brought run again before the push", context do
+      move_main_during_checks!(context, ["docs/main.md"])
+      assert run_walk(context, notes_script(fn -> :ok end)) == {:done, :handed_off}
 
       # The agent had nothing to do about it.
       assert_received {:turn, "code", _session, _prompt}
@@ -1766,7 +1817,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
                "main had moved since this run took it in, so Symphony merged it into tp-1-change before the push. The steps that read what the merge brought in run again."
     end
 
-    test "is taken in twice at most, so one that moves faster than the steps run does not hold the push", context do
+    test "during the checks is taken in twice at most, so one that moves faster than the steps run does not hold the push", context do
       # Main gains a commit each time the wider tests run.
       wider =
         "cd #{Path.join(context.root, "seed")} && mkdir -p docs && echo x >> docs/main.md && git add . && " <>
@@ -1780,11 +1831,12 @@ defmodule SymphonyElixir.Runner.WalkTest do
       refute pushed_with_main?(context)
     end
 
-    test "whose dependencies do not install goes to the agent with why", context do
+    test "during the checks, whose dependencies do not install, goes to the agent with why", context do
+      move_main_during_checks!(context, ["lock/main.lock"])
       File.write!(Path.join(context.root, "install.sh"), "test ! -e lock/main.lock || test -e lock/ours.lock || { echo the lockfile is out of date; exit 1; }\n")
       later = &write_and_commit!(&1, "lock/ours.lock", "")
 
-      assert run_walk(context, notes_script(fn -> move_main!(context, "lock/main.lock", "") end, later)) == {:done, :handed_off}
+      assert run_walk(context, notes_script(fn -> :ok end, later)) == {:done, :handed_off}
       assert_received {:turn, "code", _session, _first}
       assert_received {:turn, "code", "session-1", failed}
       assert failed =~ "After main was merged in, installing the repository's dependencies failed"
@@ -1794,22 +1846,15 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     # MA-39, 2026-12-25: MA-53 merged a change of the same file a minute before MA-39's handoff opened its pull
     # request, and a whole new run (R14) resolved in 21 seconds what this run's agent could have.
-    test "in conflict with the run's work, goes to the agent of the same session, and its resolution is checked and pushed", context do
+    test "during the checks, in conflict with the run's work, goes to the agent of the same session, and its resolution is checked and pushed", context do
+      move_main_during_checks!(context, ["docs/main.md", "notes/a.txt"])
+
       later = fn workspace ->
         {_output, 1} = System.cmd("git", ["merge", "origin/main"], cd: workspace, stderr_to_stdout: true)
         write_and_commit!(workspace, "notes/a.txt", "the run's and main's\n")
       end
 
-      script =
-        notes_script(
-          fn ->
-            move_main!(context, "docs/main.md", "main's\n")
-            move_main!(context, "notes/a.txt", "main's\n")
-          end,
-          later
-        )
-
-      assert run_walk(context, script) == {:done, :handed_off}
+      assert run_walk(context, notes_script(fn -> :ok end, later)) == {:done, :handed_off}
       assert_received {:turn, "code", nil, _first}
       assert_received {:turn, "code", "session-1", asked}
       refute_received {:turn, "code", _session, _third}
@@ -1841,9 +1886,10 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert git!(context.origin, ["log", "--format=%s", "main..tp-1-change"]) == "change notes/a.txt\n"
     end
 
-    test "in conflict with a list whose handoff goes back nowhere, does not hold the push", context do
+    test "during the checks, in conflict with a list whose handoff goes back nowhere, does not hold the push", context do
+      move_main_during_checks!(context, ["notes/a.txt"])
       steps = limit_step(context.spec["steps"], "handoff", %{"on_fail" => nil})
-      assert run_walk(put_in(context.spec["steps"], steps), notes_script(fn -> move_main!(context, "notes/a.txt", "main's\n") end)) == {:done, :handed_off}
+      assert run_walk(put_in(context.spec["steps"], steps), notes_script(fn -> :ok end)) == {:done, :handed_off}
       assert base_notes(context) == []
       refute pushed_with_main?(context)
     end

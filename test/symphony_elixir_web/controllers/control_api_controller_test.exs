@@ -91,6 +91,20 @@ defmodule SymphonyElixirWeb.ControlApiControllerTest do
     assert calls(pid) == [{:pause_dispatch, nil}]
   end
 
+  test "POST /control/pause and resume refuse a call meant for one ticket or repository" do
+    pid = start_stub([])
+
+    for {action, field} <- [pause: "issue_identifier", pause: "scope", resume: "repo_key"] do
+      conn = send_to(build_conn(:post, "/api/v1/control/#{action}"), action, pid, %{field => "MA-131", "reason" => "a fix is on its way"})
+      assert conn.status == 422
+      assert %{"error" => %{"code" => code, "message" => message}} = json_body(conn)
+      assert code == "invalid_#{action}"
+      assert message == "#{String.capitalize("#{action}")} is for the whole of Symphony and takes no #{field}. One repository's is /control/repos/<repo_key>/#{action}."
+    end
+
+    assert calls(pid) == []
+  end
+
   test "POST /control/resume calls resume_dispatch" do
     pid = start_stub([{:ok, %{paused: false}}])
 
