@@ -31,7 +31,7 @@ defmodule SymphonyElixirWeb.PresenterTicketStatusTest do
   defp orchestrator(snapshot) do
     snapshot = Map.merge(%{running: [], retrying: [], rate_limits: nil, repositories: [], dispatch_skipped: []}, snapshot)
     {:ok, pid} = SnapshotOrchestrator.start_link(snapshot)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    on_exit(fn -> stop_process(pid) end)
     pid
   end
 

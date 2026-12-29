@@ -35,7 +35,7 @@ defmodule SymphonyElixirWeb.MarksReadTest do
   defp orchestrator do
     snapshot = %{running: [], retrying: [], rate_limits: nil, repositories: [], dispatch_skipped: [], watching: []}
     {:ok, pid} = SnapshotOrchestrator.start_link(snapshot)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    on_exit(fn -> stop_process(pid) end)
     pid
   end
 

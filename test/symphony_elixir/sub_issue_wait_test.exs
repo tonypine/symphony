@@ -718,9 +718,7 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       orchestrator_name = Module.concat(__MODULE__, :ClosingOrchestrator)
       {:ok, pid} = Orchestrator.start_link(name: orchestrator_name)
 
-      on_exit(fn ->
-        if Process.alive?(pid), do: GenServer.stop(pid)
-      end)
+      on_exit(fn -> stop_process(pid) end)
 
       # A quality gate pass still in flight defers the dispatch pass, as a busy slot or a gate that
       # skips the ticket keeps it from one; the close does not wait for it.
@@ -778,9 +776,7 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       orchestrator_name = Module.concat(__MODULE__, :ParkingOrchestrator)
       {:ok, pid} = Orchestrator.start_link(name: orchestrator_name)
 
-      on_exit(fn ->
-        if Process.alive?(pid), do: GenServer.stop(pid)
-      end)
+      on_exit(fn -> stop_process(pid) end)
 
       send(pid, :run_poll_cycle)
 

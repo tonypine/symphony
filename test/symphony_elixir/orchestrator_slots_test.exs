@@ -776,7 +776,7 @@ defmodule SymphonyElixir.OrchestratorSlotsTest do
       {:ok, _pause} = Pauses.set(:symphony, Pauses.dispatch_reason("restart test"))
 
       {:ok, pid} = Orchestrator.start_link(name: Module.concat(__MODULE__, Boot))
-      on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+      on_exit(fn -> stop_process(pid) end)
 
       assert %{slot_parents: %{"b" => "h"}, slot_loans: %{"b" => "h"}} = :sys.get_state(pid)
     end

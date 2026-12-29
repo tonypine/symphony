@@ -314,7 +314,7 @@ defmodule SymphonyElixir.OrchestratorUpdateWindowTest do
   test "the state payload reports the update ready, so the app can show it waiting while dispatch goes on" do
     window = %{version: "0.0.1.1056", phase: :waiting, ready_at: at(0), holding_since: nil}
     {:ok, pid} = SnapshotOrchestrator.start_link(%{running: [], retrying: [], rate_limits: nil, update_window: window})
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    on_exit(fn -> stop_process(pid) end)
 
     payload = SymphonyElixirWeb.Presenter.state_payload(pid, 1_000)
     assert payload.update_window == %{version: "0.0.1.1056", phase: :waiting, ready_at: "2026-11-21T14:00:00Z", holding_since: nil}
@@ -333,7 +333,7 @@ defmodule SymphonyElixir.OrchestratorUpdateWindowTest do
 
     {:reply, snapshot, _state} = Orchestrator.handle_call(:snapshot, {self(), make_ref()}, state)
     {:ok, pid} = SnapshotOrchestrator.start_link(snapshot)
-    on_exit(fn -> if Process.alive?(pid), do: GenServer.stop(pid) end)
+    on_exit(fn -> stop_process(pid) end)
 
     running = SymphonyElixirWeb.Presenter.state_payload(pid, 1_000).running
     assert Map.new(running, &{&1.issue_id, &1.worker_host}) == %{"run-1" => "Studio VM", "run-2" => "old-host"}
