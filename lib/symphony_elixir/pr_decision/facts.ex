@@ -42,6 +42,9 @@ defmodule SymphonyElixir.PrDecision.Facts do
   owes (not one only QA proves), so the code and any approval of
   it are for an older plan. `:held`: the
   Conductor held the merge since that run (`SymphonyElixir.TicketJourney.outdated/1`).
+
+  `conductor_turn` says whether the Conductor works on the ticket now, in a turn outside any run
+  (`:active`; `:none` is the default): what it decides may send a ticket in Merging elsewhere, so none moves meanwhile.
   """
 
   @typedoc "The ticket's phase: one of the watched Linear states."
@@ -103,6 +106,7 @@ defmodule SymphonyElixir.PrDecision.Facts do
           review_comments: :none | :unaddressed,
           review: :pending | :approved | :changes_requested,
           merge_guard: :clear | :open_checks | :rewritten | :held,
+          conductor_turn: :none | :active,
           ci: :pending | :green | :none | :red | :required_missing,
           no_ci: :not_configured | :not_reported,
           missing_checks: [String.t()],
@@ -150,6 +154,7 @@ defmodule SymphonyElixir.PrDecision.Facts do
             review_comments: :none,
             review: :pending,
             merge_guard: :clear,
+            conductor_turn: :none,
             ci: :pending,
             no_ci: :not_configured,
             missing_checks: [],
@@ -217,7 +222,9 @@ defmodule SymphonyElixir.PrDecision.Facts do
     # no hold and no run: the rule that guards it reads nothing else. In Rework, where a held merge
     # sets the CI rules aside, on a clean PR whatever CI says.
     {:merge_guard, [:clear, :open_checks, :rewritten, :held], @guarded},
-    {:merge_guard, [:clear, :held], [phase: [:rework], hold: [:none], run: [:none], pr: [:open], mergeable: [:clean]]}
+    {:merge_guard, [:clear, :held], [phase: [:rework], hold: [:none], run: [:none], pr: [:open], mergeable: [:clean]]},
+    # Read in Merging alone, once no plan holds the merge: it comes before every rule that acts on the PR.
+    {:conductor_turn, [:none, :active], [phase: [:merging], hold: [:none], run: [:none], pr: [:open]]}
   ]
 
   @doc "Builds facts from a map or keyword list; an unknown key raises."

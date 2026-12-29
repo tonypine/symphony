@@ -1881,6 +1881,24 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
       assert_received {:moved, "2", "Rework"}
     end
 
+    test "in Merging the merge waits for a Conductor turn at work on the ticket, and follows its end", %{repo_key: repo_key} do
+      for id <- ["1", "2"], do: approved!(repo_key, id, "sha-0")
+      issues!(for id <- ["1", "2"], do: with_pr(repo_key, issue(id, "Merging"), String.to_integer(id)))
+      turn = %{issue_id: "1", junction: "before_merge", started_at: @now, continues: false}
+      published = start_supervised!({Agent, fn -> [turn] end}, id: :turns)
+      snapshot = fn -> {:ok, %{snapshot: %{running: [], conductor_turns: Agent.get(published, & &1)}}} end
+      pid = start_repo!(repo_key, tracker: AskingTracker, github: DisarmingGitHub, snapshot: snapshot)
+
+      assert {:ok, _summary} = Repo.poll(pid)
+      assert %{facts: %Facts{conductor_turn: :active}, decision: decision, silent: nil} = watch(repo_key, "1")
+      assert %{rule: "R9b", kind: :wait, owner: :agent} = decision
+      assert %{facts: %Facts{conductor_turn: :none}, decision: %{rule: "R29"}} = watch(repo_key, "2")
+
+      Agent.update(published, fn _turns -> [] end)
+      assert {:ok, _summary} = Repo.poll(pid)
+      assert %{facts: %Facts{conductor_turn: :none}, decision: %{rule: "R29", kind: :merge_now}} = watch(repo_key, "1")
+    end
+
     test "in Merging an open check holds the merge, and so does a Conductor hold; a proved plan merges", %{repo_key: repo_key} do
       approved!(repo_key, "1", "sha-0")
       {:ok, _plan} = TicketPlan.write(repo_key, "2", @plan_v1)

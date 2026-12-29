@@ -547,7 +547,9 @@ defmodule SymphonyElixir.PrWatch.Repo do
     with {:ok, settings} <- settings(state),
          {:ok, issues} <- watched_issues(state, settings) do
       records = ticket_states(state)
-      running = {running_issue_ids(state), live_facts(state, now, settings)}
+      # The runs first: the orchestrator publishes the turn that follows a run before the run is over.
+      running = running_issue_ids(state)
+      running = {running, live_facts(state, now, settings)}
       reviews = review_records(state)
       watched = Enum.flat_map(issues, &watched(&1, settings, {records, reviews}, running, state))
       {reads, state} = reads(mode, in_scope(watched, scope), state, now, seen_source(scope))
@@ -701,6 +703,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
             origin: origin(record, settings),
             hold: hold(record),
             run: if(MapSet.member?(running, issue.id), do: :active, else: :none),
+            conductor_turn: if(conductor_at_work?(live, issue.id), do: :active, else: :none),
             max_red_attempts: settings.ci.max_retries,
             ahead: [],
             competing: []
@@ -2020,6 +2023,10 @@ defmodule SymphonyElixir.PrWatch.Repo do
       :missing -> nil
     end
   end
+
+  # Whether the Conductor works on the ticket in a turn outside any run.
+  defp conductor_at_work?(nil, _issue_id), do: false
+  defp conductor_at_work?(live, issue_id), do: is_map_key(live.conductor_turns, issue_id)
 
   # Whether the ticket's situation names a wait (a slot, a provider's reserve, a build...), the fact
   # the silent-wait detector reads as a recorded wait.

@@ -1059,7 +1059,7 @@ defmodule SymphonyElixir.Orchestrator do
         Verification.release(Map.get(running_entry, :verification), "agent process exit")
         reason = held_exit(reason, running_entry)
         record_dispatch_outcome(running_entry, reason)
-        start_conductor_after_run(state, running_entry, reason)
+        state = start_conductor_after_run(state, running_entry, reason)
         state = record_session_completion_totals(state, running_entry)
         session_id = running_entry_session_id(running_entry)
 
@@ -4378,6 +4378,20 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
+  # A turn outside any run held its ticket in Merging while it worked (R9b of the PR watcher's rules):
+  # its end is published, then the watcher reads the ticket, so what waited for it follows at once.
+  # Another turn that started on the ticket as this one ended holds it on.
+  defp release_merging(%State{} = state, %{issue_ids: [issue_id]}) do
+    with false <- tracker_task_in_flight?(state, :tree_turn, issue_id),
+         %{phase: phase, repo_key: repo_key} <- RunStore.get_ticket_state(issue_id),
+         true <- merging_state?(phase) do
+      publish_snapshot(state)
+      PrWatch.read_ticket(repo_key, issue_id)
+    else
+      _held_on_or_elsewhere -> :ok
+    end
+  end
+
   defp drop_conductor_turn_skip(%State{dispatch_skipped: skipped} = state, issue_id) do
     if match?(%{^issue_id => %{gate: :conductor_turn}}, skipped), do: %{state | dispatch_skipped: Map.delete(skipped, issue_id)}, else: state
   end
@@ -6657,17 +6671,32 @@ defmodule SymphonyElixir.Orchestrator do
   end
 
   # A QA or Code Review run that carried its ticket into Merging meets the `before_merge` junction,
-  # and no run may follow it: the Conductor's turn runs on its own (`Conductor.plan_after_run/4`).
+  # and no run may follow it: the Conductor's turn runs on its own (`Conductor.plan_after_run/4`),
+  # tracked as every turn outside a dispatch is. The PR watcher moves nothing in Merging while the published
+  # state shows a turn on the ticket, so the turn is published here, before the store says that the
+  # run ended: the watcher finds the run or the turn at work, never neither.
   defp start_conductor_after_run(%State{} = state, %{issue: %Issue{} = issue, run_profile: %{kind: kind}} = running_entry, :normal) do
     repo_key = running_entry_repo_key(running_entry)
 
     case Conductor.plan_after_run(issue, kind, repo_key, conductor_opts(state, issue)) do
-      nil -> :ok
-      plan -> Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, fn -> Conductor.run(plan, issue, []) end)
+      nil ->
+        state
+
+      plan ->
+        context = %{kind: :tree_turn, issue_ids: [issue.id], junction: plan.junction, started_at: DateTime.utc_now()}
+        state = start_tracker_task(state, context, fn -> conduct_after_run(plan, issue) end)
+        publish_snapshot(state)
+        state
     end
   end
 
-  defp start_conductor_after_run(_state, _running_entry, _reason), do: :ok
+  defp start_conductor_after_run(state, _running_entry, _reason), do: state
+
+  # Nothing follows the turn but what it held in Merging, whatever it decided.
+  defp conduct_after_run(plan, issue) do
+    _left = Conductor.run(plan, issue, [])
+    {:ok, :done}
+  end
 
   # What the Conductor plans a turn with: a provider can take its turn when it is not paused and no
   # usage limit holds it (`available?`); when every provider of `runs.conductor` is held at its usage
@@ -9363,7 +9392,12 @@ defmodule SymphonyElixir.Orchestrator do
   defp handle_tracker_task_result(%State{} = state, %{kind: :setup_block} = context, result), do: finish_setup_block(state, context, result)
   defp handle_tracker_task_result(%State{} = state, %{kind: :usage_limit_canary} = context, result), do: finish_usage_limit_canary_read(state, context, result)
 
-  defp handle_tracker_task_result(%State{} = state, %{kind: :tree_turn} = context, result), do: finish_tree_turn(state, context, result)
+  defp handle_tracker_task_result(%State{} = state, %{kind: :tree_turn} = context, result) do
+    state = finish_tree_turn(state, context, result)
+    release_merging(state, context)
+    state
+  end
+
   defp handle_tracker_task_result(%State{} = state, %{kind: :conductor_owed}, {:ok, issue_ids}), do: Enum.reduce(issue_ids, state, &tend_owed_turn(&2, &1))
 
   # The tickets owed a turn are read once, so a read that failed is made again at the next poll.

@@ -862,6 +862,7 @@ defmodule SymphonyElixir.SituationTest do
             {"child_message", "The Conductor is reading a message on one of its sub-tickets."},
             {"sub_ticket_ended", "The Conductor is reading the sub-ticket that ended."},
             {"final_check", "The Conductor is making the final check of its plan."},
+            {"before_merge", "The Conductor is reading the result before it merges."},
             {"another", "The Conductor is working on it."}
           ] do
         assert %{kind: "working", word: "With the Conductor", cause: ^cause, next: "It goes on once the Conductor is done.", since: @at} =

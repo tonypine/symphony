@@ -76,7 +76,7 @@ defmodule SymphonyElixir.Situation do
   Symphony's own pause lasts.
 
   A ticket its Conductor works on outside any dispatch (`conductor_turns` of the snapshot: a message it
-  answers, the Grooming a message started, the look at a sub-ticket that ended, the final check) reads
+  answers, the Grooming a message started, the look at a sub-ticket that ended, the final check, the look before a merge) reads
   `working`: "Tracing the plan" while the plan is drafted and traced, as at a dispatch, else "With the
   Conductor". What the last dispatch pass said of the ticket's next run (a rule, a provider, a slot, the
   turn itself) never reads over it, nor does Backlog; what else its record holds (a question, a pause, a blocker, its
@@ -148,7 +148,8 @@ defmodule SymphonyElixir.Situation do
     "message" => "The Conductor is answering what was written to it.",
     "child_message" => "The Conductor is reading a message on one of its sub-tickets.",
     "sub_ticket_ended" => "The Conductor is reading the sub-ticket that ended.",
-    "final_check" => "The Conductor is making the final check of its plan."
+    "final_check" => "The Conductor is making the final check of its plan.",
+    "before_merge" => "The Conductor is reading the result before it merges."
   }
 
   @hand_off %{

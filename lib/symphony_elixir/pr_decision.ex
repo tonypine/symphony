@@ -216,6 +216,14 @@ defmodule SymphonyElixir.PrDecision do
         build: &hold_merge/1
       },
       %{
+        id: "R9b",
+        phases: [:merging],
+        when: "The Conductor works on the ticket: its look before the merge, or an answer to a message",
+        then: "`wait` on `agent` until its turn ends: it may ask the person, hold the merge or say how to repair red CI",
+        guard: &conductor_at_work?/1,
+        build: &wait_for_conductor/1
+      },
+      %{
         id: "R10",
         phases: @reviewed,
         when: "The PR is a draft",
@@ -496,6 +504,7 @@ defmodule SymphonyElixir.PrDecision do
   defp reworkable?(facts), do: not_red?(facts) or (clean_pr?(facts) and changes_stand?(facts) and facts.ci in @ci_states)
   defp behind?(facts), do: not_red?(facts) and facts.mergeable == :behind
   defp behind_waiting?(facts), do: (beside_ci?(facts) and stale_branch?(facts)) or (facts.phase == :merging and behind?(facts))
+  defp conductor_at_work?(facts), do: with_pr?(facts) and facts.conductor_turn == :active
   defp mergeable_now?(facts), do: green?(facts) and facts.mergeable in @mergeable_now
 
   defp armable?(facts) do
@@ -818,6 +827,7 @@ defmodule SymphonyElixir.PrDecision do
     )
   end
 
+  defp wait_for_conductor(facts), do: wait("R9b", "The Conductor reads the ticket before #{pr(facts)} goes on", :agent, "its turn ends")
   defp merge_now(facts), do: Action.new!("R29", :merge_now, reason: "#{subject(pr(facts))} is green and can merge")
   defp arm(facts), do: Action.new!("R30", :arm, reason: "#{subject(pr(facts))} is waiting on checks or branch protection: GitHub auto-merge lands it")
   defp land_agent(facts), do: Action.new!("R31", :land_agent, reason: "Branch protection kept #{pr(facts)} from merging past the merge wait")
