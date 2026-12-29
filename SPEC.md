@@ -7293,16 +7293,16 @@ Orchestrator behavior on tracker errors:
 - Transient errors (a rate limit, a transport error such as a timeout or refused connection, or an
   HTTP 429/5xx answer) on a Linear call a run makes do not fail the run: the call waits for Linear
   (until the pause ends, or 5 s doubling up to 60 s) and retries in the same run and session, for at
-  most five minutes. This covers the run's claim (the Todo → In Progress
-  move), the dependency-approval move, the
-  move after a finished rework or a pushed head with CI running or green, the idle park and its note, and the parent
-  walkthrough's parent read, QA report, gap tickets and final state move (the verdict is kept while
-  that move waits, for up to 30 minutes rather than five, since a lost verdict means running the
-  whole QA walkthrough again and filing its gap tickets twice). The run tells the orchestrator how long each wait lasts,
+  most five minutes. This covers the dependency-approval pause and the notes a run's end posts (the idle
+  park's, a return to Merging).
+  A move waits for nothing: Symphony's record takes it, and one Linear could not take is made all the
+  same, answered as made to whoever asked for it (a run's claim or end, a review's or QA's verdict, a
+  person's move) and projected to Linear again by the reconciler. Only a move the guard refuses, or one
+  to a state the ticket's team does not have, is an error. The run tells the orchestrator how long each wait lasts,
   and the first-turn stall check and the no-progress watchdog do not restart it before that wait
   ends. A run that still fails on one once the wait runs out keeps its attempt and is retried after
-  5 s (or when the pause ends) instead of the failure backoff, as are a post-PR move to Code Review,
-  a retry's issue refresh, and a retry's dispatch refresh that hit one. A retry whose
+  5 s (or when the pause ends) instead of the failure backoff, as are
+  a retry's issue refresh and a retry's dispatch refresh that hit one. A retry whose
   dispatch refresh fails for any reason is scheduled again rather than dropped.
 - Usage by caller: count every Linear request against its caller (orchestrator, CI poller, PR review
   poller, post-PR transition, `agent:<identifier>` for an agent run and its tools) over
@@ -8939,11 +8939,10 @@ Minimum endpoints:
     `request_comment_id`, answers `422`, an
     unknown ticket `404`, and a
     Linear error `502`.
-  - When Linear takes the first of a move's two writes and refuses the second, the move answers
-    `502` `move_incomplete` with a message that says what was already done, and still writes the
-    audit record of what changed, with `failed` naming the write that didn't happen (`comment` or
-    `move`). A `backlog` comment posted without its move is not posted
-    again when the same move is sent again while the ticket is still in the same state.
+  - A move whose state write fails in Linear is made: it answers `200`, and the reconciler projects it
+    to Linear again. A `decide` whose directed move is refused (the ticket's team has no such state, or
+    its plan has open checks) answers `502` `move_incomplete` with a message that says the decision was
+    recorded, and still writes its audit record, with `failed` naming the `move`.
   - Suggested response shape:
 
     ```json

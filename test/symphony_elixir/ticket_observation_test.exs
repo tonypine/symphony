@@ -476,7 +476,7 @@ defmodule SymphonyElixir.TicketObservationTest do
 
       capture_log(fn ->
         ctx = %{target: "Code Review", repo_key: repo_key}
-        assert {:error, :unavailable} = TransitionGuard.perform("issue-observed", :director_move, ctx, tracker: ReconcileTracker)
+        assert :ok = TransitionGuard.perform("issue-observed", :director_move, ctx, tracker: ReconcileTracker)
       end)
 
       assert_received {:tracker, {:update_issue_state, "issue-observed", "Code Review"}}

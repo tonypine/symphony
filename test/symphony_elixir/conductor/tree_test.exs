@@ -458,10 +458,10 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert Tree.split("default", ctx.issue, Keyword.put(opts, :store, RecordsDown)) == {:error, "Symphony's records do not list #{second} under the ticket yet"}
       Process.put(:records_missing, [])
 
-      # One an older build left in Backlog is moved to Todo; a move or the park Linear refused says so.
+      # One an older build left in Backlog is moved to Todo; a move or the park that was refused says so.
       for {call, replies, why} <- [
-            {:update_issue_state, [{:error, :refused}], "#{second} could not be moved to Todo: refused"},
-            {:update_issue_state, [:pass, {:error, :refused}], "the ticket could not be moved to the waiting state: refused"}
+            {:update_issue_state, [{:error, :state_not_found}], "#{second} could not be moved to Todo: state not found"},
+            {:update_issue_state, [:pass, {:error, :state_not_found}], "the ticket could not be moved to the waiting state: state not found"}
           ] do
         :ok = RunStore.update_ticket_state(second_id, %{phase: "Backlog"})
         script(call, replies)
@@ -1330,10 +1330,10 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       refute_received {:memory_tracker_state_update, "c3", _state}
 
       :ok = RunStore.update_ticket_state("c3", %{phase: "Backlog"})
-      script(:update_issue_state, [{:error, :refused}])
+      script(:update_issue_state, [{:error, :state_not_found}])
       capture_log(fn -> assert Tree.start_left("default", ctx.parent, tracker: Scripted) == :ok end)
       script(:update_issue_state, [])
-      assert List.last(status_notes(ctx.issue_id)) == "Symphony could not start MT-3 again: its move to Todo (refused)."
+      assert List.last(status_notes(ctx.issue_id)) == "Symphony could not start MT-3 again: its move to Todo (state not found)."
 
       :ok = RunStore.update_ticket_state("c3", %{phase: "Backlog"})
       assert Tree.start_left("default", ctx.parent) == :ok

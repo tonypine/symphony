@@ -5,12 +5,11 @@ defmodule SymphonyElixir.RunClaim do
   in progress. A ticket in any other state, and a pull request run (`prompt_mode: :pr`), are left as
   they are.
 
-  The move waits out a rate limit or a dropped connection
-  (`SymphonyElixir.Linear.TransientRetry`, with the run's `:linear_retry_opts`) instead of failing
-  the run.
+  The claim stands on Symphony's record when Linear can't take it (`SymphonyElixir.TransitionGuard.perform/4`), so a
+  run never waits or fails on Linear here.
   """
 
-  alias SymphonyElixir.{Linear.Issue, Linear.TransientRetry, TicketSignals, TransitionGuard}
+  alias SymphonyElixir.{Linear.Issue, TicketSignals, TransitionGuard}
 
   @in_progress_state "In Progress"
   @todo_state "todo"
@@ -19,7 +18,7 @@ defmodule SymphonyElixir.RunClaim do
 
   @doc """
   Moves `issue` to `In Progress` when it is in `Todo`, and returns it in the state it now has.
-  `opts`: `:prompt_mode` (`:pr` claims nothing), `:linear_retry_opts`, and `:repo_key` for a ticket
+  `opts`: `:prompt_mode` (`:pr` claims nothing), and `:repo_key` for a ticket
   that names no repository of its own.
   """
   @spec ensure_in_progress(Issue.t(), keyword()) :: result()
@@ -30,10 +29,7 @@ defmodule SymphonyElixir.RunClaim do
   end
 
   defp claim(%Issue{id: issue_id, identifier: identifier} = issue, opts) do
-    move = fn -> TransitionGuard.perform(issue_id, :claim, %{repo_key: Map.get(issue, :repo_key)}) end
-    label = "moving issue_id=#{issue_id} issue_identifier=#{identifier} to #{@in_progress_state}"
-
-    case TransientRetry.run(move, opts |> Keyword.get(:linear_retry_opts, []) |> Keyword.put(:label, label)) do
+    case TransitionGuard.perform(issue_id, :claim, %{repo_key: Map.get(issue, :repo_key), issue_identifier: identifier}) do
       :ok ->
         record_claim_signal(issue, opts)
         {:ok, %{issue | state: @in_progress_state}}

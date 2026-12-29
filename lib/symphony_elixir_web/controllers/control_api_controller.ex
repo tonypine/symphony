@@ -92,7 +92,7 @@ defmodule SymphonyElixirWeb.ControlApiController do
   `decide` and `undo`) are made by
   `SymphonyElixir.DirectorMoves`:
   each takes `issue_identifier`, answers 409 when the ticket's state doesn't allow the move, 502
-  `move_incomplete` when Linear took one of the move's two writes and refused the other, 502
+  `move_incomplete` when a `decide` was recorded and the move it directs was refused, 502
   `restart_incomplete` when the reset behind `restart` stopped partway, and 200 with the states it
   moved between. `decide` answers a decision request: it takes the `picks`, the `question_id` they
   answer (the Inbox row's) or the `request_comment_id` of its request (still accepted, resolved to

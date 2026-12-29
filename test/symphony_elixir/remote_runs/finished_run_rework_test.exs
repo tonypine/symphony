@@ -151,7 +151,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunReworkTest do
 
     test "records the decision failed when its move to QA fails" do
       found!(:resolved)
-      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :linear_down})
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :state_not_found})
 
       capture_log(fn -> assert finish_unchanged_rework!() == :failed end)
 
@@ -245,7 +245,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunReworkTest do
 
     test "records the decision failed when its move to Merging fails" do
       prove_c1!()
-      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :linear_down})
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :state_not_found})
 
       capture_log(fn -> assert finish_unchanged_rework!() == :failed end)
 

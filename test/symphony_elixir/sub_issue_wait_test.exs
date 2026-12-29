@@ -486,7 +486,7 @@ defmodule SymphonyElixir.SubIssueWaitTest do
       assert_received {:memory_tracker_state_update, "parent-park", @waiting}
 
       :ok = RunStore.update_ticket_state("parent-park", %{phase: "In Progress"})
-      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :boom})
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :state_not_found})
 
       log =
         capture_log(fn ->
@@ -494,7 +494,7 @@ defmodule SymphonyElixir.SubIssueWaitTest do
         end)
 
       assert log =~ "Failed to move breakdown parent to Waiting on sub-tickets"
-      assert log =~ ":boom"
+      assert log =~ ":state_not_found"
     end
 
     test "leaves a parent a fresh read finds outside In Progress where it is" do
@@ -618,10 +618,10 @@ defmodule SymphonyElixir.SubIssueWaitTest do
 
       :ok = RunStore.put_merged_wait("waiting")
       put_ticket_phase("default", "waiting", @waiting)
-      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :linear_down})
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :state_not_found})
       log = capture_log(fn -> Orchestrator.close_finished_parents_for_test([waiting], state) end)
       assert log =~ "Failed to move an issue whose sub-issues are finished to Done; retrying next poll: issue_id=waiting"
-      assert log =~ ":linear_down"
+      assert log =~ ":state_not_found"
       # A failed move keeps the record, so the next poll retries.
       assert RunStore.merged_wait?("waiting")
 

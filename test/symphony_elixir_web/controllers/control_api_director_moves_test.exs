@@ -400,29 +400,41 @@ defmodule SymphonyElixirWeb.ControlApiDirectorMovesTest do
   test "an unknown ticket is a 404 and a Linear failure a 502", %{moves: moves} do
     assert error(post(:backlog, %{"issue_identifier" => "MOT-404"}, moves)) == {404, "issue_not_found", "MOT-404 has no record in Symphony"}
 
-    Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :boom})
-    assert error(post(:backlog, %{"issue_identifier" => "MOT-40"}, moves)) == {502, "linear_error", "The Linear request failed. Its log has the details."}
-    # The record keeps the move Linear refused; the next one starts from In Progress again.
+    Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, {:error, :boom})
+    move = %{"issue_identifier" => "MOT-40", "note" => "Later"}
+    assert error(post(:backlog, move, moves)) == {502, "linear_error", "The Linear request failed. Its log has the details."}
+    # The record keeps the move whose comment Linear refused; the next one starts from In Progress again.
     put_issues([%Issue{id: "pr", identifier: "MOT-40", title: "Add checkout", state: "In Progress", labels: []}])
 
     retry_ms = DateTime.to_unix(~U[2026-10-04 06:05:00.123Z], :millisecond)
 
     Application.put_env(
       :symphony_elixir,
-      :memory_tracker_update_issue_state_result,
+      :memory_tracker_create_comment_result,
       {:error, {:linear_rate_limited, retry_ms}}
     )
 
-    assert error(post(:backlog, %{"issue_identifier" => "MOT-40"}, moves)) ==
+    assert error(post(:backlog, move, moves)) ==
              {502, "linear_error", "Linear is rate-limiting Symphony until 2026-10-04T06:05:00Z; try again then"}
   end
 
-  test "a move Linear took only half of is a 502 that says what was done", %{moves: moves} do
+  test "a move Linear can't take now answers as made", %{moves: moves} do
     Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [{:error, :boom}])
 
-    assert error(post(:backlog, %{"issue_identifier" => "MOT-40", "note" => "Later"}, moves)) ==
-             {502, "move_incomplete",
-              "posted the comment on MOT-40 and moved it to Backlog in Symphony, but Linear refused the move; Symphony moves it in Linear again on its own. Symphony hit an error it has no words for yet; its log has the details."}
+    conn = post(:backlog, %{"issue_identifier" => "MOT-40", "note" => "Later"}, moves)
+
+    assert conn.status == 200
+    assert %{"move" => "backlog", "moved" => true, "to_state" => "Backlog"} = Jason.decode!(conn.resp_body)
+  end
+
+  test "a decision recorded without the move it directs is a 502 that says what was done", %{moves: moves} do
+    put_issues([%Issue{id: "held", identifier: "MOT-60", title: "Needs a call", state: "In Progress", repo_key: "repo-api"}])
+    ask("Add it", "Add it?")
+    Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [{:error, :state_not_found}])
+    picks = [%{"question" => "Add it?", "answer" => "Send it back"}]
+
+    assert {502, "move_incomplete", "recorded the decision on MOT-60, but it could not move to Rework; MOT-60 continues in place. " <> _why} =
+             error(post(:decide, %{"issue_identifier" => "MOT-60", "request_comment_id" => "comment-1", "move" => "rework", "picks" => picks}, moves))
   end
 
   # Told of a release build's answer, as `SymphonyElixir.ReleaseBuild.delivered/2` is.
