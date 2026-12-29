@@ -29,8 +29,9 @@ defmodule SymphonyElixir.RemoteRuns.ArtifactCompressionTest do
 
   test "what is not one whole compressed artifact is refused" do
     whole = frame(:crypto.strong_rand_bytes(300_000))
+    overwritten = binary_part(whole, 0, 20) <> String.duplicate(<<255>>, byte_size(whole) - 20)
 
-    for damaged <- ["not compressed at all", binary_part(whole, 0, 200_000), frame("one") <> frame("two")] do
+    for damaged <- ["not compressed at all", binary_part(whole, 0, 200_000), overwritten, frame("one") <> frame("two")] do
       assert ArtifactCompression.decompress(damaged, @most_bytes) == {:error, "artifact is not valid zstd"}
     end
   end

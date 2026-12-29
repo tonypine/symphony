@@ -30,7 +30,7 @@ defmodule SymphonyElixir.StepListTest do
 
   test "Rework reads the findings before the code; CI Fix starts at the fix and runs the failed check before its changed tests" do
     assert ["findings", "code" | _rest] = ids(StepList.steps(:rework, symphony()))
-    assert StepList.steps(:review_feedback, symphony()) == StepList.steps(:rework, symphony())
+    assert ids(StepList.steps(:review_feedback, symphony())) == ids(StepList.steps(:rework, symphony()))
 
     ci_fix = ids(StepList.steps(:ci_fix, symphony()))
     assert hd(ci_fix) == "fix"
@@ -39,22 +39,24 @@ defmodule SymphonyElixir.StepListTest do
     refute "code" in ci_fix
   end
 
-  test "a CI Fix run skips its related and wider tests, which CI runs; no other step of it and no other kind does" do
+  test "a Rework and a CI Fix run skip their related and wider tests, which CI runs; no other step of them and no other kind does" do
     runner = %{"name" => "mix", "test_files" => ["test/**/*_test.exs"], "run" => "mix test {files}", "related" => "mix test --stale {sources}", "tool" => "exunit"}
     manifest = with_toolchain(tests: [runner], wider: [%{"run" => "mix test", "when" => ["lib/**"]}])
-    ci_fix = StepList.steps(:ci_fix, manifest)
 
-    for id <- ~w(tests_related tests_wider) do
-      assert StepList.skip_reason(step!(ci_fix, id), manifest, ["lib/a.ex"], host: :linux) ==
-               "a CI Fix run tests only what failed on GitHub and the test files the branch changes; CI runs the rest on the pushed head"
+    for {kind, reason} <- [
+          ci_fix: "a CI Fix run tests only what failed on GitHub and the test files the branch changes; CI runs the rest on the pushed head",
+          rework: "a Rework run tests only what failed last and the test files the branch changes; CI runs the rest on the pushed head"
+        ] do
+      steps = StepList.steps(kind, manifest)
+      for id <- ~w(tests_related tests_wider), do: assert(StepList.skip_reason(step!(steps, id), manifest, ["lib/a.ex"], host: :linux) == reason)
+
+      assert StepList.skip_reason(step!(steps, "tests_changed"), manifest, ["test/a_test.exs"], host: :linux) == nil
+      # A box the manifest leaves empty is empty, whatever the kind.
+      assert StepList.skip_reason(step!(steps, "tests_wider"), with_toolchain(tests: [runner]), ["lib/a.ex"], host: :linux) == nil
+      assert for(step <- steps, step.skip_reason, do: step.id) == ~w(tests_related tests_wider)
     end
 
-    assert StepList.skip_reason(step!(ci_fix, "tests_changed"), manifest, ["test/a_test.exs"], host: :linux) == nil
-    # A box the manifest leaves empty is empty, whatever the kind.
-    assert StepList.skip_reason(step!(ci_fix, "tests_wider"), with_toolchain(tests: [runner]), ["lib/a.ex"], host: :linux) == nil
-
-    assert for(step <- ci_fix, step.skip_reason, do: step.id) == ~w(tests_related tests_wider)
-    for kind <- [:implementation, :rework, :review_feedback], step <- StepList.steps(kind, manifest), do: assert(step.skip_reason == nil)
+    for kind <- [:implementation, :review_feedback], step <- StepList.steps(kind, manifest), do: assert(step.skip_reason == nil)
   end
 
   test "a CI Fix run sent for a merge conflict runs its related tests, and leaves the wider ones to CI" do
