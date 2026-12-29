@@ -64,8 +64,31 @@ defmodule SymphonyElixir.TestRunner.JUnitReportTest do
     assert message == ~s|XCTAssertEqual failed: ("1") is not equal to ("2")|
 
     assert {:ok, {%{passed: 0, failed: 2}, [sum, crash], 3}} = JUnitReport.parse(@vitest)
-    assert %{test: "src/sum.test.ts.sum > adds", location: "src/sum.test.ts:6"} = sum
+    assert %{test: "src/sum.test.ts.sum > adds", location: "src/sum.test.ts:6", lines: ["AssertionError: expected 3 to be 4", " ❯ src/sum.test.ts:6:17"]} = sum
     assert crash == %{test: "crashes", location: "src/sum.test.ts:9", lines: ["boom"]}
+  end
+
+  # MA-154: 11 failures of a component test, each with the page's whole HTML, made an answer of 92,000 characters.
+  test "a failure that prints a whole page keeps why it failed and where, in few characters" do
+    page = Enum.map_join(1..400, "\n", &~s|  <div class="row row-#{&1}" data-label="#{String.duplicate("x", 200)}">|)
+    why = "Invalid Chai property: toBeDisabled\n\nIgnored nodes: comments, script, style\n<html>\n#{page}\n</html>"
+    escape = &(&1 |> String.replace("&", "&amp;") |> String.replace("<", "&lt;") |> String.replace(~s|"|, "&quot;"))
+
+    report = """
+    <testsuite name="src/Panel.test.tsx" tests="1" failures="1">
+      <testcase classname="src/Panel.test.tsx" name="saves the cover" time="0.1">
+        <failure message="#{escape.(why)}" type="Error">Error: #{escape.(why)}
+     ❯ src/Panel.test.tsx:45:12</failure>
+      </testcase>
+    </testsuite>
+    """
+
+    assert {:ok, {%{failed: 1}, [%{location: "src/Panel.test.tsx:45", lines: lines}], 100}} = JUnitReport.parse(report)
+    assert ["Error: Invalid Chai property: toBeDisabled", "Ignored nodes: comments, script, style" | _page] = lines
+    assert List.last(lines) == " ❯ src/Panel.test.tsx:45:12"
+    assert Enum.any?(lines, &(&1 =~ ~r/^\[\.\.\. \d+ lines left out \.\.\.\]$/))
+    assert length(lines) <= 20
+    assert lines |> Enum.join("\n") |> byte_size() <= 2_000
   end
 
   test "reading files merges their reports; none, or one that is not a report, reads as none" do

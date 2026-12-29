@@ -5,17 +5,18 @@ defmodule SymphonyElixir.TestRunner.JUnitReport do
 
   Each `<testcase>` counts once: failed when it holds a `<failure>` or an `<error>`, skipped when it
   holds a `<skipped>`, else passed. The duration is the sum of the test cases' `time`. A failure is
-  named `classname.name`; its lines are the `message` and the element's text, without the stack
-  frames of the JVM and test libraries, at most #{20}. Its location is the case's `file` and `line`
-  when the report gives them, else the first `file:line` its lines name.
+  named `classname.name`; its lines are the `message`, unless the element's text says it too, and that
+  text (`failure_lines/1`). Its location is the case's `file` and `line` when the report gives them, else
+  the first `file:line` they name.
 
   The XML is read with `:xmerl_sax_parser`, which creates no atoms and fetches no external entity.
   """
 
-  alias SymphonyElixir.TestRunner
+  alias SymphonyElixir.{CommandOutput, TestRunner}
   alias SymphonyElixir.TestRunner.Adapter
 
   @failure_line_limit 20
+  @failure_max_bytes 2_000
   @source_location ~r/((?:[\w.-]+\/)*[\w.-]+\.(?:kt|java|swift|ts|tsx|js|jsx|mjs|cjs|py|go)):(\d+)/
   # A stack frame of the JVM, Kotlin or a test library: never the line that says what failed.
   @library_frame ~r/^at (?:app\/\/|java\.base\/)?(?:org\.junit|org\.opentest4j|org\.gradle|org\.robolectric|androidx\.test|java\.|jdk\.|sun\.|kotlin\.|kotlinx\.|worker\.)/
@@ -90,11 +91,16 @@ defmodule SymphonyElixir.TestRunner.JUnitReport do
 
   defp event({:endElement, _uri, element, _qname}, _location, %{case: %{} = test_case, detail: detail} = state)
        when element in [~c"failure", ~c"error"] and is_list(detail) do
-    %{state | case: %{test_case | detail: test_case.detail ++ [detail |> Enum.reverse() |> Enum.join()]}, detail: nil}
+    text = detail |> Enum.reverse() |> Enum.join()
+    # An attribute holds no line break, so a message of many lines is one there, and the text repeats it in lines.
+    messages = Enum.reject(test_case.detail, &String.contains?(on_one_line(text), on_one_line(&1)))
+    %{state | case: %{test_case | detail: messages ++ [text]}, detail: nil}
   end
 
   defp event({:endElement, _uri, ~c"testcase", _qname}, _location, %{case: %{} = test_case} = state), do: %{state | cases: [test_case | state.cases], case: nil}
   defp event(_event, _location, state), do: state
+
+  defp on_one_line(text), do: text |> String.split() |> Enum.join(" ")
 
   defp attribute_map(attributes), do: Map.new(attributes, fn {_uri, _prefix, name, value} -> {to_string(name), to_string(value)} end)
 
@@ -119,30 +125,41 @@ defmodule SymphonyElixir.TestRunner.JUnitReport do
   end
 
   defp failure(test_case, opts) do
-    lines = test_case.detail |> Enum.join("\n") |> failure_lines()
-    failure = %{test: test_case.name, location: test_case.location || source_location(lines), lines: lines}
+    text = Enum.join(test_case.detail, "\n")
+    failure = %{test: test_case.name, location: test_case.location || source_location(text), lines: failure_lines(text)}
     Adapter.in_file(failure, if(opts[:class_is_file], do: test_case.class))
   end
 
   @doc """
   The lines of a failure's `text` worth reading: colours removed, blank lines and the JVM's and test
-  libraries' stack frames left out, at most #{@failure_line_limit}.
+  libraries' stack frames left out, at most #{@failure_line_limit} and #{@failure_max_bytes} bytes. A longer one keeps its
+  start, which says what failed, and its end, which says where: a component test prints the whole page between.
   """
   @spec failure_lines(String.t()) :: [String.t()]
   def failure_lines(text) do
+    text
+    |> lines_worth_reading()
+    |> CommandOutput.keep_head_and_tail_lines(@failure_line_limit)
+    |> Enum.join("\n")
+    |> CommandOutput.keep_head_and_tail(@failure_max_bytes)
+    |> String.split("\n", trim: true)
+  end
+
+  defp lines_worth_reading(text) do
     text
     |> String.replace(@ansi, "")
     |> String.split(["\r\n", "\n"])
     |> Enum.map(&String.trim_trailing/1)
     |> Enum.reject(&(String.trim(&1) == "" or Regex.match?(@library_frame, String.trim(&1))))
     |> Enum.uniq()
-    |> Enum.take(@failure_line_limit)
   end
 
-  @doc "The first `file:line` of a source file that `lines` name, or nil."
-  @spec source_location([String.t()]) :: String.t() | nil
-  def source_location(lines) do
-    Enum.find_value(lines, fn line ->
+  @doc "The first `file:line` of a source file that the lines of a failure's `text` worth reading name, or nil."
+  @spec source_location(String.t()) :: String.t() | nil
+  def source_location(text) do
+    text
+    |> lines_worth_reading()
+    |> Enum.find_value(fn line ->
       case Regex.run(@source_location, line, capture: :all_but_first) do
         [file, line_number] -> "#{file}:#{line_number}"
         nil -> nil
