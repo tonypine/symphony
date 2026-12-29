@@ -6169,7 +6169,8 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
 - A passed run's uncommitted work is committed and pushed by the runner; a stopped run's is
   committed in the sandbox once the agent's process group has exited.
 - The Conductor's steer of a run on a host goes down the host's command stream (`run.steer`) to the
-  run's runner, which hands it to the agent with the answer of the next Symphony tool it calls, or opens
+  run's runner, which hands it to the agent with the answer of the next tool it calls (any tool on the
+  Claude harness, one of Symphony's on another), or opens
   the agent's next turn with it, whichever comes first; it never interrupts a turn there. The call that
   ends the agent's step or gives its verdict MUST NOT carry it. One still
   waiting when the code step's work would be checked or handed off sends the run back to that step

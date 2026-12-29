@@ -1372,7 +1372,7 @@ defmodule SymphonyElixir.McpServerTest do
       issue_id: "issue-1",
       workspace: System.tmp_dir!(),
       forward_tool: fn _tool, _arguments -> %{"output" => "the answer", "success" => true} end,
-      take_guidance: fn -> Agent.get_and_update(waiting, &{&1, ""}) end
+      take_guidance: fn :infinity -> Agent.get_and_update(waiting, &{&1, ""}) end
     }
 
     session = start_transport_session!(context, server)
@@ -1389,6 +1389,51 @@ defmodule SymphonyElixir.McpServerTest do
     after
       close_socket(socket)
       McpServer.stop_session(session, server: server)
+    end
+  end
+
+  test "Claude Code's own call after another tool takes the guidance, unseen by the agent, and one it gave up on takes nothing" do
+    server = unique_server()
+    start_supervised!({McpServer, name: server})
+    test_pid = self()
+    {:ok, waiting} = Agent.start_link(fn -> "Guidance: run one file." end)
+
+    context = %{
+      issue_id: "issue-1",
+      workspace: System.tmp_dir!(),
+      take_guidance: fn 10_000 -> Agent.get_and_update(waiting, &{&1, ""}) end,
+      on_tool_call: fn event -> send(test_pid, {:tool_call, event}) end
+    }
+
+    hook_call = %{"name" => "waiting_guidance", "arguments" => %{"event" => "PostToolUse", "agent_id" => ""}}
+    session = start_transport_session!(context, server)
+    socket = connect_session!(session)
+
+    try do
+      # One write, so the server reads the call with its cancel behind it, as after a long tool.
+      cancelled = %{"jsonrpc" => "2.0", "id" => 1, "method" => "tools/call", "params" => hook_call}
+      cancel = %{"jsonrpc" => "2.0", "method" => "notifications/cancelled", "params" => %{"requestId" => 1}}
+      :ok = :socket.send(socket, Jason.encode!(cancelled) <> "\n" <> Jason.encode!(cancel) <> "\n")
+      assert {:ok, %{"id" => 1, "result" => %{"content" => [%{"text" => "{}"}]}}} = read_response(socket, "")
+
+      assert %{"content" => [%{"text" => answer}], "isError" => false} = request!(socket, 2, "tools/call", hook_call)["result"]
+      assert %{"hookSpecificOutput" => %{"additionalContext" => "Guidance: run one file."}} = Jason.decode!(answer)
+      assert [%{"text" => "{}"}] = request!(socket, 3, "tools/call", hook_call)["result"]["content"]
+      refute_received {:tool_call, _event}
+      refute "waiting_guidance" in Enum.map(request!(socket, 4, "tools/list")["result"]["tools"], & &1["name"])
+    after
+      close_socket(socket)
+      McpServer.stop_session(session, server: server)
+    end
+
+    unsteered = start_transport_session!(Map.delete(context, :take_guidance), server)
+    socket = connect_session!(unsteered)
+
+    try do
+      assert [%{"text" => "{}"}] = request!(socket, 1, "tools/call", hook_call)["result"]["content"]
+    after
+      close_socket(socket)
+      McpServer.stop_session(unsteered, server: server)
     end
   end
 

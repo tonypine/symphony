@@ -355,7 +355,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
           workspace: context.workspace,
           evidence_folder: context.evidence_folder,
           run_services: Keyword.put(context.run_services, :on_asked, context.services_asked),
-          take_guidance: fn -> Walk.waiting_guidance(context) end
+          take_guidance: &Walk.waiting_guidance(context, &1)
         )
 
       session_options =

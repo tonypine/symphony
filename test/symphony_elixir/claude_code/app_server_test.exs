@@ -2,7 +2,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.AgentSandboxConfig
-  alias SymphonyElixir.ClaudeCode.{AppLaunchHook, AppServer, GitHubCliHook, SavedOutputHook}
+  alias SymphonyElixir.ClaudeCode.{AppLaunchHook, AppServer, GitHubCliHook, GuidanceHook, SavedOutputHook}
   alias SymphonyElixir.Config.Schema.Execution
   alias SymphonyElixir.Harnesses.EventStream
   alias SymphonyElixir.OpenRouter.{Models, Stub}
@@ -2819,6 +2819,14 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
           assert "Read(~/.claude/projects)" in contents["permissions"]["deny"] == (opts[:sandbox] != :host_provided)
           :ok = AppServer.stop_session(started)
           refute File.exists?(settings_dir)
+        end
+
+        # A run the Conductor may guide asks for its guidance after the tools that are not Symphony's.
+        for {opts, hooks} <- [{[], %{}}, {[take_guidance: fn _longest -> "" end, sandbox: :host_provided], GuidanceHook.settings("symphony")}] do
+          {:ok, started} = AppServer.start_session(workspace, opts)
+          contents = started.settings_path |> File.read!() |> Jason.decode!()
+          assert Map.take(contents["hooks"], ["PostToolUse", "PostToolUseFailure"]) == hooks
+          :ok = AppServer.stop_session(started)
         end
 
         {:ok, with_tools} = AppServer.start_session(workspace)

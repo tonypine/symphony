@@ -3692,7 +3692,7 @@ with its `step_id`, `title`, `reason` and `output`, the start and the end, 3,000
 in all, of its report, else of its `step_output` artifact) and may answer:
 
 - `steer` with `when: next_turn`: the message waits on the run and goes to its agent with the answer
-  of the next Symphony tool it calls, or opens its next agent turn (the next step's prompt, a stepped
+  of the next tool it calls (any tool on the Claude harness, one of Symphony's on another), or opens its next agent turn (the next step's prompt, a stepped
   QA pass's included, or the next continuation turn), whichever comes first, marked as guidance from
   the Conductor and wrapped as untrusted data. The call that ends the agent's step, or gives its
   verdict, never carries it, since the agent may stop there;

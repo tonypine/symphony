@@ -1067,7 +1067,7 @@ defmodule SymphonyElixir.AgentRunner do
       dependency_audit_command_runner: Keyword.get(opts, :dependency_audit_command_runner),
       extra_env: AgentTmpDir.env(settings.execution.harness, Keyword.get(opts, :agent_tmp_dir)),
       on_tool_call: Keyword.get(opts, :on_tool_call),
-      take_guidance: fn -> Steer.take_guidance(Keyword.get(opts, :run_id)) end,
+      take_guidance: &Steer.take_guidance(Keyword.get(opts, :run_id), &1),
       unlocked_paths: Keyword.get(opts, :unlocked_paths, []),
       agent_tmp_dir: Keyword.get(opts, :agent_tmp_dir)
     )

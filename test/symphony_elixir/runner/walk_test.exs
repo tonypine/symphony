@@ -1060,6 +1060,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       "code", _prompt, session, _turn_options ->
         send_line(context.control, %{type: "steer", text: "Keep the README to one line."})
         wait_for_steer(context.names.steers)
+        send(test, {:too_long, session.opts[:take_guidance].(50)})
         for _call <- 1..2, do: send(test, {:tool_answer, call_tool!(session, mcp_server, "list_tests", %{"files" => ["README.md"]})})
         File.write!(Path.join(session.workspace, "README.md"), "one line\n")
         commit!(session.workspace, "change")
@@ -1070,6 +1071,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
     end
 
     assert context |> start_walk(script) |> Task.await(20_000) == {:done, :handed_off}
+    # Guidance longer than the taker can show stays for one that can.
+    assert_received {:too_long, ""}
     assert_received {:tool_answer, %{"content" => [_answer, %{"text" => guidance}]}}
     assert guidance =~ "Guidance from the Conductor"
     assert guidance =~ "<conductor_guidance>\nKeep the README to one line.\n</conductor_guidance>"

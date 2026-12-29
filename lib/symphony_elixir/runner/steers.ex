@@ -4,8 +4,9 @@ defmodule SymphonyElixir.Runner.Steers do
 
   Symphony sends a steer to the run's host (`SymphonyElixir.RemoteRuns.Control.send_steer/2`), whose
   agent writes it down the control socket (`SymphonyElixir.Runner.ControlSocket`, a `steer` line),
-  which calls `deliver/3`. A tool of Symphony's that the agent calls takes every steer waiting with its
-  answer (`SymphonyElixir.McpServer`), and so does the walk as an agent turn starts (`take/1`), which
+  which calls `deliver/3`. The next tool the agent calls takes every steer waiting with its answer (any tool on
+  the Claude harness, `SymphonyElixir.ClaudeCode.GuidanceHook`, one of Symphony's on another,
+  `SymphonyElixir.McpServer`), and so does the walk as an agent turn starts (`take/1`), which
   opens the turn's prompt with them (`SymphonyElixir.Runner.Walk`). A run in a machine step, or
   waiting on an answer, keeps them for its next agent turn; work that would be checked or handed off
   while one waits goes back to the code step first (`waiting/1`), unless it answers a failed step
