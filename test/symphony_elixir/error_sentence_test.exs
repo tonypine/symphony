@@ -253,4 +253,11 @@ defmodule SymphonyElixir.ErrorSentenceTest do
       assert ErrorSentence.quote_value(String.duplicate("x", 100)) == "“#{String.duplicate("x", 60)}”"
     end
   end
+
+  test "name/1 calls an error by its tag, its text and its numbers, never as an Elixir term" do
+    assert ErrorSentence.name("the host was gone.") == "the host was gone"
+    assert ErrorSentence.name({:host_not_allowed, "example.com"}) == "host not allowed: example.com"
+    assert ErrorSentence.name({:file_upload_status, 500, %{body: "raw"}}) == "file upload status 500"
+    assert ErrorSentence.name(%{raw: 1}) == "an error Symphony has no name for"
+  end
 end
