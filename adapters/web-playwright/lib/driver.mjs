@@ -511,8 +511,9 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   // to be shown, still, enabled and, for a pointer, not covered, and does nothing when it is not. What it
   // found is then told from the element's own state: `enabled`, `edits` and `pointer` say what the action needs of it.
   // With `byLabel`, an action the element's own label takes the mouse for is made on that label: it is then
-  // given the label and where in it.
-  async function withinReach(node, handle, { undone, enabled = true, edits = false, pointer = false, byLabel = false }, action) {
+  // given the label and where in it. When nothing stands in the way any more, what did went meanwhile (a sheet
+  // faded, a panel came to rest), and the action has the time once more.
+  async function withinReach(node, handle, { undone, enabled = true, edits = false, pointer = false, byLabel = false, again = true }, action) {
     try {
       return await action({ timeout: REACHABLE_WITHIN_MS });
     } catch (error) {
@@ -522,7 +523,8 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       const { reason, hit, label } = await answered(obstacleTo(node, { enabled, edits, pointer, byLabel }));
       if (label) return withinReach(label.node, handle, { undone, enabled, pointer }, (bound) => action(bound, label));
       if (reason) throw new AdapterError("not_shown", describeObstacle(handle, reason, undone, hit));
-      throw new AdapterError("timeout", `${handle} is shown and nothing covers it, and it was not ready within ${REACHABLE_WITHIN_MS} ms, so nothing was ${undone}: it may still be moving, or the page is busy; try again`);
+      if (again) return withinReach(node, handle, { undone, enabled, edits, pointer, byLabel, again: false }, action);
+      throw new AdapterError("timeout", `${handle} is shown and nothing covers it, and it was not ready within ${2 * REACHABLE_WITHIN_MS} ms, so nothing was ${undone}: it may still be moving, or the page is busy; try again`);
     }
   }
 

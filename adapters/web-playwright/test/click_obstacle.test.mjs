@@ -152,6 +152,20 @@ test("an element a click reaches is clicked: below the window, in a shadow root,
   assert.equal(tabs[0].title, "below shadowed plain late");
 });
 
+test("an element that comes to rest only after the first wait is clicked by the same call", async (t) => {
+  const driver = await started(t, `<!doctype html><title>Sliding</title><style>
+@keyframes in { from { margin-left: 600px } to { margin-left: 0 } } .in { animation: in 1.5s linear }</style>
+<button data-cy="open">Open</button><br><button data-cy="sliding">Sliding</button><script>
+const [open, sliding] = document.querySelectorAll("button");
+open.addEventListener("click", () => sliding.classList.add("in"));
+sliding.addEventListener("click", () => { sliding.textContent = "Clicked"; });
+</script>`);
+  const sliding = await handleOf(driver, "sliding");
+  await driver.click({ target: { handle: await handleOf(driver, "open") } });
+  await driver.click({ target: { handle: sliding } });
+  assert.equal((await driver.find({ test_id: "sliding" })).elements[0].name, "Clicked");
+});
+
 test("a click on a page's copy button copies: the button says so, and the page reads back the text it wrote", async (t) => {
   const driver = await started(t, `<!doctype html><title>Copy</title><button data-cy="copy">Copy</button><button data-cy="paste">Paste</button><script>
 const on = (testId, act) => document.querySelector("[data-cy=" + testId + "]").addEventListener("click", ({ target }) => act(target).catch((error) => { target.textContent = error.name; }));
