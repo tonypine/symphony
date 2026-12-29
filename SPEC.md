@@ -4584,6 +4584,11 @@ Rules:
   none of the types (one proved by something `attached`, or by the pull request's CI) is not a
   check: it MUST be left out when the plan is read, so it is not listed, not owed by any step or
   gate, and nobody is asked about it.
+- **A pick that ends the run that asked.** An option of a question a run asks, on this machine or on
+  a host, MAY carry `pause`, which pauses the ticket, or `back_to_review`, which sends its pull
+  request back to Code Review as it is. Symphony MUST refuse `back_to_review` on a ticket outside
+  Rework. Once the person picks such an option, Symphony MUST carry it out itself: it stops the run
+  that asked, which is not handed the answer.
 - **Waiving a check by a pick.** An option of a question a run or the Conductor asks MAY carry
   `waives`, the ids of checks of the ticket's plan picking it waives. Symphony MUST refuse the
   question when an id is not an open check of the current plan, naming the open ones, and the

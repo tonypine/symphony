@@ -22,7 +22,10 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   fields are read. An option's `unlocks` is what it is on the Mac (`SymphonyElixir.PathUnlock`): it
   may name only protected paths, the Why names what each such option lets the ticket change in plain
   words (`SymphonyElixir.PathUnlock.describe_unlocks/1`), and the Director's pick grants them to the
-  ticket, so the run's next push of them (`SymphonyElixir.RemoteRuns.GitEndpoint`) is accepted.
+  ticket, so the run's next push of them (`SymphonyElixir.RemoteRuns.GitEndpoint`) is accepted. An
+  option marked `pause`, or `back_to_review` (only on a ticket in Rework,
+  `SymphonyElixir.DecisionMove.with_back_to_review/3`), is carried out by Symphony, which stops the run:
+  its pick is not sent to it.
 
   Once the Director answers a question a remote run asked at a step, `send_answer/1` (called by
   `SymphonyElixir.Questions.answer/4`) sends the answer down the command stream of the run's host
@@ -32,7 +35,8 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
 
   require Logger
 
-  alias SymphonyElixir.{AgentSandboxConfig, PathUnlock, Questions, RunStore, TicketEvents}
+  alias SymphonyElixir.{AgentSandboxConfig, Config, DecisionMove, PathUnlock}
+  alias SymphonyElixir.{Questions, RunStore, TicketEvents, TicketState}
   alias SymphonyElixir.Conductor.Message
   alias SymphonyElixir.RemoteRuns.{Control, RunSpec}
 
@@ -40,7 +44,7 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   # The fields read of the request, as the atoms they become: each is looked up by its own name, so
   # no text of the request is ever turned into an atom.
   @request_fields ~w(title question why if_unanswered recommendation_reason)a
-  @option_fields ~w(label effect recommended tradeoffs unlocks waives)a
+  @option_fields ~w(label effect recommended tradeoffs unlocks waives back_to_review pause)a
   @tradeoff_fields ~w(kind text)a
   @asker_name "The run"
 
@@ -57,7 +61,8 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   @spec ask(String.t(), map()) :: {:ok, asked()} | {:error, :unknown_run | {:invalid, String.t()} | term()}
   def ask(run_id, body) when is_binary(run_id) and is_map(body) do
     with {:ok, step_id, request} <- request(body),
-         {:ok, %{ticket: ticket} = spec} <- RunSpec.stored(run_id) do
+         {:ok, %{ticket: ticket} = spec} <- RunSpec.stored(run_id),
+         {:ok, request} <- with_back_to_review(request, ticket) do
       answered_or_asked(ticket, run_id, step_id, request, machine_step?(spec, step_id))
     end
   end
@@ -222,6 +227,21 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
     end
   end
 
+  defp with_back_to_review(%{options: options} = request, ticket) do
+    if Enum.any?(options, &(Map.get(&1, :back_to_review) == true)),
+      do: with_review_move(request, ticket),
+      else: {:ok, request}
+  end
+
+  defp with_review_move(%{options: options} = request, %{repo_key: repo_key, issue_id: issue_id}) do
+    phase = with %{} = record <- RunStore.get_ticket_state(issue_id), do: TicketState.normalize(record).phase
+
+    case DecisionMove.with_back_to_review(options, phase, Config.settings_for_repo!(repo_key).tracker.code_review_state) do
+      {:ok, options} -> {:ok, %{request | options: options}}
+      {:error, message} -> invalid(message)
+    end
+  end
+
   # Only the step runner asks at a machine step; an agent asks at its own.
   defp machine_step?(spec, step_id), do: Enum.any?(Map.get(spec, :steps, []), &(Map.get(&1, :id) == step_id and Map.get(&1, :mode) == "machine"))
 
@@ -274,7 +294,7 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
     recommended = Map.get(option, "recommended")
     tradeoffs = Map.get(option, "tradeoffs")
 
-    (is_nil(recommended) or is_boolean(recommended)) and (is_nil(tradeoffs) or (is_list(tradeoffs) and Enum.all?(tradeoffs, &tradeoff?/1))) and
+    Enum.all?([recommended, option["back_to_review"], option["pause"]], &(is_nil(&1) or is_boolean(&1))) and (is_nil(tradeoffs) or (is_list(tradeoffs) and Enum.all?(tradeoffs, &tradeoff?/1))) and
       texts_or_absent?(Map.get(option, "unlocks")) and texts_or_absent?(Map.get(option, "waives"))
   end
 

@@ -20,8 +20,8 @@ defmodule SymphonyElixir.Runner.Mcp do
       the agent works on (`POST /questions`, `SymphonyElixir.RemoteRuns.RunQuestions`), so the
       Director's answer comes back down the control socket to the walk
       (`SymphonyElixir.Runner.Walk`). The agent gets the `question_id` to pause its step on. An
-      option's `unlocks` and `waives` go with it, so the Director's pick grants those protected paths to the
-      ticket as it does on the Mac.
+      option's `unlocks`, `waives`, `back_to_review` and `pause` go with it, so the Director's pick does what it
+      does on the Mac: it grants those protected paths, hands the pull request back, or pauses the ticket.
     * the ledger tool's end of the `code` step `passed` is refused here, before it is forwarded,
       while the run's own last `run_tests` of a file failed or left a coverage gap, read from the
       run's reports (`SymphonyElixir.AgentTools.RunTests.handoff_refusal/2`): Symphony may not
@@ -472,7 +472,7 @@ defmodule SymphonyElixir.Runner.Mcp do
       question: decision["question"],
       if_unanswered: arguments["if_unanswered"],
       recommendation_reason: decision["recommendation_reason"],
-      options: Enum.map(List.wrap(decision["options"]), &Map.take(&1, ~w(label effect recommended tradeoffs unlocks waives)))
+      options: Enum.map(List.wrap(decision["options"]), &Map.take(&1, ~w(label effect recommended tradeoffs unlocks waives back_to_review pause)))
     }
   end
 
