@@ -1826,7 +1826,8 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
         client.(query, variables, opts)
       end
 
-      assert {:error, {:linear_api_request, _reason}} = Linear.write_pending_review_brief("issue-current", linear_client: create_fails)
+      lost_again = Linear.write_pending_review_brief("issue-current", linear_client: create_fails)
+      assert {:error, {:linear_api_request, _reason}} = lost_again
       assert %{pending_body: "Second"} = stored_brief()
 
       assert :ok = Linear.write_pending_review_brief("issue-current", linear_client: ctx.client)
