@@ -9,7 +9,7 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.PngFixture
-  alias SymphonyElixir.RemoteRuns.{GalleryBasePictures, RunToken, TransferLimits}
+  alias SymphonyElixir.RemoteRuns.{GalleryBasePictures, RunToken}
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{QaStepDriver, QaSteps, ReportBuffer, RunApiClient}
 
@@ -76,70 +76,60 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
   defp digest(body), do: :sha256 |> :crypto.hash(body) |> Base.encode16(case: :lower)
 
   describe "the Run API" do
-    defp put_piece(token, run_id, key, piece, body, sha256) do
-      build_conn()
-      |> put_req_header("authorization", "Bearer " <> token)
-      |> put_req_header("content-type", "application/octet-stream")
-      |> put_req_header("x-sha256", sha256)
-      |> put("/run-api/#{run_id}/gallery_base_pictures/#{key}/#{piece}", body)
-    end
-
-    defp keep_pictures(token, run_id, key, pieces, sha256) do
-      build_conn()
-      |> put_req_header("authorization", "Bearer " <> token)
-      |> put_req_header("content-type", "application/json")
-      |> post("/run-api/#{run_id}/gallery_base_pictures/#{key}", Jason.encode!(%{pieces: pieces, sha256: sha256}))
-    end
-
-    defp get_pictures(token, run_id, key), do: build_conn() |> put_req_header("authorization", "Bearer " <> token) |> get("/run-api/#{run_id}/gallery_base_pictures/#{key}")
+    defp asking(token), do: build_conn() |> put_req_header("authorization", "Bearer " <> token)
+    defp sending(token, type), do: token |> asking() |> put_req_header("content-type", type)
+    defp put_picture(token, run_id, sha256, body), do: token |> sending("application/octet-stream") |> put("/run-api/#{run_id}/gallery_pictures/#{sha256}", body)
+    defp get_picture(token, run_id, sha256), do: token |> asking() |> get("/run-api/#{run_id}/gallery_pictures/#{sha256}")
+    defp keep_set(token, run_id, key, set), do: token |> sending("application/json") |> post("/run-api/#{run_id}/gallery_sets/#{key}", Jason.encode!(%{pictures: set}))
+    defp get_set(token, run_id, key), do: token |> asking() |> get("/run-api/#{run_id}/gallery_sets/#{key}")
 
     defp code(conn, status), do: json_response(conn, status)["error"]["code"]
 
-    test "one run's pictures are the next one's to read; damaged ones are gone, and say so once" do
+    test "one run's pictures are the next one's to read; a damaged one is gone, and says so once" do
       [first, second] = [run!("qa-1"), run!("qa-2")]
-      assert get_pictures(first, "qa-1", @key) |> code(404) == "not_found"
+      set = %{"a.png" => digest("one"), "b.png" => digest("two")}
+      assert get_set(first, "qa-1", @key) |> code(404) == "not_found"
 
-      for {piece, body} <- [{1, "pic"}, {2, "tures"}] do
-        assert put_piece(first, "qa-1", @key, piece, body, digest(body)) |> json_response(200) == %{"received" => true}
+      assert keep_set(first, "qa-1", @key, set) |> json_response(200) |> Map.fetch!("missing") |> Enum.sort() == Enum.sort(Map.values(set))
+
+      for body <- ["one", "two"] do
+        assert put_picture(first, "qa-1", digest(body), body) |> json_response(200) == %{"kept" => true}
       end
 
-      assert get_pictures(second, "qa-2", @key) |> code(404) == "not_found"
-      assert keep_pictures(first, "qa-1", @key, 2, digest("pictures")) |> json_response(200) == %{"kept" => true}
-      assert get_pictures(second, "qa-2", @key) |> response(200) == "pictures"
+      assert get_set(second, "qa-2", @key) |> code(404) == "not_found"
+      assert keep_set(first, "qa-1", @key, set) |> json_response(200) == %{"missing" => []}
+      assert get_set(second, "qa-2", @key) |> json_response(200) == %{"pictures" => set}
+      assert get_picture(second, "qa-2", digest("one")) |> response(200) == "one"
 
-      {:ok, path} = GalleryBasePictures.fetch_path("qa-1", @key)
-      File.write!(path, "pict")
-      assert get_pictures(second, "qa-2", @key) |> code(410) == "damaged"
-      assert get_pictures(second, "qa-2", @key) |> code(404) == "not_found"
+      {:ok, path} = GalleryBasePictures.picture_path("qa-1", digest("one"))
+      File.write!(path, "on")
+      assert get_picture(second, "qa-2", digest("one")) |> code(410) == "damaged"
+      assert get_picture(second, "qa-2", digest("one")) |> code(404) == "not_found"
     end
 
-    test "another run than a QA run, a key or a piece that is none, one that is missing, other bytes, too many of them and a full disk are refused, and leave no file", %{root: root} do
+    test "another run than a QA run, a name or a set that is none, other bytes, a picture too large and a full disk are refused, and leave no file", %{root: root} do
       qa = run!("qa-1")
-      assert put_piece(run!("code-1", "implementation"), "code-1", @key, 1, "x", digest("x")) |> code(403) == "not_a_qa_run"
-      assert put_piece(qa, "qa-1", "key", 1, "x", digest("x")) |> code(422) == "invalid_key"
-      assert put_piece(qa, "qa-1", @key, 0, "x", digest("x")) |> code(422) == "invalid_piece"
-      assert put_piece(qa, "qa-1", @key, 1, "x", digest("y")) |> code(422) == "sha256_differs"
-      assert keep_pictures(qa, "qa-1", @key, 1, digest("x")) |> code(422) == "piece_missing"
+      assert put_picture(run!("code-1", "implementation"), "code-1", digest("x"), "x") |> code(403) == "not_a_qa_run"
+      assert put_picture(qa, "qa-1", "name", "x") |> code(422) == "invalid_key"
+      assert put_picture(qa, "qa-1", digest("y"), "x") |> code(422) == "sha256_differs"
+      assert keep_set(qa, "qa-1", @key, ["x"]) |> code(422) == "invalid_set"
 
       :ok = RunStore.put_run(%{repo_key: "mayor", run_id: "qa-9", issue_id: "issue-9", started_at: DateTime.utc_now()})
       {unrecorded, _digest} = RunToken.mint("qa-9")
-      assert get_pictures(unrecorded, "qa-9", @key) |> code(404) == "not_found"
+      assert get_set(unrecorded, "qa-9", @key) |> code(404) == "not_found"
 
-      large = :binary.copy(<<0>>, TransferLimits.body_max_bytes() + 1)
-      assert put_piece(qa, "qa-1", @key, 1, large, digest(large)) |> code(413) == "too_large"
-      Application.put_env(:symphony_elixir, :gallery_base_pictures_max_bytes, 1)
-      on_exit(fn -> Application.delete_env(:symphony_elixir, :gallery_base_pictures_max_bytes) end)
-      assert put_piece(qa, "qa-1", @key, 1, "xy", digest("xy")) |> code(413) == "too_large"
+      Application.put_env(:symphony_elixir, :transfer_body_max_bytes, 1)
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :transfer_body_max_bytes) end)
+      assert put_picture(qa, "qa-1", digest("xy"), "xy") |> code(413) == "too_large"
 
       # The repository's folder can't be made, then the body can't be received.
       receiving = Path.join(root, "kept/.receiving")
       File.write!(Path.join(root, "kept/mayor"), "a file")
-      assert put_piece(qa, "qa-1", @key, 1, "x", digest("x")) |> json_response(200) == %{"received" => true}
-      assert keep_pictures(qa, "qa-1", @key, 1, digest("x")) |> code(500) == "unwritten"
+      assert put_picture(qa, "qa-1", digest("x"), "x") |> code(500) == "unwritten"
       assert File.ls!(receiving) == []
       File.chmod!(receiving, 0o500)
       on_exit(fn -> File.chmod(receiving, 0o700) end)
-      assert put_piece(qa, "qa-1", @key, 1, "x", digest("x")) |> code(500) == "unwritten"
+      assert put_picture(qa, "qa-1", digest("x"), "x") |> code(500) == "unwritten"
     end
   end
 
@@ -230,9 +220,6 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
     end
 
     test "a base one ticket's pass drew is read by another's, and drawn again for another tree, appearance or day, or once damaged", %{root: root} do
-      # Less than their tar takes, so it goes in pieces.
-      Application.put_env(:symphony_elixir, :transfer_body_max_bytes, 4_000)
-      on_exit(fn -> Application.delete_env(:symphony_elixir, :transfer_body_max_bytes) end)
       assert {%{"drawn" => %{"pictures" => 1, "missed" => missed} = drawn} = first, [:change, :base]} = compared!(root, "qa-1")
       assert missed =~ ~r/\Abase [0-9a-f]{12} at 1440 px wide: none are kept drawn the same way today\z/
       refute Map.has_key?(first, "read") or Map.has_key?(drawn, "not_kept")
@@ -246,12 +233,7 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
       end
 
       assert {%{}, _sides} = compared!(root, "qa-again")
-      # Damaged in place, each with the time of its last use: that order is what decides which sets stay.
-      for kept <- Path.wildcard(Path.join(root, "kept/mayor/*")) do
-        %File.Stat{mtime: last_used} = File.stat!(kept, time: :posix)
-        File.write!(kept, "damaged")
-        File.touch!(kept, last_used)
-      end
+      for kept <- Path.wildcard(Path.join(root, "kept/mayor/pictures/*")), do: File.write!(kept, "damaged")
 
       assert {%{"drawn" => %{"missed" => missed}}, [:change, :base]} = compared!(root, "qa-damaged")
       assert missed =~ "at 1440 px wide: the ones kept were damaged, and are removed"
@@ -315,21 +297,19 @@ defmodule SymphonyElixirWeb.GalleryBasePicturesApiTest do
       [one, two] =
         for {name, secret} <- [{"qa-one", "first-secret-value"}, {"qa-two", "second-secret-value"}] do
           System.put_env("GALLERY_BASE_API_SECRET", secret)
-          before = Path.wildcard(Path.join(root, "kept/mayor/*"))
+          before = Path.wildcard(Path.join(root, "kept/mayor/*.json"))
           options = [spec_manifest: %{"parts" => [%{"app" => %{"secrets" => ["GALLERY_BASE_API_SECRET"]}}]}]
           {{changes, [:change, :base]}, log} = with_log(fn -> gallery_changes!(root, name, options) end)
 
-          [kept] = Path.wildcard(Path.join(root, "kept/mayor/*")) -- before
-          [key, sha256, "tar"] = kept |> Path.basename() |> String.split(".")
-          tar = File.read!(kept)
-          assert sha256 == digest(tar)
-          {:ok, pictures} = :erl_tar.extract({:binary, tar}, [:memory])
+          [kept] = Path.wildcard(Path.join(root, "kept/mayor/*.json")) -- before
+          key = Path.basename(kept, ".json")
+          pictures = File.read!(kept)
 
           hashes = for kind <- [:md5, :sha, :sha256], do: :crypto.hash(kind, secret)
           encodings = [& &1, &Base.encode16/1, &Base.encode16(&1, case: :lower), &Base.encode64/1]
           forms = for bytes <- [secret | hashes], encode <- encodings, do: encode.(bytes)
           answer = inspect(changes, limit: :infinity, printable_limit: :infinity)
-          for text <- [Path.basename(kept), tar, answer, log], do: refute(String.contains?(text, forms))
+          for text <- [key, pictures, answer, log], do: refute(String.contains?(text, forms))
 
           # The step does not even name the key.
           refute inspect(changes) =~ key

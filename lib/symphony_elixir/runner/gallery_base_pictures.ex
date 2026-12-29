@@ -27,13 +27,12 @@ defmodule SymphonyElixir.Runner.GalleryBasePictures do
   written, logged or part of an answer: what leaves `key/3` is the key, or a sentence that names a version command. The
   day, the tree and the rest being in the same hash, two keys tell nothing of which fact differs.
 
-  The pictures go to Symphony as one tar, in pieces one request carries each
-  (`SymphonyElixir.RemoteRuns.TransferLimits.body_max_bytes/0`), and are kept once every piece and the whole's SHA-256 are in.
+  Symphony keeps each picture once, by the SHA-256 of its bytes, and a set as the list of its pictures' names and SHA-256s. Of a Gallery of
+  hundreds a change changes a few, so only the pictures Symphony does not have are sent, and only those the pass does not
+  hold are read (`held`, the pictures it drew itself), each in a request of its own, `@at_once` at once.
   """
 
   alias SymphonyElixir.FailureCause
-  alias SymphonyElixir.RemoteRuns
-  alias SymphonyElixir.RemoteRuns.TransferLimits
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Mcp, Prepare, QaSteps, RunApiClient}
   alias SymphonyElixir.Workspace
@@ -41,26 +40,26 @@ defmodule SymphonyElixir.Runner.GalleryBasePictures do
   # Changed when what is kept, or how a picture is named, does.
   @key_version 2
   @question_timeout_ms 60_000
+  # What a picture waits for is mostly the way to Symphony and back.
+  @at_once 8
 
   @typedoc "Pictures by their file names."
   @type pictures :: %{String.t() => binary()}
 
   @typedoc """
   What the driver asks the store: the `key` of the pictures its own facts and the base's manifest make, `fetch` and
-  `keep` by that key, each answering why not in words that go inside a sentence.
+  `keep` by that key, each answering why not in words that go inside a sentence. `fetch` is given the bytes of the
+  pictures the pass holds, which it does not read again.
   """
   @type store :: %{
           key: (map(), RepoManifest.t() -> {:ok, String.t()} | {:error, String.t()}),
-          fetch: (String.t() -> {:ok, pictures()} | {:error, String.t()}),
+          fetch: (String.t(), [binary()] -> {:ok, pictures()} | {:error, String.t()}),
           keep: (String.t(), pictures() -> :ok | {:error, String.t()})
         }
 
   @doc "The store of the pass of the walk's `context`; nil for one with no Symphony to ask."
   @spec store(map()) :: store() | nil
-  def store(%{run_api: run_api} = context) do
-    file = Prepare.beside_workspace(context.workspace, Path.basename(context.workspace) <> ".qa-base-pictures.tar")
-    %{key: &key(context, &1, &2), fetch: &fetch(&1, file, run_api), keep: &keep(&1, &2, file, run_api)}
-  end
+  def store(%{run_api: run_api} = context), do: %{key: &key(context, &1, &2), fetch: &fetch(&1, &2, run_api), keep: &keep(&1, &2, run_api)}
 
   def store(_context), do: nil
 
@@ -115,66 +114,44 @@ defmodule SymphonyElixir.Runner.GalleryBasePictures do
     driven && driven.platform
   end
 
-  defp fetch(key, file, run_api) do
-    case RunApiClient.get_gallery_base_pictures(key, file, run_api) do
-      :ok -> read(file)
-      {:error, {:status, 404}} -> {:error, "none are kept drawn the same way today"}
-      {:error, {:status, 410}} -> {:error, "the ones kept were damaged, and are removed"}
+  defp fetch(key, held, run_api) do
+    held = Map.new(held, &{digest(&1), &1})
+
+    with {:ok, set} <- RunApiClient.get_gallery_set(key, run_api),
+         to_read = set |> Map.values() |> Enum.uniq() |> Enum.reject(&is_map_key(held, &1)),
+         {:ok, read} <- at_once(to_read, &RunApiClient.get_gallery_picture(&1, run_api)) do
+      pictures = Map.merge(held, read)
+      {:ok, Map.new(set, fn {name, sha256} -> {name, Map.fetch!(pictures, sha256)} end)}
+    else
+      {:error, {:status, 404, _body}} -> {:error, "none are kept drawn the same way today"}
+      {:error, {:status, 410, _body}} -> {:error, "the ones kept were damaged, and are removed"}
       {:error, reason} -> {:error, "the ones kept could not be read: #{FailureCause.describe(reason)}"}
     end
-  after
-    File.rm(file)
   end
 
-  defp read(file) do
-    case :erl_tar.extract(String.to_charlist(file), [:memory]) do
-      {:ok, pictures} -> {:ok, Map.new(pictures, fn {name, bytes} -> {to_string(name), bytes} end)}
-      {:error, _damaged} -> {:error, "the ones kept came back damaged"}
-    end
-  end
+  defp keep(key, pictures, run_api) do
+    set = Map.new(pictures, fn {name, bytes} -> {name, digest(bytes)} end)
+    bytes_of = Map.new(pictures, fn {name, bytes} -> {set[name], bytes} end)
 
-  defp keep(key, pictures, file, run_api) do
-    with :ok <- write(file, pictures),
-         :ok <- within_limit(File.stat!(file).size),
-         {:ok, pieces} <- send_pieces(key, file, run_api),
-         :ok <- RunApiClient.keep_gallery_base_pictures(key, pieces, digest(file), run_api) do
-      :ok
+    with {:ok, [_one | _more] = missing} <- RunApiClient.keep_gallery_set(key, set, run_api),
+         {:ok, _sent} <- at_once(missing, &RunApiClient.put_gallery_picture(&1, bytes_of[&1], run_api)),
+         {:ok, [_one | _more] = missing} <- RunApiClient.keep_gallery_set(key, set, run_api) do
+      {:error, "Symphony still lacks #{length(missing)} of them once they were sent"}
     else
-      {:too_large, why} -> {:error, why}
+      {:ok, []} -> :ok
       {:error, reason} -> {:error, FailureCause.describe(reason)}
     end
-  after
-    File.rm(file)
   end
 
-  # Sends the file in pieces, and answers how many they were.
-  defp send_pieces(key, file, run_api) do
-    piece_file = file <> ".piece"
-
-    file
-    |> File.stream!(TransferLimits.body_max_bytes())
-    |> Enum.reduce_while({:ok, 0}, fn bytes, {:ok, sent} ->
-      with :ok <- File.write(piece_file, bytes),
-           :ok <- RunApiClient.put_gallery_base_piece(key, sent + 1, piece_file, digest(piece_file), run_api) do
-        {:cont, {:ok, sent + 1}}
-      else
-        {:error, _reason} = error -> {:halt, error}
-      end
+  # The answer to `work` of each of `sha256s`, or the first failure.
+  defp at_once(sha256s, work) do
+    sha256s
+    |> Task.async_stream(&{&1, work.(&1)}, max_concurrency: @at_once, timeout: :infinity, ordered: false)
+    |> Enum.reduce_while({:ok, %{}}, fn
+      {:ok, {sha256, {:ok, answer}}}, {:ok, answers} -> {:cont, {:ok, Map.put(answers, sha256, answer)}}
+      {:ok, {_sha256, {:error, _reason} = error}}, _answers -> {:halt, error}
     end)
-    |> tap(fn _sent -> File.rm(piece_file) end)
   end
 
-  defp write(file, pictures) do
-    entries = for {name, bytes} <- pictures, do: {String.to_charlist(name), bytes}
-    with {:error, reason} <- :erl_tar.create(String.to_charlist(file), entries), do: {:error, "they could not be written: #{:erl_tar.format_error(reason)}"}
-  end
-
-  defp within_limit(size) do
-    most = RemoteRuns.GalleryBasePictures.max_bytes()
-    if size <= most, do: :ok, else: {:too_large, "they take #{size} bytes, and Symphony keeps at most #{most} of one base"}
-  end
-
-  defp digest(file) do
-    file |> File.stream!(65_536) |> Enum.reduce(:crypto.hash_init(:sha256), &:crypto.hash_update(&2, &1)) |> :crypto.hash_final() |> Base.encode16(case: :lower)
-  end
+  defp digest(bytes), do: :sha256 |> :crypto.hash(bytes) |> Base.encode16(case: :lower)
 end

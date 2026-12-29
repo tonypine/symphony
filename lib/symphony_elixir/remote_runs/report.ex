@@ -131,7 +131,8 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   end
 
   @doc """
-  Validates and applies `reports` of run `run_id` and answers the last `seq` applied in a row.
+  Validates and applies `reports` of run `run_id` and answers the last `seq` applied in a row; of a batch of none, which
+  a runner sends when a large report got no answer, only that.
   """
   @spec apply(String.t(), [map()]) ::
           {:ok, non_neg_integer()}
@@ -139,7 +140,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
           | {:error, {:invalid, [problem()]}}
           | {:error, {:unavailable, applied_through()}}
   def apply(run_id, reports) when is_binary(run_id) and is_list(reports) do
-    in_run_lock(run_id, fn -> run_id |> apply_in_lock(reports, :runner) |> note_refusal(run_id) end)
+    in_run_lock(run_id, fn -> run_id |> apply_in_lock(reports, :runner) |> note_refusal(run_id, reports) end)
   catch
     # A batch whose apply raised or exited is answered 500, which the runner resends as it does a
     # 503: Symphony refused it all the same.
@@ -150,12 +151,15 @@ defmodule SymphonyElixir.RemoteRuns.Report do
 
   # Symphony keeps which runs' reports it could not store, and since when (`RefusedReports`), under
   # the run's lock, so a late answer never outdates a newer one.
-  defp note_refusal({:error, {:unavailable, _applied}} = refused, run_id) do
+  # A runner that asks what was applied has no report taken or refused.
+  defp note_refusal(answer, _run_id, []), do: answer
+
+  defp note_refusal({:error, {:unavailable, _applied}} = refused, run_id, _reports) do
     :ok = RefusedReports.refused(run_id)
     refused
   end
 
-  defp note_refusal(answer, run_id) do
+  defp note_refusal(answer, run_id, _reports) do
     :ok = RefusedReports.taken(run_id)
     answer
   end

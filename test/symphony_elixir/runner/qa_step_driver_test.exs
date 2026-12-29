@@ -750,7 +750,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
         take = fn [next | rest] -> {next, if(rest == [], do: [next], else: rest)} end
         key = fn drawing, _manifest -> if drawing.tree == "tree-1", do: Agent.get_and_update(left, take), else: {:error, "not the change's"} end
         keep = fn "one", %{"button-default@-1.png" => ^red} -> kept end
-        %{key: key, fetch: fn "one" -> {:error, "none are kept"} end, keep: keep}
+        %{key: key, fetch: fn "one", [^red] -> {:error, "none are kept"} end, keep: keep}
       end
 
       told = fn product, command, store ->
@@ -795,7 +795,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
         turn = fn -> Agent.get_and_update(asked, &{&1, &1 + 1}) end
         key = fn %{tree: tree}, _manifest -> {:ok, if(tree == "change-tree" and answered[:other_day], do: "#{tree}-#{turn.()}", else: tree)} end
         keep = fn key, pictures -> send(test, {:kept, key, pictures}) && Map.get(answered, key, :ok) end
-        fetch = fn key -> send(test, {:fetched, key}) && {:error, "none are kept"} end
+        fetch = fn key, _held -> send(test, {:fetched, key}) && {:error, "none are kept"} end
 
         open_base = fn _checkout, _manifest -> FakeSessions.start(:base, one_button(base_dir, red), base_dir, by_program: true) end
         defaults = [product: "mac-app", catalog_draw_args: @list, catalog_needs_no_app?: true]
@@ -837,7 +837,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       compared = fn base_picture, kept ->
         store = %{
           key: fn %{tree: tree}, _manifest -> {:ok, tree} end,
-          fetch: fn key -> if key == "judged^{tree}", do: kept, else: {:error, "none are kept"} end,
+          fetch: fn key, [^red] -> if key == "judged^{tree}", do: kept, else: {:error, "none are kept"} end,
           keep: fn _key, _pictures -> :ok end
         }
 
@@ -877,9 +877,9 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       kept_names = ["button-default@-dark-1.png", "button-default@-light-1.png"]
 
       fetch = fn
-        {"abc", 1440} -> {:ok, Map.new(kept_names, &{&1, red})}
-        {"abc", 390} -> {:error, "none are kept"}
-        {"abc", _width} -> {:error, "damaged"}
+        {"abc", 1440}, _held -> {:ok, Map.new(kept_names, &{&1, red})}
+        {"abc", 390}, _held -> {:error, "none are kept"}
+        {"abc", _width}, _held -> {:error, "damaged"}
       end
 
       keep = fn {_tree, width} = key, pictures ->

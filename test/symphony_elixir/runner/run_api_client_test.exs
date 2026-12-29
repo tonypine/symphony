@@ -15,6 +15,27 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
     end
   end
 
+  # In place of the network too, for bodies over the 1 MB a plug of `Req.Test` takes: gives the answers of the agent the
+  # address ends with, in turn, and tells its test the `seq`s of each batch.
+  defmodule Answering do
+    @spec run(Req.Request.t()) :: {Req.Request.t(), Req.Response.t() | Exception.t()}
+    def run(%{body: body, url: url} = request) do
+      %{"reports" => reports} = body |> IO.iodata_to_binary() |> Jason.decode!()
+      ["", "run-api", answers, "reports"] = String.split(url.path, "/")
+
+      answer =
+        Agent.get_and_update(String.to_existing_atom(answers), fn {test, [answer | rest]} ->
+          send(test, {:sent, Enum.map(reports, & &1["seq"])})
+          {answer, {test, rest}}
+        end)
+
+      case answer do
+        :unanswered -> {request, %Req.TransportError{reason: :timeout}}
+        {status, answer} -> {request, Req.Response.new(status: status, body: answer)}
+      end
+    end
+  end
+
   @fake_run_token "run-token-test-not-a-real-token"
   @api_url "https://symphony.test/run-api/run-1"
   # A test tunnel quiet this long is closed, so none outlives its test.
@@ -70,6 +91,18 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
 
   defp next_answer([only]), do: {only, [only]}
   defp next_answer([next | rest]), do: {next, rest}
+
+  defp start_client_answered(context, answers) do
+    test = self()
+    name = :"answers_#{System.unique_integer([:positive])}"
+    {:ok, _agent} = Agent.start_link(fn -> {test, answers} end, name: name)
+    start_client(Map.put(context, :plug, nil), req_options: [adapter: Answering], api_url: "https://symphony.test/run-api/#{name}")
+  end
+
+  defp append_large(context) do
+    artifact = %{id: "session", bytes: :crypto.strong_rand_bytes(1_000_000), kind: "file", label: "session", extension: ".jsonl"}
+    ReportBuffer.append("agent.event", %{kind: "transcript"}, artifact, server: context.buffer)
+  end
 
   defp append(context, n \\ 1) do
     for _ <- 1..n, do: ReportBuffer.append("agent.event", %{kind: "message"}, nil, server: context.buffer)
@@ -182,6 +215,25 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
     start_client(Map.put(context, :plug, nil), req_options: [adapter: WaitTeller])
     assert_receive {:waits, 1, 30_000}
     assert_receive {:waits, 2, 100_000}
+  end
+
+  test "a large report that got no answer is not sent again when Symphony says it has it", context do
+    start_buffer(context)
+    append_large(context)
+    append(context)
+    start_client_answered(context, [:unanswered, :unanswered, {200, %{"applied_through" => 1}}, {200, %{"applied_through" => 2}}])
+
+    for seqs <- [[1], [], [], [2]], do: assert_receive({:sent, ^seqs})
+    eventually(fn -> ReportBuffer.unacked(context.buffer) == [] end)
+  end
+
+  test "a large report Symphony does not have, or refuses to be asked about, is sent again", context do
+    start_buffer(context)
+    append_large(context)
+    start_client_answered(context, [:unanswered, {200, %{"applied_through" => 0}}, :unanswered, {404, %{}}, {200, %{"applied_through" => 1}}])
+
+    for seqs <- [[1], [], [1], [], [1]], do: assert_receive({:sent, ^seqs})
+    eventually(fn -> ReportBuffer.unacked(context.buffer) == [] end)
   end
 
   test "503 acks what Symphony applied and resends the rest", context do

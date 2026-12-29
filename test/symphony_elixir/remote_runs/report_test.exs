@@ -785,6 +785,9 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
       assert %{@run_id => refused_since} = RefusedReports.all()
       assert Report.apply(@run_id, reports) == {:error, {:unavailable, 1}}
       assert %{@run_id => ^refused_since} = RefusedReports.all()
+      # Asked what was applied, Symphony says it, and still refuses the reports.
+      assert Report.apply(@run_id, []) == {:ok, 1}
+      assert %{@run_id => ^refused_since} = RefusedReports.all()
 
       File.rm!(artifacts_dir)
       assert Report.apply(@run_id, reports) == {:ok, 3}
