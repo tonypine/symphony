@@ -465,9 +465,10 @@ defmodule SymphonyElixir.TransitionGuardTest do
       assert :ok = TransitionGuard.perform("issue-5", :director_move, %{target: "Todo", repo_key: "repo-guard"}, opts)
       refute_received :polled
 
+      # A move Linear can't take now is made all the same.
       Process.put(:transition_guard_tracker_result, {:error, :rate_limited})
 
-      assert {:error, :rate_limited} =
+      assert :ok =
                TransitionGuard.perform(
                  "issue-6",
                  :director_move,
@@ -478,6 +479,10 @@ defmodule SymphonyElixir.TransitionGuardTest do
                  opts
                )
 
+      assert_received :polled
+
+      Process.put(:transition_guard_tracker_result, {:error, :state_not_found})
+      assert {:error, :state_not_found} = TransitionGuard.perform("issue-6", :director_move, %{target: "Merging", repo_key: "repo-guard"}, opts)
       refute_received :polled
     end
 
@@ -506,9 +511,10 @@ defmodule SymphonyElixir.TransitionGuardTest do
 
       refute_received {:read, _repo_key, "issue-12"}
 
+      # A move Linear can't take now is made all the same.
       Process.put(:transition_guard_tracker_result, {:error, :rate_limited})
 
-      assert {:error, :rate_limited} =
+      assert :ok =
                TransitionGuard.perform(
                  "issue-13",
                  :director_move,
@@ -519,6 +525,10 @@ defmodule SymphonyElixir.TransitionGuardTest do
                  opts
                )
 
+      assert_received {:read, "repo-guard", "issue-13"}
+
+      Process.put(:transition_guard_tracker_result, {:error, :state_not_found})
+      assert {:error, :state_not_found} = TransitionGuard.perform("issue-13", :director_move, %{target: "QA", repo_key: "repo-guard"}, opts)
       refute_received {:read, _repo_key, "issue-13"}
     end
 
@@ -535,23 +545,6 @@ defmodule SymphonyElixir.TransitionGuardTest do
                )
 
       assert_received {:moved, "issue-7", "Merging"}
-    end
-
-    test "returns the tracker's error" do
-      Process.put(:transition_guard_tracker_result, {:error, :rate_limited})
-
-      assert {:error, :rate_limited} =
-               TransitionGuard.perform(
-                 "issue-2",
-                 :director_move,
-                 %{
-                   target: "Todo",
-                   repo_key: "repo-guard"
-                 },
-                 tracker: FakeTracker
-               )
-
-      assert_received {:moved, "issue-2", "Todo"}
     end
 
     test "refuses a move into a retired state without touching the tracker" do
@@ -629,7 +622,7 @@ defmodule SymphonyElixir.TransitionGuardTest do
              } = RunStore.get_ticket_state("issue-9")
     end
 
-    test "a move Linear refuses leaves the record moved and logs the identifier and the target" do
+    test "a move Linear refuses is made on the record, and logs the identifier and the target" do
       RunStore.delete_ticket_state("issue-10")
 
       :ok =
@@ -646,7 +639,7 @@ defmodule SymphonyElixir.TransitionGuardTest do
 
       log =
         capture_log(fn ->
-          assert {:error, :unauthorized} = TransitionGuard.perform("issue-10", :director_move, ctx, opts)
+          assert :ok = TransitionGuard.perform("issue-10", :director_move, ctx, opts)
         end)
 
       assert_received {:moved, "issue-10", "Rework", %{phase: "Rework"}}
@@ -661,7 +654,7 @@ defmodule SymphonyElixir.TransitionGuardTest do
       log =
         capture_log(fn ->
           ctx = %{target: "Rework", issue_identifier: "MT-11", repo_key: "repo-guard"}
-          assert {:error, :unauthorized} = TransitionGuard.perform("issue-11", :director_move, ctx, tracker: FakeTracker)
+          assert :ok = TransitionGuard.perform("issue-11", :director_move, ctx, tracker: FakeTracker)
         end)
 
       assert log =~ "issue_id=issue-11 issue_identifier=MT-11 to=Rework"
@@ -825,7 +818,7 @@ defmodule SymphonyElixir.TransitionGuardTest do
       Process.put(:transition_guard_tracker_result, {:error, :unauthorized})
 
       ctx = %{repo_key: "default", target: "Done"}
-      capture_log(fn -> assert {:error, :unauthorized} = TransitionGuard.perform("ending-1", :director_move, ctx, opts) end)
+      capture_log(fn -> assert :ok = TransitionGuard.perform("ending-1", :director_move, ctx, opts) end)
 
       assert %{phase: "Done"} = RunStore.get_ticket_state("ending-1")
       assert sandbox_and_saved_work(ticket) == :removed

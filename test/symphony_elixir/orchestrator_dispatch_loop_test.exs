@@ -572,9 +572,12 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
     end
 
     test "a dispatch that lost the race for a host's slot waits for the next poll and counts towards no dispatch loop" do
+      # The first pass is over and found no ticket, so only what the run's end asks for could claim it again.
+      Application.put_env(:symphony_elixir, :memory_tracker_issues, [])
       pid = start_orchestrator(:HostRaceHeld)
-      next_poll_at = System.monotonic_time(:millisecond) + 60_000
-      :sys.replace_state(pid, &%{&1 | next_poll_due_at_ms: next_poll_at, cycle_requested: false})
+      in_half_a_minute = System.monotonic_time(:millisecond) + 30_000
+      far_poll? = &(is_integer(&1.next_poll_due_at_ms) and &1.next_poll_due_at_ms > in_half_a_minute)
+      %{next_poll_due_at_ms: next_poll_at} = wait_for_state(pid, far_poll?)
 
       log = send_down(pid, "run-held", "In Progress", {:shutdown, {:host_held, :no_free_slot}})
       state = :sys.get_state(pid)
@@ -585,7 +588,7 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       refute MapSet.member?(state.claimed, @issue_id)
       # No cycle reads the same gate before the next poll, or a run's end, frees a slot.
       refute state.cycle_requested
-      assert state.next_poll_due_at_ms > System.monotonic_time(:millisecond) + 30_000
+      assert state.next_poll_due_at_ms == next_poll_at
 
       assert [{"run.ended", %{run_id: "run-held", exit: "held: " <> _why, counted: false}}] = ticket_events(@repo_key, @issue_id, "run.ended")
     end

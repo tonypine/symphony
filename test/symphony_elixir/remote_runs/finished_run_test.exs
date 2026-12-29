@@ -181,7 +181,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
 
     test "whose move fails records the run's decision failed" do
       pr_head("sha-new")
-      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :boom})
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :state_not_found})
 
       log = capture_log(fn -> assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new") == :failed end)
 
@@ -565,33 +565,32 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       [linear_retry_opts: [now_ms_fun: fn -> @now_ms end, sleep_fun: &send(parent, {:linear_wait_slept, &1})]]
     end
 
-    test "waits a rate limit out on its move in its task, then decides" do
+    test "on its move is made: the record keeps the move, and the run is decided without waiting" do
       pr_head("sha-rework")
       Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [@rate_limited])
 
       opts = [start_head: "sha-old", head: "sha-rework", handoff: "sha-rework", runner_opts: linear_wait_opts()]
       capture_log(fn -> assert finish_remote_run!("Rework", opts) == :decided end)
 
-      assert_received {:linear_wait_slept, 30_000}
-      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+      refute_received {:linear_wait_slept, _ms}
+      assert %{phase: "Code Review", pending_projection: [%{type: :phase}]} = RunStore.get_ticket_state("issue-progress")
     end
 
-    test "whose move is still rate-limited when its wait runs out is deferred owing no note, then decided again" do
-      pr_head("sha-rework")
-      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [@rate_limited])
+    test "on the note of its return to Merging is deferred owing no note, then decided again" do
+      pr_head("sha-same", @green_checks)
+      :ok = put_pending_ci_failure(approved: true)
+      Application.put_env(:symphony_elixir, :memory_tracker_create_comment_result, [@rate_limited])
       parent = self()
       sleep_fun = &send(parent, {:linear_wait_slept, &1})
       runner_opts = [linear_retry_opts: [max_wait_ms: 0, now_ms_fun: fn -> @now_ms end, sleep_fun: sleep_fun]]
-      opts = [start_head: "sha-old", head: "sha-rework", handoff: "sha-rework", runner_opts: runner_opts]
 
       capture_log(fn ->
-        assert finish_remote_run!("Rework", opts) == :awaiting
+        assert finish_remote_run!("In Progress", start_head: "sha-same", handoff: "sha-same", runner_opts: runner_opts) == :awaiting
         assert_receive {:linear_wait_slept, 30_000}, 5_000
-        eventually(fn -> match?({"run.awaiting", %{ends_on: "github"}}, remote_decision()) end)
+        eventually(fn -> match?({"run.decided", _payload}, remote_decision()) end)
       end)
 
-      assert [%{payload: deferred}, %{payload: %{ends_on: "github"}}] = TicketEvents.query("issue-progress", types: ["run.awaiting"])
-      assert %{ends_on: "linear"} = deferred
+      assert [%{payload: %{ends_on: "linear"} = deferred}] = TicketEvents.query("issue-progress", types: ["run.awaiting"])
       refute Map.has_key?(deferred, :owed_note)
     end
 
@@ -783,7 +782,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
 
     test "is told a decision that failed" do
       pr_head("sha-new")
-      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :boom})
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :state_not_found})
       run_id = wait_on("run-told-failed")
 
       capture_log(fn -> assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new", run_id: run_id) == :failed end)
@@ -1063,7 +1062,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
 
     test "records the run's decision failed when its move back to Merging or to the post-PR state fails" do
       pr_head("sha-same", @green_checks)
-      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :linear_down})
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :state_not_found})
 
       for approved <- [true, false] do
         :ok = put_pending_ci_failure(approved: approved)
@@ -1128,7 +1127,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       :ok = put_pending_ci_failure(approved: true)
       :ok = SymphonyElixir.CiFix.record_origin("default", "issue-progress", "Code Review")
       pr_head("sha-same", @green_checks)
-      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :linear_down})
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :state_not_found})
 
       capture_log(fn -> assert finish_remote_run!("CI Fix", start_head: "sha-same", repos: designed_repos()) == :failed end)
 
@@ -1232,7 +1231,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
     test "records the decision failed when its move to Code Review fails, keeping the rework base" do
       :ok = put_pending_ci_failure(approved: false)
       pr_head("sha-fixed", @green_checks)
-      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :linear_down})
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :state_not_found})
 
       capture_log(fn -> assert finish_remote_run!("Rework", start_head: "sha-same", head: "sha-fixed") == :failed end)
 
@@ -1392,7 +1391,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
 
     test "records the decision failed when the move fails" do
       pr_head("sha-pushed")
-      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :boom})
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :state_not_found})
 
       facts = [start_head: "sha-pushed", handed_off: false, repos: designed_repos()]
       capture_log(fn -> assert finish_remote_run!("In Progress", facts) == :failed end)
@@ -1464,7 +1463,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
     test "records the decision failed when its move to Code Review fails" do
       entered_rework!()
       answered!()
-      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :linear_down})
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :state_not_found})
 
       capture_log(fn -> assert finish_remote_run!("Rework", start_head: "sha-rework", handed_off: false) == :failed end)
 

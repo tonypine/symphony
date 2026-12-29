@@ -376,12 +376,22 @@ defmodule SymphonyElixir.QaVerificationTest do
       refute_received {:memory_tracker_state_update, @issue_id, _state}
     end
 
-    test "a tracker that refuses the move leaves the pass's verdict unapplied, naming the move" do
+    test "a move to a state the team doesn't have leaves the pass's verdict unapplied, naming the move" do
       {workspace, _head} = git_workspace!()
 
       log = capture_log(fn -> run(workspace, tracker: FailingTracker) end)
 
-      assert log =~ "could not be applied: {:qa_move_failed, :qa_pass, :rate_limited}"
+      assert log =~ "could not be applied: {:qa_move_failed, :qa_pass, :state_not_found}"
+    end
+
+    test "a pass applies while Linear can't be reached: the ticket's record goes to Merging" do
+      {workspace, _head} = git_workspace!()
+      Process.put(:failing_tracker_reason, {:linear_api_request, %Req.TransportError{reason: :timeout}})
+
+      log = capture_log(fn -> assert :ok = run(workspace, tracker: FailingTracker) end)
+
+      refute log =~ "could not be applied"
+      assert %{phase: "Merging", pending_projection: [%{type: :phase}]} = RunStore.get_ticket_state(@issue_id)
     end
 
     test "a ticket with no identifier is named by its id" do

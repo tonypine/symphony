@@ -15,7 +15,7 @@ defmodule SymphonyElixir.Linear.Client do
     StateMachine
   }
 
-  alias SymphonyElixir.Linear.{Audit, RateLimit, Usage}
+  alias SymphonyElixir.Linear.{Audit, RateLimit, Reachability, Usage}
 
   @issue_page_size 50
   # Kept small: every polled issue pays for this nested connection in Linear query complexity.
@@ -289,7 +289,8 @@ defmodule SymphonyElixir.Linear.Client do
     started = System.monotonic_time(:millisecond)
 
     {result, audit} =
-      with gate when gate in [:ok, :probe] <- RateLimit.check(now_ms_fun.()),
+      with {:reachable, :ok} <- {:reachable, Reachability.check(now_ms_fun.())},
+           gate when gate in [:ok, :probe] <- RateLimit.check(now_ms_fun.()),
            {:ok, headers} <- graphql_headers(Keyword.get(opts, :sign_file_urls, false)) do
         RateLimit.record_request()
         Usage.record(operation)
@@ -297,6 +298,7 @@ defmodule SymphonyElixir.Linear.Client do
         response = request_fun.(payload, headers)
         {handle_graphql_response(response, payload, now_ms_fun.(), gate == :probe), [status: response_status(response)]}
       else
+        {:reachable, {:error, _unreachable} = error} -> {error, [sent: false]}
         {:error, {:linear_rate_limited, _retry_ms}} = error -> {error, [sent: false]}
         {:error, reason} -> {graphql_request_failed(reason), [sent: false]}
       end
@@ -359,6 +361,8 @@ defmodule SymphonyElixir.Linear.Client do
   end
 
   defp handle_graphql_response({:ok, response}, payload, now_ms, probe?) do
+    if Reachability.record_answer() == :reachable_again, do: Logger.info("Linear answers again; its requests go out")
+
     case RateLimit.record_response(response, now_ms, probe?) do
       {:rate_limited, retry_ms} ->
         Logger.warning(
@@ -378,7 +382,13 @@ defmodule SymphonyElixir.Linear.Client do
     end
   end
 
-  defp handle_graphql_response({:error, reason}, _payload, _now_ms, _probe?), do: graphql_request_failed(reason)
+  defp handle_graphql_response({:error, reason}, _payload, now_ms, _probe?) do
+    if is_exception(reason) and Reachability.record_no_answer(reason, now_ms) == :unreachable do
+      Logger.warning("Linear can't be reached; its requests are refused at once, and one goes out every 30 seconds")
+    end
+
+    graphql_request_failed(reason)
+  end
 
   defp graphql_response_result(%{status: 200, body: body}, _payload), do: {:ok, body}
 
@@ -1051,7 +1061,7 @@ defmodule SymphonyElixir.Linear.Client do
     Req.post(Config.settings!().tracker.endpoint,
       headers: headers,
       json: payload,
-      connect_options: [timeout: 30_000]
+      connect_options: [timeout: 10_000]
     )
   end
 

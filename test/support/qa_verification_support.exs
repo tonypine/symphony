@@ -127,7 +127,7 @@ defmodule SymphonyElixir.QaVerificationSupport do
   end
 
   defmodule FailingTracker do
-    def update_issue_state(_issue_id, _state), do: {:error, :rate_limited}
+    def update_issue_state(_issue_id, _state), do: {:error, Process.get(:failing_tracker_reason, :state_not_found)}
   end
 
   defmodule SkipPolicy do

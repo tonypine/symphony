@@ -102,7 +102,7 @@ defmodule SymphonyElixir.EpicReview do
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.EpicReview.{CiRerun, MainCi}
   alias SymphonyElixir.GitHub.{CiLog, CiRefusal, PullRequest}
-  alias SymphonyElixir.Linear.{Issue, TransientRetry}
+  alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.QaAgent
   alias SymphonyElixir.QaAgent.{DesignReferences, Report, Selection}
   alias SymphonyElixir.RemoteRuns.QaPass
@@ -122,9 +122,6 @@ defmodule SymphonyElixir.EpicReview do
   @resolved_statuses ["pass", "fail"]
   @named_checks_limit 5
   @proof_details_limit 2_000
-  # Longer than the review a lost verdict would redo, so a rate limit that outlasts the default
-  # five-minute wait does not throw the verdict away.
-  @verdict_move_max_wait_ms 30 * 60_000
   # A follow-up about CI quotes the failed jobs of at most this many runs, each job's last lines,
   # at most this many characters of them: enough for the cause, small enough for a ticket.
   @ci_log_runs 3
@@ -146,7 +143,7 @@ defmodule SymphonyElixir.EpicReview do
   `{:error, {:ci_pending, info}}`, so the orchestrator starts it again once CI had time to finish.
 
   Options: `:settings` (required), `:repo_key`, `:run_id`, `:run_profile` (the dispatch's profile
-  for this run kind), `:worker_host`, `:on_message`, `:linear_retry_opts`, and `:tracker`,
+  for this run kind), `:worker_host`, `:on_message`, and `:tracker`,
   `:qa_agent`, `:git`, `:gh_runner`, `:now`, `:linear_client`, `:store`, `:fixer`, `:symphony_repo_key`
   for tests.
   """
@@ -1037,9 +1034,8 @@ defmodule SymphonyElixir.EpicReview do
   defp move(issue, settings, opts, signal, extra) do
     ctx = Map.merge(%{settings: settings, repo_key: repo_key(issue, opts)}, extra)
     target = TransitionGuard.target(signal, ctx)
-    move = fn -> TransitionGuard.perform(issue.id, signal, ctx, tracker_opts(opts)) end
 
-    case with_linear_retry(move, "moving #{issue.identifier} to #{target} after its epic review", verdict_move_opts(opts)) do
+    case TransitionGuard.perform(issue.id, signal, ctx, tracker_opts(opts)) do
       :ok ->
         record_move_signal(issue, opts, signal, Map.put(extra, :target, target))
         :ok
@@ -1227,20 +1223,6 @@ defmodule SymphonyElixir.EpicReview do
   defp git(opts), do: Keyword.get(opts, :git, &default_git/2)
 
   defp default_git(args, cwd), do: Workspace.safe_git(["-C", cwd | args], stderr_to_stdout: true)
-
-  # A caller's own `:max_wait_ms` still wins.
-  defp verdict_move_opts(opts) do
-    Keyword.update(
-      opts,
-      :linear_retry_opts,
-      [max_wait_ms: @verdict_move_max_wait_ms],
-      &Keyword.put_new(&1, :max_wait_ms, @verdict_move_max_wait_ms)
-    )
-  end
-
-  defp with_linear_retry(fun, label, opts) do
-    TransientRetry.run(fun, opts |> Keyword.get(:linear_retry_opts, []) |> Keyword.put(:label, label))
-  end
 
   defp repo_key(issue, opts), do: Keyword.get(opts, :repo_key) || Map.get(issue, :repo_key)
 

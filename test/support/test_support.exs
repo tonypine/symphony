@@ -26,6 +26,7 @@ defmodule SymphonyElixir.TestSupport do
       alias SymphonyElixir.HttpServer
       alias SymphonyElixir.Linear.Client
       alias SymphonyElixir.Linear.Issue
+      alias SymphonyElixir.Linear.Reachability
       alias SymphonyElixir.Orchestrator
       alias SymphonyElixir.PromptBuilder
       alias SymphonyElixir.RunStore
@@ -105,6 +106,7 @@ defmodule SymphonyElixir.TestSupport do
         Workflow.set_workflow_file_path(workflow_file)
         Cache.clear()
         Client.reset_viewer_cache_for_test()
+        Reachability.reset()
         write_workflow_file!(workflow_file, tracker_api_token: nil)
         Workflow.set_workflow_file_path(workflow_file)
         ensure_symphony_started!()

@@ -734,10 +734,10 @@ defmodule SymphonyElixir.CodeReviewTest do
                run("/tmp/workspace", settings: designed_settings())
     end
 
-    test "a tracker failure surfaces as a move failure" do
-      Process.put(:fake_tracker_result, {:error, :rate_limited})
+    test "a move the guard refuses surfaces as a move failure" do
+      Process.put(:fake_tracker_result, {:error, :state_not_found})
 
-      assert {:error, {:code_review_move_failed, :code_review_approve, :rate_limited}} =
+      assert {:error, {:code_review_move_failed, :code_review_approve, :state_not_found}} =
                run("/tmp/workspace", settings: designed_settings())
     end
 
@@ -1205,9 +1205,9 @@ defmodule SymphonyElixir.CodeReviewTest do
     test "a deepening whose move fails stays pending, and the retry routes it" do
       {workspace, head} = git_workspace!()
       record_deepening(head, "approve")
-      Process.put(:fake_tracker_result, {:error, :rate_limited})
+      Process.put(:fake_tracker_result, {:error, :state_not_found})
 
-      assert {:error, {:code_review_move_failed, :code_review_approve, :rate_limited}} =
+      assert {:error, {:code_review_move_failed, :code_review_approve, :state_not_found}} =
                run(workspace, settings: designed_settings())
 
       Process.put(:fake_tracker_result, :ok)

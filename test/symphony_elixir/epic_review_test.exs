@@ -959,9 +959,9 @@ defmodule SymphonyElixir.EpicReviewTest do
     end
 
     test "a move that fails is reported as an error for the next tick" do
-      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :rate_limited})
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :state_not_found})
 
-      assert {:error, {:epic_review_move_failed, :epic_review_enter, :rate_limited}} = run(epic())
+      assert {:error, {:epic_review_move_failed, :epic_review_enter, :state_not_found}} = run(epic())
     after
       Application.delete_env(:symphony_elixir, :memory_tracker_update_issue_state_result)
     end
@@ -1097,10 +1097,10 @@ defmodule SymphonyElixir.EpicReviewTest do
       assert Enum.map(job.playbooks, & &1.kind) == ["macos_app"]
     end
 
-    test "the moves go through the tracker the caller names, with the caller's retry settings" do
+    test "the moves go through the tracker the caller names" do
       agent_result(:pass, %{summary: "Every requirement is met."})
 
-      assert :ok = run(epic(), tracker: FakeMoveTracker, linear_retry_opts: [max_wait_ms: 5])
+      assert :ok = run(epic(), tracker: FakeMoveTracker)
 
       assert_received {:tracker_move, @issue_id, "Epic Review"}
       assert_received {:tracker_move, @issue_id, "Done"}

@@ -426,8 +426,8 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
       capture_log(fn -> assert %{outcome: {:error, {:disable_auto_merge_failed, :forbidden}}} = Apply.apply(red, ctx(:merging, facts: %{auto_merge: :armed})) end)
       Process.delete(:disable_auto_merge)
 
-      Process.put(:move_result, {:error, :linear_down})
-      capture_log(fn -> assert %{outcome: {:error, {:move_failed, :ci_fix_enter_merging, :linear_down}}, attempts: %{red: 0}} = Apply.apply(red, ctx(:merging)) end)
+      Process.put(:move_result, {:error, :state_not_found})
+      capture_log(fn -> assert %{outcome: {:error, {:move_failed, :ci_fix_enter_merging, :state_not_found}}, attempts: %{red: 0}} = Apply.apply(red, ctx(:merging)) end)
 
       store = [run_store: FailingOriginStore]
       ctx = %{ctx(:merging) | opts: ctx(:merging).opts ++ store}
@@ -612,7 +612,7 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
     end
 
     test "merge_now that merged but could not close out leaves the close-out to R2" do
-      Process.put(:move_result, {:error, :linear_down})
+      Process.put(:move_result, {:error, :state_not_found})
 
       log = capture_log(fn -> assert %{outcome: :applied} = Apply.apply(action("R29", :merge_now), ctx(:merging)) end)
       assert log =~ "PR watch merged TP-7 but could not close it out; R2 follows"
@@ -674,8 +674,8 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
       assert %{state: "merged"} = TicketPullRequest.get(@repo_key, @issue_id)
 
       :ok = TicketPullRequest.record_created(@repo_key, @issue_id, @pr_url, "auto/TP-7")
-      Process.put(:move_result, {:error, :linear_down})
-      capture_log(fn -> assert %{outcome: {:error, {:move_failed, :landing_done, :linear_down}}} = Apply.apply(action("R2", :close_ticket), ctx(:merging)) end)
+      Process.put(:move_result, {:error, :state_not_found})
+      capture_log(fn -> assert %{outcome: {:error, {:move_failed, :landing_done, :state_not_found}}} = Apply.apply(action("R2", :close_ticket), ctx(:merging)) end)
       assert %{state: "open"} = TicketPullRequest.get(@repo_key, @issue_id)
     end
 
@@ -1135,9 +1135,9 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
       assert_received {:disable_auto_merge, @pr_url, "PR_node", _opts}
       assert_received {:move, @issue_id, "Rework"}
 
-      # Without auto-merge there is nothing to turn off; a move Linear refuses is decided again.
-      Process.put(:move_result, {:error, :linear_down})
-      capture_log(fn -> assert %{outcome: {:error, {:move_failed, :pr_closed, :linear_down}}} = Apply.apply(action("R8", :to_rework, reason: reason), ctx(:qa)) end)
+      # Without auto-merge there is nothing to turn off; a move that is refused is decided again.
+      Process.put(:move_result, {:error, :state_not_found})
+      capture_log(fn -> assert %{outcome: {:error, {:move_failed, :pr_closed, :state_not_found}}} = Apply.apply(action("R8", :to_rework, reason: reason), ctx(:qa)) end)
       refute_received {:disable_auto_merge, _url, _node, _opts}
     end
 
@@ -1171,8 +1171,8 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
       assert disarmed =~ "because it has review comments to address"
       assert_received {:move, @issue_id, "In Progress"}
 
-      Process.put(:move_result, {:error, :linear_down})
-      capture_log(fn -> assert %{outcome: {:error, {:move_failed, :review_rework, :linear_down}}} = Apply.apply(action, ctx(:code_review)) end)
+      Process.put(:move_result, {:error, :state_not_found})
+      capture_log(fn -> assert %{outcome: {:error, {:move_failed, :review_rework, :state_not_found}}} = Apply.apply(action, ctx(:code_review)) end)
     end
 
     test "a ticket past In Progress with no PR asks a person, and stays where it is (R6)" do

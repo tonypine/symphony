@@ -286,7 +286,8 @@ defmodule SymphonyElixir.TransitionGuard do
   nothing is written to Linear. Linear is its projection: a write Linear refuses leaves the record
   moved, is logged with the ticket's identifier (`ctx.issue_identifier`, else the record's) and the
   target, is marked on the record for the reconciler to project again
-  (`SymphonyElixir.TicketSignals.mark_projection/4`), and comes back as the error it was. A target the ticket's team doesn't have
+  (`SymphonyElixir.TicketSignals.mark_projection/4`), and the move is made: `:ok`. So an error always
+  means the ticket did not move. A target the ticket's team doesn't have
   (`{:error, :state_not_found}`) is no refused projection: the ticket never entered it, so the
   record goes back to the phase it held and nothing is logged, and a caller that tries the team's
   other spelling next (`Canceled`, `Cancelled`) leaves the record in the one the team has. The
@@ -367,42 +368,40 @@ defmodule SymphonyElixir.TransitionGuard do
     state_name_matches?(target, @merging_state) or closes_on_own_pr?
   end
 
-  # The tracker's answer settles the phase written ahead: it stands (the move was made, or Linear refused a move the
-  # record keeps) or it is put back, and the same write drops the mark. Only then is a ticket that ended handed to
-  # `SandboxRemoval`, whose failure is never the move's (`SandboxRemoval.after_phase_entered/3`).
+  # The tracker's answer settles the phase written ahead: it is put back when the ticket's team has no such state, else
+  # it stands, and the same write drops the mark. A write Linear refused is marked for the reconciler, and the move is
+  # made all the same: the record is where the ticket is. Only then is a ticket that ended handed to `SandboxRemoval`,
+  # whose failure is never the move's (`SandboxRemoval.after_phase_entered/3`).
   defp update_state(issue_id, target, ctx, before, opts) do
     repo_key = Map.get(ctx, :repo_key)
 
     case Keyword.get(opts, :tracker, Tracker).update_issue_state(issue_id, target) do
-      :ok when target == @merging_state ->
-        :ok = TicketSignals.settle_phase(repo_key, issue_id)
-        Keyword.get(opts, :on_merging, &SymphonyElixir.PrWatch.poll_now/0).()
-        :ok
-
-      :ok ->
-        :ok = TicketSignals.settle_phase(repo_key, issue_id)
-        # The move was made: a ticket that ended leaves nothing to go on from on any host.
-        :ok = SandboxRemoval.after_phase_entered(repo_key, issue_id, target)
-        Keyword.get(opts, :on_moved, &SymphonyElixir.PrWatch.read_ticket/2).(repo_key, issue_id)
-        :ok
-
       {:error, :state_not_found} = error ->
         :ok = TicketSignals.restore_phase(repo_key, issue_id, before)
         error
 
-      {:error, reason} = error ->
-        Logger.warning(
-          "Linear refused the move; the record keeps it issue_id=#{issue_id} issue_identifier=#{identifier(issue_id, ctx)} " <>
-            "to=#{target} reason=#{inspect(reason)}"
-        )
-
-        :ok = TicketSignals.mark_projection(repo_key, issue_id, :phase, reason)
+      answer ->
+        :ok = mark_refused_write(answer, issue_id, target, ctx)
         :ok = TicketSignals.settle_phase(repo_key, issue_id)
-        # The record keeps the move, so the ticket is where it says: one that ended has ended.
         :ok = SandboxRemoval.after_phase_entered(repo_key, issue_id, target)
-        error
+        read_pull_request(repo_key, issue_id, target, opts)
+        :ok
     end
   end
+
+  defp mark_refused_write(:ok, _issue_id, _target, _ctx), do: :ok
+
+  defp mark_refused_write({:error, reason}, issue_id, target, ctx) do
+    Logger.warning(
+      "Linear refused the move; the record keeps it issue_id=#{issue_id} issue_identifier=#{identifier(issue_id, ctx)} " <>
+        "to=#{target} reason=#{inspect(reason)}"
+    )
+
+    TicketSignals.mark_projection(Map.get(ctx, :repo_key), issue_id, :phase, reason)
+  end
+
+  defp read_pull_request(_repo_key, _issue_id, @merging_state, opts), do: Keyword.get(opts, :on_merging, &SymphonyElixir.PrWatch.poll_now/0).()
+  defp read_pull_request(repo_key, issue_id, _target, opts), do: Keyword.get(opts, :on_moved, &SymphonyElixir.PrWatch.read_ticket/2).(repo_key, issue_id)
 
   @doc """
   Runs `settle_moves_in_flight/1` in a task of `SymphonyElixir.TaskSupervisor` (started before the orchestrator, which

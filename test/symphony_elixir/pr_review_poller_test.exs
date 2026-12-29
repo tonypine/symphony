@@ -2812,7 +2812,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     assert [%{status: "watching"}] = RunStore.list_pr_reviews()
   end
 
-  test "records issue state transition errors without crashing the poll" do
+  test "a review's move Linear can't take now is made on the ticket's record" do
     now = ~U[2026-05-01 09:00:00Z]
     latest_review_at = DateTime.add(now, -31, :minute)
     put_issues!([in_review_issue(updated_at: now)])
@@ -2827,15 +2827,15 @@ defmodule SymphonyElixir.PrReviewPollerTest do
 
     Application.put_env(:symphony_elixir, :pr_review_test_state_update_failures, ["issue-1780"])
 
-    assert {:ok, %{actions: [{:state_transition_error, "issue-1780", :rework, :linear_unavailable}]}} =
+    assert {:ok, %{actions: [{:state_transitioned, "issue-1780", :rework, "In Progress"}]}} =
              PrReviewPoller.poll_once(
                tracker: FakeTracker,
                github: FakeGitHub,
                now: now
              )
 
-    assert [%{status: "state_transition_error", error: "Symphony could not move the ticket after the review. Linear could not be reached.", last_action: "rework"}] =
-             RunStore.list_pr_reviews()
+    assert %{phase: "In Progress", pending_projection: [%{type: :phase}]} = RunStore.get_ticket_state("issue-1780")
+    assert [%{last_action: "rework", last_action_at: %DateTime{}}] = RunStore.list_pr_reviews()
   end
 
   test "a state the team doesn't have is named in the transition error" do
@@ -3764,7 +3764,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
              StatefulRunStore.list_pr_reviews()
   end
 
-  test "failed Linear transition keeps pending reviewer comments durable and retryable" do
+  test "a refused transition keeps pending reviewer comments durable and retryable" do
     now = ~U[2026-05-01 09:00:00Z]
     latest_comment_at = DateTime.add(now, -31, :minute)
     issue = in_review_issue(updated_at: now)
@@ -3792,10 +3792,11 @@ defmodule SymphonyElixir.PrReviewPollerTest do
       issue.id => review_record(now)
     })
 
-    # Fail the Linear transition itself (after the pending context is persisted).
+    # Fail the transition itself (after the pending context is persisted).
     Application.put_env(:symphony_elixir, :pr_review_test_state_update_failures, ["issue-1780"])
+    Application.put_env(:symphony_elixir, :pr_review_test_state_update_failure_reason, :state_not_found)
 
-    assert {:ok, %{actions: [{:state_transition_error, "issue-1780", :rework, :linear_unavailable}]}} =
+    assert {:ok, %{actions: [{:state_transition_error, "issue-1780", :rework, {:state_not_found, "In Progress"}}]}} =
              PrReviewPoller.poll_once(
                tracker: FakeTracker,
                run_store: StatefulRunStore,
@@ -3803,13 +3804,13 @@ defmodule SymphonyElixir.PrReviewPollerTest do
                now: now
              )
 
-    # The Linear transition never landed, so no issue state update is emitted.
+    # The transition never landed, so no issue state update is emitted.
     refute_receive {:issue_state_update, _, _}, 50
 
     assert [
              %{
                status: "state_transition_error",
-               error: "Symphony could not move the ticket after the review. Linear could not be reached.",
+               error: "Symphony could not move the ticket after the review. " <> _why,
                last_action: "rework",
                last_action_at: nil,
                pending_reviewer_comments: [%{id: "comment-1"}]
@@ -3819,7 +3820,7 @@ defmodule SymphonyElixir.PrReviewPollerTest do
     assert [%{id: "comment-1"}] =
              PrReviewPoller.pending_reviewer_comments("issue-1780", run_store: StatefulRunStore)
 
-    # A subsequent poll retries the transition; with Linear recovered it lands.
+    # A subsequent poll retries the transition; with the state there it lands.
     assert {:ok, %{actions: [{:state_transitioned, "issue-1780", :rework, "In Progress"}]}} =
              PrReviewPoller.poll_once(
                tracker: FakeTracker,

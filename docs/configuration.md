@@ -2624,8 +2624,8 @@ lists: Backlog, the active states, Code Review, QA, Epic Review, CI Fix, the wai
 state and the closed states. Whoever set the ticket's phase, Symphony or Linear (a ticket a person
 just created in Todo), the move makes it Symphony's. A move made in Linear by hand changes nothing in
 Symphony, so this is the way to move one freely. The ticket keeps its workspace, branch and pull request; nothing is
-reset. The record's phase is written first, then Linear, and a move Linear refuses stands on the
-record for the reconciler to project. A phase that dispatches starts a cycle at once. The move
+reset. The record's phase is written first, then Linear, and a move Linear can't take now is made
+all the same, for the reconciler to project. A phase that dispatches starts a cycle at once. The move
 stops a running turn as Stop does, without the stop's pause, since that turn works on the phase the ticket left. A pause from a
 dispatch loop or an idle run's pause lifts with the move (its question is answered "Run it
 again"); every other pause reason stays. The ticket's timeline gets one `ticket.moved` event ("Moved

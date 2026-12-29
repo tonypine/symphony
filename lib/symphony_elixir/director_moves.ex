@@ -116,11 +116,10 @@ defmodule SymphonyElixir.DirectorMoves do
   writes the record before that comment, and `:restart` after its reset; `:decide`
   writes it after its reply.
 
-  When Linear takes the first of a move's two writes and refuses the second, the move answers
-  `{:error, {:partial, message}}` saying what was already done, and still writes the audit record of
-  what changed (with `failed` naming the write that didn't happen). The ticket's record keeps the
-  move, which the reconciler projects to Linear again (`SymphonyElixir.TransitionGuard`), so the
-  move is not sent again: its ticket is already where it went.
+  A move Linear's state write fails on is made: the ticket's record keeps it and the reconciler
+  projects it to Linear again (`SymphonyElixir.TransitionGuard`). A Decide whose directed move the
+  guard refuses answers `{:error, {:partial, message}}` saying the decision was recorded, and still
+  writes the audit record of it (with `failed` naming the move that didn't happen).
 
   `undo/2` takes back the last move on a ticket within 10 s of it, and only while
   the ticket is still in the state the move put it in. A Decide that answered a Question is taken back whether or not it moved
@@ -983,10 +982,6 @@ defmodule SymphonyElixir.DirectorMoves do
 
       {:error, :state_not_found} ->
         conflict("#{issue.identifier}'s team has no Canceled state, so it can't be cancelled")
-
-      {:error, reason} ->
-        Logger.warning("Cancelled #{issue.identifier} on its record; Linear refused the move, projected again by the reconciler: #{inspect(reason)}")
-        {:ok, @canceled_state}
     end
   end
 
@@ -1156,8 +1151,8 @@ defmodule SymphonyElixir.DirectorMoves do
     end
   end
 
-  # The record takes the phase first (`TransitionGuard.perform/4`); a refused Linear write stands on
-  # it, marked for the reconciler. A state the team doesn't have leaves the record where it was, and
+  # The record takes the phase first, and a Linear write that fails leaves the move made
+  # (`TransitionGuard.perform/4`). A state the team doesn't have leaves the record where it was, and
   # so does the guard's refusal of a plan with open checks, made before the record is written: both
   # are conflicts, and nothing is stopped or recorded. (The guard's other refusals, a retired state
   # and an unresolved target, can't reach here: `repo_phase/3` takes only the workflow's phases.)
@@ -1171,10 +1166,6 @@ defmodule SymphonyElixir.DirectorMoves do
 
       {:error, {:linear, {:open_checks, ids}}} ->
         conflict("#{issue.identifier}'s plan has open checks #{Enum.join(ids, ", ")}, so it can't move to #{to_state}")
-
-      {:error, {:linear, reason}} ->
-        Logger.warning("Moved #{issue.identifier} to #{to_state} on its record; Linear refused the move, projected again by the reconciler: #{inspect(reason)}")
-        :ok
     end
   end
 
@@ -1599,10 +1590,10 @@ defmodule SymphonyElixir.DirectorMoves do
     record_audit("decide", issue, issue.state, issue.state, comment, %{failed: "move", directed: to_state})
     request_refresh(issue, opts)
 
-    partial(
-      "recorded the decision on #{issue.identifier}, but Linear refused the move to " <>
-        "#{to_state}; #{issue.identifier} continues in place. #{ErrorSentence.describe(reason)}"
-    )
+    message =
+      "recorded the decision on #{issue.identifier}, but it could not move to #{to_state}; #{issue.identifier} continues in place. #{ErrorSentence.describe(reason)}"
+
+    {:error, {:partial, message}}
   end
 
   # The record takes the move before Linear's first write, the comment: Linear is its projection, so
@@ -1612,21 +1603,8 @@ defmodule SymphonyElixir.DirectorMoves do
     :ok = TicketSignals.record_phase(issue.repo_key, issue.id, to_state)
 
     case maybe_post_comment(issue, comment, opts) do
-      :ok -> move_after_comment(move, issue, comment, to_state, opts)
+      :ok -> with :ok <- update_state(issue, to_state, move), do: {:ok, comment}
       error -> projection_refused(issue, to_state, error)
-    end
-  end
-
-  defp move_after_comment(move, issue, comment, to_state, opts) do
-    case update_state(issue, to_state, move) do
-      :ok ->
-        {:ok, comment}
-
-      {:error, {:linear, reason}} when is_binary(comment) ->
-        commented_without_move(move, issue, comment, to_state, reason, opts)
-
-      error ->
-        error
     end
   end
 
@@ -1642,19 +1620,6 @@ defmodule SymphonyElixir.DirectorMoves do
 
   defp maybe_post_comment(_issue, nil, _opts), do: :ok
   defp maybe_post_comment(issue, comment, _opts), do: post_comment(issue, comment)
-
-  # Linear took the comment and refused the move: the record keeps the move, which the reconciler
-  # projects to Linear again.
-  defp commented_without_move(move, issue, comment, to_state, reason, _opts) do
-    record_audit(Atom.to_string(move), issue, issue.state, issue.state, comment, %{failed: "move"})
-
-    partial(
-      "posted the comment on #{issue.identifier} and moved it to #{to_state} in Symphony, but Linear refused the move; " <>
-        "Symphony moves it in Linear again on its own. #{ErrorSentence.describe(reason)}"
-    )
-  end
-
-  defp partial(message), do: {:error, {:partial, message}}
 
   defp post_comment(issue, comment) do
     case Tracker.create_comment(issue.id, comment) do

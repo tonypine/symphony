@@ -3,8 +3,6 @@ defmodule SymphonyElixir.RunClaimTest do
 
   alias SymphonyElixir.RunClaim
 
-  @rate_limited {:error, {:linear_rate_limited, 1_791_000_030_000}}
-
   setup do
     :ok = RunStore.clear()
     write_workflow_file!(Workflow.workflow_file_path(), agent_kind: "claude")
@@ -42,29 +40,20 @@ defmodule SymphonyElixir.RunClaimTest do
     refute_received {:memory_tracker_state_update, _issue_id, _state}
   end
 
-  test "a rate limit is waited out, and the wait is told to the run" do
-    Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [@rate_limited])
-    parent = self()
+  test "a claim Linear can't take now stands on the record, so the run starts" do
+    rate_limited = {:error, {:linear_rate_limited, 1_791_000_030_000}}
+    Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, rate_limited)
 
-    retry_opts = [
-      now_ms_fun: fn -> 1_791_000_000_000 end,
-      sleep_fun: &send(parent, {:slept, &1}),
-      on_wait: fn _reason, delay_ms -> send(parent, {:waiting, delay_ms}) end
-    ]
+    capture_log(fn -> assert {:ok, %Issue{state: "In Progress"}} = RunClaim.ensure_in_progress(issue(), []) end)
 
-    capture_log(fn ->
-      assert {:ok, %Issue{state: "In Progress"}} = RunClaim.ensure_in_progress(issue(), linear_retry_opts: retry_opts)
-    end)
-
-    assert_received {:waiting, 30_000}
-    assert_received {:slept, 30_000}
-    assert_received {:memory_tracker_state_update, "issue-claim", "In Progress"}
+    assert %{phase: "In Progress", pending_projection: [%{type: :phase}]} = RunStore.get_ticket_state("issue-claim")
+    assert [%{name: "claim"}] = ticket_signals("issue-claim")
   end
 
-  test "a move the tracker refuses fails the claim and records no signal" do
-    Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :boom})
+  test "a claim the guard refuses fails and records no signal" do
+    Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :state_not_found})
 
-    assert RunClaim.ensure_in_progress(issue(), []) == {:error, {:run_claim_failed, :boom}}
+    assert RunClaim.ensure_in_progress(issue(), []) == {:error, {:run_claim_failed, :state_not_found}}
     assert ticket_signals("issue-claim") == []
   end
 end

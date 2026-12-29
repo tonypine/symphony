@@ -322,8 +322,8 @@ defmodule SymphonyElixir.RunEnd do
     end
   end
 
-  # Waits out a rate limit or a dropped connection on a Linear call the run makes (a move, a
-  # comment, a pause) instead of failing the run.
+  # Waits out a rate limit or a dropped connection on a comment the run posts to Linear instead of
+  # failing the run. A move needs no such wait: the record keeps it (`TransitionGuard.perform/4`).
   defp with_linear_retry(fun, label, opts) do
     TransientRetry.run(fun, opts |> Keyword.get(:linear_retry_opts, []) |> Keyword.put(:label, label))
   end
@@ -621,9 +621,8 @@ defmodule SymphonyElixir.RunEnd do
     Logger.info("Rework for #{issue_context(issue)} proved the checks that held its merge on its unchanged PR head #{head}; moving to #{@merging_state}")
 
     ctx = %{settings: Keyword.fetch!(run_context.opts, :settings), repo_key: run_repo_key(issue, run_context.opts)}
-    move = fn -> TransitionGuard.perform(issue_id, :merge_ready, ctx) end
 
-    case with_linear_retry(move, "moving #{issue_context(issue)} to #{@merging_state} after an answered rework", run_context.opts) do
+    case TransitionGuard.perform(issue_id, :merge_ready, ctx) do
       :ok ->
         record_move_signal(issue, "rework answered", %{to: @merging_state, head: head, move: true}, run_context.opts)
         forget_rework_base(issue, run_context.opts)
@@ -642,9 +641,8 @@ defmodule SymphonyElixir.RunEnd do
     Logger.info("Rework for #{issue_context(issue)} answered every finding on its unchanged PR head #{head}; moving to #{qa_state}")
 
     ctx = %{settings: settings, repo_key: run_repo_key(issue, run_context.opts)}
-    move = fn -> TransitionGuard.perform(issue_id, :rework_answered, ctx) end
 
-    case with_linear_retry(move, "moving #{issue_context(issue)} to #{qa_state} after an answered rework", run_context.opts) do
+    case TransitionGuard.perform(issue_id, :rework_answered, ctx) do
       :ok ->
         record_move_signal(issue, "rework answered", %{to: qa_state, head: head, move: true}, run_context.opts)
         forget_rework_base(issue, run_context.opts)
@@ -772,9 +770,7 @@ defmodule SymphonyElixir.RunEnd do
     else
       # The handoff is the table's explicit `:handoff` edge, whose target resolves from the settings
       # to the configured Code Review state.
-      move = fn -> TransitionGuard.perform(issue_id, :handoff, %{settings: settings, repo_key: run_repo_key(issue, run_context.opts)}) end
-
-      case with_linear_retry(move, "moving #{issue_context(issue)} to #{post_pr_state} #{reason}", run_context.opts) do
+      case TransitionGuard.perform(issue_id, :handoff, %{settings: settings, repo_key: run_repo_key(issue, run_context.opts)}) do
         :ok ->
           # A record of the completed move, marked as a move so it never stands in for the explicit
           # signal a later run's own head must still emit (`Handoff.emitted?/3`): a workspace HEAD
@@ -827,11 +823,10 @@ defmodule SymphonyElixir.RunEnd do
     # auto-merge on again for the head (rule R30): the approval still covers the PR.
     repo_key = run_repo_key(issue, run_context.opts)
     target = CiFix.return_state(repo_key, issue_id, origin, head, settings)
-    label = "returning #{issue_context(issue)} to #{target} from CI Fix"
-    ctx = %{target: target, settings: settings, repo_key: repo_key}
-    move = fn -> TransitionGuard.perform(issue_id, :ci_fix_mechanical, ctx) end
 
-    case with_linear_retry(move, label, run_context.opts) do
+    ctx = %{target: target, settings: settings, repo_key: repo_key}
+
+    case TransitionGuard.perform(issue_id, :ci_fix_mechanical, ctx) do
       :ok ->
         # A repair that pushed a new head re-binds Code Review's approval to it, so the ticket is not
         # reviewed a second time; QA's pass is the QA state's to carry (`CiFix.return_state/5`).
@@ -1177,12 +1172,11 @@ defmodule SymphonyElixir.RunEnd do
   defp fix_run_name(:conflict_fix), do: "merge conflict run"
 
   defp return_to_merging(%Issue{id: issue_id} = issue, kind, head, run_context) do
-    label = "moving #{issue_context(issue)} back to #{@merging_state} with CI green"
+    label = "noting that #{issue_context(issue)} is back in #{@merging_state} with CI green"
     ctx = %{settings: Keyword.fetch!(run_context.opts, :settings), repo_key: run_repo_key(issue, run_context.opts)}
-    move = fn -> TransitionGuard.perform(issue_id, :merge_ready, ctx) end
     comment = fn -> Tracker.create_comment(issue_id, green_fix_note(kind, head)) end
 
-    with :ok <- with_linear_retry(move, label, run_context.opts),
+    with :ok <- TransitionGuard.perform(issue_id, :merge_ready, ctx),
          :ok <- with_linear_retry(comment, label, run_context.opts) do
       record_move_signal(issue, "handoff", %{to: @merging_state, kind: kind, head: head, move: true}, run_context.opts)
       :ok

@@ -356,11 +356,11 @@ defmodule SymphonyElixir.StartIssueTest do
       assert [_fix, _dependency] = ticket_events(@repo, "held-1", "pause.reason_cleared")
     end
 
-    test "answers with the claim's failure when Linear refuses the move", %{server: server} do
-      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :boom})
+    test "answers with the claim's failure when the move is refused", %{server: server} do
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :state_not_found})
       tracked([issue("todo-1", "MT-T1", "Todo")])
 
-      assert {:error, {:start_claim, :boom}} = Orchestrator.start_issue(server, "MT-T1", nil)
+      assert {:error, {:start_claim, :state_not_found}} = Orchestrator.start_issue(server, "MT-T1", nil)
       refute_received {:start_issue_call, _issue, _note}
     end
 

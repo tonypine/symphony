@@ -231,19 +231,16 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
     end)
   end
 
-  test "a run's claim of a Todo ticket Linear rate-limits tells the orchestrator it waits, then goes to its host" do
+  test "a run whose claim of a Todo ticket Linear rate-limits goes to its host at once: the claim is on the record" do
     rate_limited = {:error, {:linear_rate_limited, 1_791_000_030_000}}
     Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, [rate_limited])
     on_exit(fn -> Application.delete_env(:symphony_elixir, :memory_tracker_update_issue_state_result) end)
-    parent = self()
-    linear_retry_opts = [now_ms_fun: fn -> 1_791_000_000_000 end, sleep_fun: &send(parent, {:linear_wait_slept, &1})]
 
-    task = start_run(issue("TP-CLAIM", "Todo"), "run-claim", self(), linear_retry_opts: linear_retry_opts)
+    task = start_run(issue("TP-CLAIM", "Todo"), "run-claim", self())
 
-    # The orchestrator hears of the wait before the run goes to its host, so its stall check holds off.
-    assert_receive {:linear_wait, "issue-TP-CLAIM", 30_000}, 5_000
-    assert_receive {:linear_wait_slept, 30_000}
     assert_receive {:host_dispatched, "run-claim", _ticket, :implementation, _spec}, 5_000
+    refute_received {:linear_wait, _issue_id, _delay_ms}
+    assert %{phase: "In Progress", pending_projection: [%{type: :phase}]} = RunStore.get_ticket_state("issue-TP-CLAIM")
 
     :ok = HostRun.notify_end("run-claim", :decided)
     assert Task.await(task, 5_000) == :ok

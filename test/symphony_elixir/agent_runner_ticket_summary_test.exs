@@ -86,12 +86,12 @@ defmodule SymphonyElixir.AgentRunnerTicketSummaryTest do
     refute log =~ "Linear refused the move"
   end
 
-  test "a cancel the tracker refuses fails the run", ctx do
+  test "a cancel to a state the team doesn't have fails the run", ctx do
     assert :ok = run(ctx)
     answer!(ctx, "Cancel the ticket")
-    Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :boom})
+    Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :state_not_found})
 
-    assert_raise RunFailedError, ~r/ticket_summary_cancel_failed, :boom/, fn -> run(ctx) end
+    assert_raise RunFailedError, ~r/ticket_summary_cancel_failed, :state_not_found/, fn -> run(ctx) end
   end
 
   test "a request that can't be posted fails the run and leaves the question open for the Inbox to post", ctx do
