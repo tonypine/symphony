@@ -47,7 +47,7 @@ cancelled run, a check red on the base too, a required check that never reported
 clears) holds QA back in nothing: its rule acts once the ticket is in Merging.
 
 What QA found decides what follows a pass on a red head. A fail goes to Rework, and that one run answers
-QA's findings and the CI failure: the watcher keeps the failure of the head QA is on (`qa_head_failure`)
+QA's findings and the CI failure: the watcher keeps the failure of the head QA is on (`head_failure`)
 and the run is told it. A pass goes to Merging, where R22 and R21 act. The fix's push keeps QA's verdict and proofs
 unless it changed what QA tested: a ticket R25 returns from a fix it left Merging for goes through QA when
 the head is a new one, where Symphony reads the push's own paths by the decision that routes a change to
@@ -69,8 +69,9 @@ Rework with the checks named), and a move to Done that closes a ticket on its ow
 hand meanwhile leaves the ticket out of Done: R2 asks the person to waive the open checks and close
 it, or cancel it.
 
-A changes verdict or a QA fail means the code is about to change, so no CI work is spent on that head.
-While one stands on the head (`review` is `changes_requested`, read in Rework), the CI rules (R17 to R23)
+A changes verdict, a QA fail or a merge the plan holds (R9a) means the code is about to change, so no CI work is
+spent on that head. While one stands (`review` is `changes_requested`, or `merge_guard` is not `clear`, read in
+Rework), the CI rules (R17 to R23)
 and the upkeep (U1, U2) stand back and R26 dispatches the rework run whatever CI says: no rerun, no CI
 Fix, no update of the branch. CI runs again on the push that run makes, and from that head on the usual
 rules apply. A conflict still goes through its own rules (R14), since no check can run on a PR that
@@ -140,8 +141,8 @@ Checked first on every read of a PR, by poll or by a delivery. Every upkeep rule
 
 | Rule | Phases | When | Then |
 | --- | --- | --- | --- |
-| U1 | all | The PR is behind main, no run is active, no PR ahead in the landing order shares its files, the head is not red on a failure or a cancelled run, and no changes verdict or QA fail stands on it; whatever the flow rule (a hold, a question, a CI or competitor wait) | `update_branch`, once per head; a conflict GitHub reports goes to the conflict rules on the next read |
-| U2 | Code Review, QA, Rework, CI Fix, Merging | Red only because every run of a workflow was cancelled, its newest attempt with nothing queued or running, that run rerun fewer than 2 times on the head, no run is active, and no changes verdict or QA fail stands on the head; whatever the flow rule | `rerun_failed` each new cancellation, no attempt spent |
+| U1 | all | The PR is behind main, no run is active, no PR ahead in the landing order shares its files, the head is not red on a failure or a cancelled run, and no changes verdict or QA fail stands on it in Rework, nor does the plan hold its merge there; whatever the flow rule (a hold, a question, a CI or competitor wait) | `update_branch`, once per head; a conflict GitHub reports goes to the conflict rules on the next read |
+| U2 | Code Review, QA, Rework, CI Fix, Merging | Red only because every run of a workflow was cancelled, its newest attempt with nothing queued or running, that run rerun fewer than 2 times on the head, no run is active, and no changes verdict or QA fail stands on the head in Rework, nor does the plan hold its merge there; whatever the flow rule | `rerun_failed` each new cancellation, no attempt spent |
 
 ## Rules
 
@@ -181,7 +182,7 @@ The flow decision: the first rule that matches decides what happens to the ticke
 | R23 | Rework, CI Fix, Merging | Red, and the same check is red on the base branch | `wait` on `ci` until the base goes green; then R20a updates the branch from the base |
 | R24 | CI Fix | Checks are running on the head | `wait` on `ci` |
 | R25 | CI Fix | Green (or no CI) and conflict-free | `return_to_origin`, approvals carried forward |
-| R26 | Rework | Not red, or a changes verdict or a QA fail stands on the head whatever CI says (R17 to R23 stand back); not conflicting, no run | `dispatch` the rework run |
+| R26 | Rework | Not red, or a changes verdict or a QA fail stands on the head, or the plan holds its merge, whatever CI says (R17 to R23 stand back); not conflicting, no run | `dispatch` the rework run |
 | R27 | Code Review, QA | A clean PR, whatever CI says: CI runs beside the review and the QA pass and gates the merge. In QA, or on an approved head, not red on a failure (R20a to R22 come first). Not behind main with nothing ahead (the upkeep, U1, updates that one) | `dispatch` the reviewer or the QA agent; an approved head carries its approval on, with no second review |
 | R28 | Code Review, QA, Merging | The PR is behind main: in Code Review and QA with no PR ahead sharing its files and the upkeep (U1) due on this read, in Merging not red | a PR ahead shares its files: `wait` on `symphony`; otherwise `wait` on `symphony` while the upkeep (U1) updates the branch |
 | R29 | Merging | Green (or no CI) and mergeable now | `merge_now`, the ticket closed out in the same step |
@@ -222,6 +223,7 @@ Each fact a rule decides on, the values the table test enumerates, and when the 
 | `competing` | empty, not empty | `mergeable` is `dirty` |
 | `landing_timed_out` | `false`, `true` | `mergeable` is `blocked` |
 | `merge_guard` | `clear`, `open_checks`, `rewritten`, `held` | `phase` is `code_review` or `qa` or `ci_fix` or `merging` and `hold` is `none` and `run` is `none` and `pr` is `open` and `ci` is `green` and `mergeable` is `clean` or `dirty` |
+| `merge_guard` | `clear`, `held` | `phase` is `rework` and `hold` is `none` and `run` is `none` and `pr` is `open` and `mergeable` is `clean` |
 
 ## Waits
 

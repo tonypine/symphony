@@ -266,6 +266,18 @@ defmodule SymphonyElixir.PrDecisionTest do
       assert %Action{rule: "R26"} = decide(phase: :rework, merge_guard: :rewritten)
       assert %Action{rule: "R12"} = decide(phase: :in_progress, merge_guard: :rewritten)
     end
+
+    test "the Rework it sends a ticket to spends no CI work on the head: the rework run is next, whatever CI says" do
+      for guard <- [:open_checks, :rewritten, :held],
+          ci <- @not_green ++ [[ci: :green], [ci: :red, rerun_done: true]] do
+        facts = [phase: :rework, merge_guard: guard, mergeable: :clean] ++ ci
+        assert %Action{rule: "R26", kind: :dispatch} = decide(facts), inspect(facts)
+        assert upkeep(facts) == [], inspect(facts)
+      end
+
+      # A conflict keeps its own rules: no check runs on a PR that conflicts.
+      assert %Action{rule: "R14"} = decide(phase: :rework, merge_guard: :held, mergeable: :dirty)
+    end
   end
 
   describe "the whole table" do

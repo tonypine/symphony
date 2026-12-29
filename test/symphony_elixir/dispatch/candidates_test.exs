@@ -314,6 +314,15 @@ defmodule SymphonyElixir.Dispatch.CandidatesTest do
 
       assert {:ok, []} = Client.fetch_candidate_issues_for_test(graphql_fun)
       assert {:ok, [%Issue{id: "mine"}]} = Candidates.issues_in_phases(["Code Review"])
+
+      # Symphony starts again: the store still says who the viewer is, before any Linear read.
+      :persistent_term.erase({Client, :viewer_id})
+      assert {:ok, [%Issue{id: "mine"}]} = Candidates.issues_in_phases(["Code Review"])
+      assert :persistent_term.get({Client, :viewer_id}) == {:erlang.phash2("token"), "viewer"}
+
+      # Another API key is another user: what the store holds does not name them.
+      workflow!(tracker_assignee: "me", tracker_api_token: "another-token")
+      assert Client.known_viewer_id() == nil
     end
   end
 

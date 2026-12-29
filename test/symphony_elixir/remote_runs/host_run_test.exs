@@ -159,7 +159,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRunTest do
       failure = %{commit_sha: "abc1234", failed_checks: [%{name: "specs"}], log_excerpt: "ERROR: specs failed", approved: false}
 
       SymphonyElixir.PrWatchSupport.update_watch!("default", @issue.id, fn _none ->
-        %{facts: %SymphonyElixir.PrDecision.Facts{phase: :rework, ci: :red}, head_sha: "abc1234", qa_head_failure: failure}
+        %{facts: %SymphonyElixir.PrDecision.Facts{phase: :rework, ci: :red}, head_sha: "abc1234", head_failure: failure}
       end)
 
       prompt = FirstTurnPrompt.build(rework, run_opts("run-host-rework", run_profile: %{kind: :rework}))

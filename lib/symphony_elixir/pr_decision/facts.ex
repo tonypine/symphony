@@ -37,7 +37,7 @@ defmodule SymphonyElixir.PrDecision.Facts do
   `merge_guard` says whether the ticket's plan lets its pull request go on to the merge (`:clear`,
   the default). `:open_checks`: a check of the current plan the next step owes is open (in Merging,
   or in CI Fix on the way back to it, any check; before
-  it, a `test` or `removed` check). `:rewritten`: a plan version was written after the newest
+  it and in Rework, a `test` or `removed` check). `:rewritten`: a plan version was written after the newest
   coding run started, no steer delivered that version to the run, and it changed a check the code step
   owes (not one only QA proves), so the code and any approval of
   it are for an older plan. `:held`: the
@@ -213,9 +213,11 @@ defmodule SymphonyElixir.PrDecision.Facts do
     {:conflict_attempts, [2, 3], [mergeable: [:dirty]]},
     {:competing, [[], [@competitor]], [mergeable: [:dirty]]},
     {:landing_timed_out, [false, true], [mergeable: [:blocked]]},
-    # Read only where the merge is next or carried on to, and enumerated on one clean and one
-    # conflicting green PR with no hold and no run: the rule that guards it reads nothing else.
-    {:merge_guard, [:clear, :open_checks, :rewritten, :held], @guarded}
+    # Enumerated, where the merge is next or carried on to, on one clean and one conflicting green PR with
+    # no hold and no run: the rule that guards it reads nothing else. In Rework, where a held merge
+    # sets the CI rules aside, on a clean PR whatever CI says.
+    {:merge_guard, [:clear, :open_checks, :rewritten, :held], @guarded},
+    {:merge_guard, [:clear, :held], [phase: [:rework], hold: [:none], run: [:none], pr: [:open], mergeable: [:clean]]}
   ]
 
   @doc "Builds facts from a map or keyword list; an unknown key raises."

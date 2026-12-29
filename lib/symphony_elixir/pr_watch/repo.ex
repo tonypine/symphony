@@ -147,8 +147,8 @@ defmodule SymphonyElixir.PrWatch.Repo do
   @in_progress_state "In Progress"
   @rework_state "Rework"
   @merging_state "Merging"
-  # The phases whose plan may hold the merge (`merge_guard/1`).
-  @guarded_phases [:code_review, :qa, :ci_fix, :merging]
+  # The phases whose plan may hold the merge (`merge_guard/1`), and Rework, where a held one is answered.
+  @guarded_phases [:code_review, :qa, :rework, :ci_fix, :merging]
   @required_checks_ttl_ms 10 * 60_000
   @stale_check_grace_ms 2 * 60_000
   @max_backoff_ms 5 * 60_000
@@ -1340,7 +1340,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
     read = read |> Attempts.settle(attempts, settings.ci.merging_wait_timeout_ms, now) |> Attempts.act_before_run_ends(attempts, settings.ci)
     facts = Fetch.facts(Map.merge(ticket, Attempts.facts(attempts, read, settings.ci, now)), read)
     fix = settle_fix(carried(previous, :fix, @no_fix), facts)
-    known_failure = carried(previous, :qa_head_failure, nil)
+    known_failure = carried(previous, :head_failure, nil)
 
     ctx = %{
       repo_key: state.repo_key,
@@ -1355,7 +1355,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
       links: entry.links
     }
 
-    qa_head_failure = qa_head_failure(Map.merge(ctx, %{attempts: attempts, applied: applied}), entry, known_failure)
+    head_failure = head_failure(Map.merge(ctx, %{attempts: attempts, applied: applied}), entry, known_failure)
     {upkept, upkeep_failure, attempts, applied, rerun_ids} = upkeep(ctx, attempts, applied, entry, state)
 
     case decide(facts, entry) do
@@ -1378,7 +1378,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
           fix: result.fix,
           links: result.links,
           protected_files: protected_files,
-          qa_head_failure: qa_head_failure,
+          head_failure: head_failure,
           rerun_ids: rerun_ids ++ result.rerun_ids
         }
 
@@ -1394,18 +1394,18 @@ defmodule SymphonyElixir.PrWatch.Repo do
           fix: fix,
           links: entry.links,
           protected_files: protected_files,
-          qa_head_failure: qa_head_failure,
+          head_failure: head_failure,
           rerun_ids: rerun_ids
         }
     end
   end
 
-  # The CI failure of a head QA is on or failed, read once per head and kept: a QA fail sends the ticket to
-  # Rework, whose run may start before the next read and answers the failure too
+  # The CI failure of a head QA is on, or whose code is about to change, read once per head and kept: a QA fail
+  # or a held merge sends the ticket to Rework, whose run may start before the next read and answers the failure too
   # (`SymphonyElixir.PrWatch.ci_failure_for_run/2`). A log GitHub won't give leaves the failed checks named without it.
-  defp qa_head_failure(%{facts: %{ci: :red, red_kind: kind}, read: %{head_sha: head} = read} = ctx, entry, known) when kind in [:failure, :run_in_progress] do
+  defp head_failure(%{facts: %{ci: :red, red_kind: kind}, read: %{head_sha: head} = read} = ctx, entry, known) when kind in [:failure, :run_in_progress] do
     cond do
-      not qa_head?(entry, head) ->
+      not rework_may_follow?(ctx.facts) ->
         nil
 
       match?(%{commit_sha: ^head}, known) and same_failed_checks?(known, read) ->
@@ -1417,18 +1417,21 @@ defmodule SymphonyElixir.PrWatch.Repo do
             failure
 
           {:error, reason} ->
-            Logger.warning("PR watch could not read the failed log of the head QA is on issue_id=#{entry.issue.id} issue_identifier=#{entry.issue.identifier} head_sha=#{head}: #{inspect(reason)}")
+            Logger.warning(
+              "PR watch could not read the failed log of the head a rework run may answer issue_id=#{entry.issue.id} issue_identifier=#{entry.issue.identifier} head_sha=#{head}: #{inspect(reason)}"
+            )
+
             {:ok, failure} = Apply.ci_failure(%{ctx | read: Map.put(read, :failed_log, %{excerpt: "", error: nil})})
             failure
         end
     end
   end
 
-  defp qa_head_failure(_ctx, _entry, _known), do: nil
+  defp head_failure(_ctx, _entry, _known), do: nil
 
-  defp qa_head?(%{phase: :qa}, _head), do: true
-  defp qa_head?(%{phase: :rework, record: %{} = record}, head), do: TicketState.qa_failed?(record, head)
-  defp qa_head?(_entry, _head), do: false
+  defp rework_may_follow?(%{phase: :qa}), do: true
+  defp rework_may_follow?(%{phase: :rework, review: :changes_requested}), do: true
+  defp rework_may_follow?(%{merge_guard: guard}), do: guard != :clear
 
   # A check that failed since, in a workflow run still going, is read too.
   defp same_failed_checks?(known, read), do: Enum.map(known.failed_checks, & &1.name) == read.failed_checks |> Fetch.failures() |> Enum.map(& &1.name)
@@ -1589,7 +1592,7 @@ defmodule SymphonyElixir.PrWatch.Repo do
   # a step carries the ticket on to it: the code is behind the plan (a version written after the newest
   # coding run started) or the Conductor held it, else whether a check the next step owes is open. In
   # Merging, and in CI Fix on the way back to it, that is every open check;
-  # before it, a `test` or `removed` check, as at the handoff (QA proves `qa_step` and `design_match`).
+  # before it and in Rework, a `test` or `removed` check, as at the handoff (QA proves `qa_step` and `design_match`).
   defp merge_guard(%{phase: phase, issue: %{id: issue_id}, ticket: ticket}) when phase in @guarded_phases do
     case TicketJourney.outdated(issue_id) do
       nil -> if owed(issue_id, phase, ticket.origin) == [], do: :clear, else: :open_checks

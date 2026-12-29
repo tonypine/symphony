@@ -4469,7 +4469,7 @@ Rules:
   origin recorded, whether or not the PR also conflicts, once its ticket holds a slot: a ticket
   without one MUST NOT have its branch updated, its checks rerun or a conflict fixed, and MUST keep every hold it has; it does all of that when it takes a slot
   (Section 8.3). The exception is a `Rework` head Code
-  Review's changes verdict or a QA `fail` stands on: its code is about to change, so the watcher MUST NOT rerun its
+  Review's changes verdict or a QA `fail` stands on, or whose merge the ticket's plan holds: its code is about to change, so the watcher MUST NOT rerun its
   checks, update its branch or send it to `CI Fix` for a red check, and the rework run goes ahead
   whatever CI says. An approval held in `Code Review`, or through `CI Fix` back to it, MUST be carried
   to the head an update of the branch made, with no second review. A `Code Review` or `QA` ticket back from

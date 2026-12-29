@@ -620,6 +620,38 @@ defmodule SymphonyElixir.RunStore do
   def delete_merged_wait(_issue_id), do: {:error, :invalid_issue_id}
 
   @doc """
+  Keeps `viewer_id`, the Linear user behind the API key whose hash is `api_key_hash`
+  (`SymphonyElixir.Linear.Client.known_viewer_id/0`), in place of the one of any other key; the key itself is never stored.
+  """
+  @spec put_linear_viewer(integer(), String.t()) :: :ok | {:error, term()}
+  def put_linear_viewer(api_key_hash, viewer_id) when is_integer(api_key_hash) and is_binary(viewer_id) do
+    with :ok <- ensure_started() do
+      durable_transaction(fn ->
+        :mnesia.write({@totals_table, :linear_viewer, {api_key_hash, viewer_id}})
+        :ok
+      end)
+    end
+  end
+
+  @doc "The Linear user kept for the API key whose hash is `api_key_hash`, nil when none is."
+  @spec get_linear_viewer(integer()) :: String.t() | nil | {:error, term()}
+  def get_linear_viewer(api_key_hash) when is_integer(api_key_hash) do
+    with :ok <- ensure_started() do
+      transaction(fn -> read_linear_viewer(api_key_hash) end)
+    end
+  end
+
+  defp read_linear_viewer(api_key_hash) do
+    case :mnesia.read(@totals_table, :linear_viewer) do
+      [{@totals_table, :linear_viewer, {^api_key_hash, viewer_id}}] -> viewer_id
+      _none_or_other_key -> nil
+    end
+  end
+
+  @spec delete_linear_viewer() :: :ok | {:error, term()}
+  def delete_linear_viewer, do: delete_totals_key(:linear_viewer)
+
+  @doc """
   Keeps the SHA-256 `digest` of the bearer token a remote run reports with
   (`SymphonyElixir.RemoteRuns.RunToken`); the token itself is never stored.
   """

@@ -27,8 +27,9 @@ defmodule SymphonyElixir.PrDecision do
   change or is rerun, so R20a to R22 act before a QA pass is spent on it. A failure that arrives while a
   run works waits for its end (R9). Merging needs CI green and, on the way there, QA's pass.
 
-  A changes verdict or a QA fail standing on the head (`review: :changes_requested`, read only in Rework)
-  means the code is about to change, so no CI work is spent on it: the CI rules and the upkeep stand back
+  A changes verdict or a QA fail standing on the head (`review: :changes_requested`, read only in Rework),
+  or a plan that holds the merge there (`merge_guard`), means the code is about to change, so no CI work is
+  spent on it: the CI rules and the upkeep stand back
   and R26 dispatches the rework run whatever CI says, told of the head's CI failure too
   (`SymphonyElixir.PrWatch.ci_failure_for_run/2`). CI runs again on the push that run makes.
   """
@@ -125,7 +126,8 @@ defmodule SymphonyElixir.PrDecision do
         phases: @all,
         when:
           "The PR is behind main, no run is active, no PR ahead in the landing order shares its files, the head is not red on a failure " <>
-            "or a cancelled run, and no changes verdict or QA fail stands on it; whatever the flow rule (a hold, a question, a CI or competitor wait)",
+            "or a cancelled run, and no changes verdict or QA fail stands on it in Rework, nor does the plan hold its merge there; " <>
+            "whatever the flow rule (a hold, a question, a CI or competitor wait)",
         then: "`update_branch`, once per head; a conflict GitHub reports goes to the conflict rules on the next read",
         guard: &stale_branch?/1,
         build: &update_branch/1
@@ -135,7 +137,8 @@ defmodule SymphonyElixir.PrDecision do
         phases: @pr_phases,
         when:
           "Red only because every run of a workflow was cancelled, its newest attempt with nothing queued or running, " <>
-            "that run rerun fewer than #{@max_cancel_reruns} times on the head, no run is active, and no changes verdict or QA fail stands on the head; whatever the flow rule",
+            "that run rerun fewer than #{@max_cancel_reruns} times on the head, no run is active, and no changes verdict or QA fail stands on the head in Rework, " <>
+            "nor does the plan hold its merge there; whatever the flow rule",
         then: "`rerun_failed` each new cancellation, no attempt spent",
         guard: &cancelled_rerunnable?/1,
         build: &rerun_cancelled/1
@@ -386,7 +389,9 @@ defmodule SymphonyElixir.PrDecision do
       %{
         id: "R26",
         phases: [:rework],
-        when: "Not red, or a changes verdict or a QA fail stands on the head whatever CI says (R17 to R23 stand back); not conflicting, no run",
+        when:
+          "Not red, or a changes verdict or a QA fail stands on the head, or the plan holds its merge, whatever CI says " <>
+            "(R17 to R23 stand back); not conflicting, no run",
         then: "`dispatch` the rework run",
         guard: &reworkable?/1,
         build: &dispatch/1
@@ -548,9 +553,10 @@ defmodule SymphonyElixir.PrDecision do
   defp failed?(facts), do: facts.ci == :red and facts.red_kind == :failure
   defp ci_decides?(facts), do: clean_pr?(facts) and not beside_ci?(facts) and not changes_stand?(facts)
 
-  # Code Review asked for changes on this head, or QA failed it, so the code is about to change: the push
-  # CI runs on is the rework run's. A Rework head neither verdict stands on (a new head) keeps the CI rules.
-  defp changes_stand?(facts), do: facts.phase == :rework and facts.review == :changes_requested
+  # Code Review asked for changes on this head, QA failed it, or the ticket's plan holds its merge (what R9a sent
+  # here), so the code is about to change: the push CI runs on is the rework run's. Any other Rework head keeps the
+  # CI rules.
+  defp changes_stand?(facts), do: facts.phase == :rework and (facts.review == :changes_requested or facts.merge_guard != :clear)
   defp pending_mergeable?(facts), do: pending?(facts) and facts.mergeable in @mergeable_now
   defp blocked?(facts), do: not_red?(facts) and facts.mergeable == :blocked
   defp blocked_in_time?(facts), do: blocked?(facts) and facts.landing_timed_out == false

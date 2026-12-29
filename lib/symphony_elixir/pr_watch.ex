@@ -303,18 +303,17 @@ defmodule SymphonyElixir.PrWatch do
 
   @doc """
   The CI failure a run on the ticket is told: the one a CI Fix run was sent for
-  (`pending_ci_failure/2`), else, for a Rework run answering a QA fail, the failure of the head QA
-  failed when CI rejected that head too: one run answers both.
+  (`pending_ci_failure/2`), else, for a Rework run, the failure of the head it starts from when CI rejected
+  that head too: one run answers it with the QA fail, the changes or the new plan it was sent for.
   """
   @spec ci_failure_for_run(String.t() | nil, keyword()) :: map() | nil
-  def ci_failure_for_run(issue_id, opts \\ []), do: pending_ci_failure(issue_id, opts) || failure_with_qa_fail(issue_id, opts)
+  def ci_failure_for_run(issue_id, opts \\ []), do: pending_ci_failure(issue_id, opts) || failure_for_rework(issue_id, opts)
 
-  defp failure_with_qa_fail(issue_id, opts) do
+  defp failure_for_rework(issue_id, opts) do
     with true <- is_binary(issue_id),
          %{} = record <- store(opts).get_ticket_state(issue_id),
          true <- same_state?(record.phase, "Rework"),
-         %{head_sha: head, qa_head_failure: %{commit_sha: head} = failure} <- TicketState.pr_watch(record),
-         true <- TicketState.qa_failed?(record, head) do
+         %{head_sha: head, head_failure: %{commit_sha: head} = failure} <- TicketState.pr_watch(record) do
       failure
     else
       _none -> nil
