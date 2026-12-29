@@ -55,7 +55,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   answer names (`failed_repeat`). A repeat whose command ran out of time ends the call too, with the
   `repeats_passed` until then and no `failed_repeat`; so does one in which every test was skipped, which
   the answer says. The call records the counts of its last repeat: one
-  that gave no result passed nothing, whatever the ones before it did. Of a call with whole files and
+  that gave no result passed nothing, whatever the ones before it did. The file of the whole output holds
+  every repeat's. Of a call with whole files and
   single tests, each event says how its own went.
 
   Each failure of the answer whose test the results name for certain carries its `file` and `name`, as
@@ -339,6 +340,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   # repeat's, with the time of all of them; the number is that repeat's.
   defp run_repeats(run_once, number, repeat, before) do
     with {:ok, {whole, single}} <- run_once.() do
+      [whole, single] = for ran <- [whole, single], do: name_repeat(ran, number, repeat)
       outcomes = {after_repeats(elem(before, 0), whole), after_repeats(elem(before, 1), single)}
 
       if repeat != nil and number < repeat and repeats_result(parts(whole, single)) == :passed,
@@ -347,9 +349,16 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     end
   end
 
-  # Only the time adds up: what earlier repeats passed is in `repeats_passed`, never in the last one's result.
+  # Each command's line in the whole output says which repeat it is of.
+  defp name_repeat(%{outputs: outputs} = ran, number, repeat) when repeat != nil,
+    do: %{ran | outputs: for(output <- outputs, do: %{output | command: "#{output.command} # repeat #{number} of #{repeat}"})}
+
+  defp name_repeat(ran, _number, _repeat), do: ran
+
+  # Only the time and what was printed add up: what earlier repeats passed is in `repeats_passed`, never in the last
+  # one's result.
   defp after_repeats(nil, ran), do: ran
-  defp after_repeats(before, ran), do: %{ran | duration_ms: before.duration_ms + ran.duration_ms}
+  defp after_repeats(before, ran), do: %{ran | duration_ms: before.duration_ms + ran.duration_ms, outputs: before.outputs ++ ran.outputs}
 
   # How the repeats of a call that ended at its repeat `number` went for what `outcomes` are of.
   defp repeats_of(_outcomes, _number, nil), do: %{}

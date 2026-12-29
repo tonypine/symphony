@@ -4846,7 +4846,7 @@ The repeats share the 20 minutes of one call, and the call stops at the first th
 adds `repeat`, `repeats_passed` and, when one failed, `failed_repeat` (its number, from 1); when a
 repeat reached no result (the time ran out) or skipped every test, the call stops and `repeats_message` says how far the call came. The call is
 one `tests.ran` with the same three fields. It runs whatever it is given, changed or not. The counts are the last repeat's, so one that gave no
-result passed nothing. With files and single tests in one call, each event says how its own repeats went.
+result passed nothing. The file of the whole output holds what every repeat printed. With files and single tests in one call, each event says how its own repeats went.
 
 The agent's own shell refuses the repository's test commands, so its tests run where the ticket
 records them. Refused are each `tests` entry's `run` and `related` commands, up to the words that make

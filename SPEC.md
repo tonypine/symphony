@@ -982,7 +982,8 @@ joined by `; `. The log line names the kind too (`Dispatch pause active kind=bui
 - The Director's Pause (`POST /api/v1/control/pause`) sets a `person` reason that waits on
   `unblock`, its line the given reason cut to 300 characters (`You paused Symphony` without one).
   The menu bar app's update pause (reason `updating to v<version>`) sets a `build` reason that waits
-  on that version instead. Resume (`POST /api/v1/control/resume`) clears both. A pause holding
+  on that version instead. Resume (`POST /api/v1/control/resume`) clears both. Either MUST refuse a call that
+  names a ticket, a repository or a scope (`422`): it is for the whole of Symphony. A pause holding
   neither answers `409` `nothing_to_resume` with its reasons and lifts nothing. Resume with `kind`
   (`build` and its `version`, or `person`) lifts that one reason and keeps the others: after an
   update, a rollback or a failed launch the menu bar app lifts only its own update's `build` reason,
