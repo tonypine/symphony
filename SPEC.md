@@ -4416,7 +4416,8 @@ Rules:
   Conductor turn's `hold`, at any turn. The PR and CI watcher turns
   GitHub auto-merge off before such a move (R9a in `docs/pr-ci-decisions.md`). While a Conductor turn
   works on a ticket in `Merging`, its look before the merge included, Symphony MUST NOT merge its pull
-  request or arm auto-merge (R28a): the turn may ask the person or hold the merge. A pull request merged
+  request, arm auto-merge, or start a CI Fix on it (R9b): the turn may ask the person, hold the merge
+  or say how a red CI is repaired. A pull request merged
   by hand meanwhile leaves the ticket out of `Done` until the person waives the open checks.
 - **Explicit handoff.** `In Progress` and `Rework` advance to `Code Review` only on the handoff
   signal the push and pull-request tool hooks record against the pushed head. A run that stops

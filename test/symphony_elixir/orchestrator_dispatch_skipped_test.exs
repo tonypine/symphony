@@ -987,6 +987,23 @@ defmodule SymphonyElixir.OrchestratorDispatchSkippedTest do
       assert_received {:"$gen_cast", {:read_ticket, "look"}}
     end
 
+    test "an answer to a message releases a ticket in Merging alone, and only once no turn follows it" do
+      merging = issue("answered", "MA-92", "Merging")
+      coding = issue("coding", "MA-93", "In Progress")
+      for ticket <- [merging, coding], do: record!(ticket)
+      [ended, other] = [make_ref(), make_ref()]
+      turn = fn issue_id -> %{kind: :tree_turn, issue_ids: [issue_id], started_at: DateTime.utc_now()} end
+      done = {ended, {:tracker_task_result, {:ok, :done}}}
+      ends = fn tasks -> Orchestrator.handle_info(done, %{orchestrator_state() | tracker_tasks: tasks}) end
+
+      {:noreply, _state} = ends.(%{ended => turn.("coding")})
+      {:noreply, _state} = ends.(%{ended => turn.("answered"), other => turn.("answered")})
+      refute_received {:"$gen_cast", {:read_ticket, _issue_id}}
+
+      {:noreply, _state} = ends.(%{ended => turn.("answered")})
+      assert_received {:"$gen_cast", {:read_ticket, "answered"}}
+    end
+
     defp published_turns do
       {:ok, %{snapshot: %{conductor_turns: turns}}} = Orchestrator.snapshot_cache_entry(self())
       turns

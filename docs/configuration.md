@@ -3211,7 +3211,7 @@ conductor:
   run's own task before its agent starts, and that run's start is recorded once the turn is done, so
   the turn sits between the two runs on the timeline; `after_qa_blocked` runs inside the QA run, once
   its verdict is recorded and its report published; `before_merge` runs as the QA or Code Review run
-  that carried the ticket into Merging ends, on its own, with the merge waiting for its end (R28a in
+  that carried the ticket into Merging ends, on its own, with the ticket waiting for its end (R9b in
   `docs/pr-ci-decisions.md`), and inside a QA run that passed when the
   merge gate holds it on open checks of the plan, before any move to Rework: its answer may prove a
   check from the pass's own record (`prove`), and what it says is missing becomes the reason of the

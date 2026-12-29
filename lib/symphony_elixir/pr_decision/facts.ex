@@ -44,7 +44,7 @@ defmodule SymphonyElixir.PrDecision.Facts do
   Conductor held the merge since that run (`SymphonyElixir.TicketJourney.outdated/1`).
 
   `conductor_turn` says whether the Conductor works on the ticket now, in a turn outside any run
-  (`:active`; `:none` is the default): what it decides may hold the merge, so none happens meanwhile.
+  (`:active`; `:none` is the default): what it decides may send a ticket in Merging elsewhere, so none moves meanwhile.
   """
 
   @typedoc "The ticket's phase: one of the watched Linear states."
@@ -223,7 +223,7 @@ defmodule SymphonyElixir.PrDecision.Facts do
     # sets the CI rules aside, on a clean PR whatever CI says.
     {:merge_guard, [:clear, :open_checks, :rewritten, :held], @guarded},
     {:merge_guard, [:clear, :held], [phase: [:rework], hold: [:none], run: [:none], pr: [:open], mergeable: [:clean]]},
-    # Read in Merging alone, where it comes before every rule that merges or arms auto-merge.
+    # Read in Merging alone, once no plan holds the merge: it comes before every rule that acts on the PR.
     {:conductor_turn, [:none, :active], [phase: [:merging], hold: [:none], run: [:none], pr: [:open]]}
   ]
 

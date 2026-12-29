@@ -234,25 +234,36 @@ defmodule SymphonyElixir.PrDecisionTest do
     end
   end
 
-  describe "R28a: the Conductor works on the ticket in Merging" do
-    test "nothing merges or arms auto-merge while its turn runs, and the merge goes on once it ended" do
+  describe "R9b: the Conductor works on the ticket in Merging" do
+    test "nothing merges, repairs or moves its PR while the turn runs, and each goes on once it ended" do
       late = [ci: :pending, mergeable: :blocked, landing_timed_out: true]
 
-      for {rule, facts} <- [{"R29", []}, {"R30", [ci: :pending]}, {"R31", late}, {"R32", [ci: :pending, auto_merge: :armed]}] do
+      held = [
+        {"R10", [pr: :draft]},
+        {"R11", [head_origin: :person]},
+        {"R14", [mergeable: :dirty]},
+        {"R21", [ci: :red, new_test_failure: true]},
+        {"R22", [ci: :red]},
+        {"R29", []},
+        {"R30", [ci: :pending]},
+        {"R31", late},
+        {"R32", [ci: :pending, auto_merge: :armed]}
+      ]
+
+      for {rule, facts} <- held do
         assert decide([phase: :merging] ++ facts).rule == rule, inspect(facts)
         action = decide([phase: :merging, conductor_turn: :active] ++ facts)
-        assert %Action{rule: "R28a", kind: :wait, owner: :agent, clears_when: "its turn ends"} = action, inspect(facts)
+        assert %Action{rule: "R9b", kind: :wait, owner: :agent, clears_when: "its turn ends"} = action, inspect(facts)
       end
 
-      assert %Action{reason: "The Conductor reads the ticket before PR #42 merges"} = decide(phase: :merging, conductor_turn: :active)
+      assert %Action{reason: "The Conductor reads the ticket before PR #42 goes on"} = decide(phase: :merging, conductor_turn: :active)
     end
 
-    test "what comes before a merge goes on, and so does every other phase" do
+    test "a hold it already wrote acts at once, and so does every other phase" do
       merging = [phase: :merging, conductor_turn: :active]
       assert decide(merging ++ [hold: :question]).rule == "R4"
+      assert decide(merging ++ [run: :active]).rule == "R9"
       assert decide(merging ++ [merge_guard: :held]).rule == "R9a"
-      assert decide(merging ++ [mergeable: :dirty]).rule == decide(phase: :merging, mergeable: :dirty).rule
-      assert decide(merging ++ [ci: :red]).rule == decide(phase: :merging, ci: :red).rule
       assert decide(phase: :code_review, conductor_turn: :active).rule == decide(phase: :code_review).rule
     end
   end

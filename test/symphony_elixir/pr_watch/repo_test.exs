@@ -1891,7 +1891,7 @@ defmodule SymphonyElixir.PrWatch.RepoTest do
 
       assert {:ok, _summary} = Repo.poll(pid)
       assert %{facts: %Facts{conductor_turn: :active}, decision: decision, silent: nil} = watch(repo_key, "1")
-      assert %{rule: "R28a", kind: :wait, owner: :agent} = decision
+      assert %{rule: "R9b", kind: :wait, owner: :agent} = decision
       assert %{facts: %Facts{conductor_turn: :none}, decision: %{rule: "R29"}} = watch(repo_key, "2")
 
       Agent.update(published, fn _turns -> [] end)

@@ -4378,14 +4378,19 @@ defmodule SymphonyElixir.Orchestrator do
     end
   end
 
-  # The turn after a run held the merge (`start_conductor_after_run/3`): its end is published, then the
-  # PR watcher reads the ticket, so the merge follows at once.
-  defp release_merge(%State{} = state, %{junction: "before_merge", repo_key: repo_key, issue_ids: [issue_id]}) do
-    publish_snapshot(state)
-    PrWatch.read_ticket(repo_key, issue_id)
+  # A turn outside any run held its ticket in Merging while it worked (R9b of the PR watcher's rules):
+  # its end is published, then the watcher reads the ticket, so what waited for it follows at once.
+  # Another turn that started on the ticket as this one ended holds it on.
+  defp release_merging(%State{} = state, %{issue_ids: [issue_id]}) do
+    with false <- tracker_task_in_flight?(state, :tree_turn, issue_id),
+         %{phase: phase, repo_key: repo_key} <- RunStore.get_ticket_state(issue_id),
+         true <- merging_state?(phase) do
+      publish_snapshot(state)
+      PrWatch.read_ticket(repo_key, issue_id)
+    else
+      _held_on_or_elsewhere -> :ok
+    end
   end
-
-  defp release_merge(_state, _context), do: :ok
 
   defp drop_conductor_turn_skip(%State{dispatch_skipped: skipped} = state, issue_id) do
     if match?(%{^issue_id => %{gate: :conductor_turn}}, skipped), do: %{state | dispatch_skipped: Map.delete(skipped, issue_id)}, else: state
@@ -6667,7 +6672,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   # A QA or Code Review run that carried its ticket into Merging meets the `before_merge` junction,
   # and no run may follow it: the Conductor's turn runs on its own (`Conductor.plan_after_run/4`),
-  # tracked as every turn outside a dispatch is. The PR watcher merges nothing while the published
+  # tracked as every turn outside a dispatch is. The PR watcher moves nothing in Merging while the published
   # state shows a turn on the ticket, so the turn is published here, before the store says that the
   # run ended: the watcher finds the run or the turn at work, never neither.
   defp start_conductor_after_run(%State{} = state, %{issue: %Issue{} = issue, run_profile: %{kind: kind}} = running_entry, :normal) do
@@ -6678,7 +6683,7 @@ defmodule SymphonyElixir.Orchestrator do
         state
 
       plan ->
-        context = %{kind: :tree_turn, issue_ids: [issue.id], repo_key: repo_key, junction: plan.junction, started_at: DateTime.utc_now()}
+        context = %{kind: :tree_turn, issue_ids: [issue.id], junction: plan.junction, started_at: DateTime.utc_now()}
         state = start_tracker_task(state, context, fn -> conduct_after_run(plan, issue) end)
         publish_snapshot(state)
         state
@@ -6687,7 +6692,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp start_conductor_after_run(state, _running_entry, _reason), do: state
 
-  # Nothing follows the turn but the merge it holds, whatever it decided.
+  # Nothing follows the turn but what it held in Merging, whatever it decided.
   defp conduct_after_run(plan, issue) do
     _left = Conductor.run(plan, issue, [])
     {:ok, :done}
@@ -9389,7 +9394,7 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp handle_tracker_task_result(%State{} = state, %{kind: :tree_turn} = context, result) do
     state = finish_tree_turn(state, context, result)
-    release_merge(state, context)
+    release_merging(state, context)
     state
   end
 
