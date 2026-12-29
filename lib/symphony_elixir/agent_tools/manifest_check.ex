@@ -100,6 +100,7 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
 
   defp format(names) do
     sections = Reference.sections()
+    names = Enum.map(names, &get_section_name(&1, sections))
     texts = for %{name: name, text: text} <- sections, name in names, do: text
     fields = Map.take(fields(), names)
 
@@ -110,6 +111,13 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
       unknown ->
         refusal("unknown_section", "The format has no section #{Enum.map_join(unknown, ", ", &inspect/1)}. {{tool:manifest_check}} with show: \"format\" and no `sections` lists them.")
     end
+  end
+
+  # An entry's own key in the manifest (`wider`) names its fields' section (`wider-fields`), unless a section
+  # has that very name.
+  defp get_section_name(name, sections) do
+    fields_section = "#{name}-fields"
+    if Enum.all?(sections, &(&1.name != name)) and is_map_key(fields(), fields_section), do: fields_section, else: name
   end
 
   # The schema's definitions, each a section of its own: the reference explains the format, and the

@@ -757,7 +757,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       messages: Enum.map(messages(events), & &1.text) ++ loop_words(events),
       decisions: Enum.map(record.decisions, &%{title: &1.title, answer: cut(&1.answer, @text_max)}),
       answers: for(answer <- events |> own_answers() |> answers(), do: Map.take(answer, [:question, :answer])),
-      plan: draft |> TicketPlan.without_sub_ticket_plans() |> Map.take([:shape, :layers, :summary, :text, :checks, :sub_tickets, :parts, :limits]),
+      plan: draft |> TicketPlan.without_sub_ticket_plans() |> Map.take([:shape, :layers, :summary, :text, :checks, :sub_tickets, :parts, :limits, :services]),
       protected_paths: protected_paths(record)
     }
     |> put_present(:main_runs, main_runs(events))
@@ -801,7 +801,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   # each sub-ticket's ask.
   defp changed(before, now) do
     fields =
-      for field <- [:shape, :summary, :text, :parts, :limits, :sub_tickets],
+      for field <- [:shape, :summary, :text, :parts, :limits, :services, :sub_tickets],
           payload_field(before, field) != payload_field(now, field),
           do: Atom.to_string(field)
 

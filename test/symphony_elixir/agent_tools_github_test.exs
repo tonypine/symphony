@@ -8,6 +8,7 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Handoff
+  alias SymphonyElixir.Infrastructure.{Entity, Runner, Store}
   alias SymphonyElixir.RunStore
   alias SymphonyElixir.TestSupport.RerunRun
   alias SymphonyElixir.TicketPullRequest
@@ -1402,6 +1403,47 @@ defmodule SymphonyElixir.AgentTools.GitHubTest do
       assert job.annotations == ["failure Process completed with exit code 1."]
 
       assert GitHub.ci_log(context, %{"job_id" => "2"}, gh_runner: gh_runner) == {:error, {:job_not_in_repo, "2", "acme/symphony"}}
+    end
+
+    test "a job that ran on one of Symphony's runners says what it shared, how full its Docker disk got and that it failed for its runner" do
+      on_exit(fn -> :ok = RunStore.clear() end)
+
+      put_runner = fn fields ->
+        row = %{host_id: "hst_1", repository_id: "web", github: "acme/symphony", labels: ["symphony-linux"], state: "ended", lost: false}
+        runner = Entity.new(Runner, Map.merge(row, fields), DateTime.utc_now())
+        {:ok, _runner, []} = Store.write(fn -> with(:ok <- Store.insert(Runner, runner), do: {:ok, runner, []}) end)
+        runner.id
+      end
+
+      use = fn gigabytes -> %{"used_bytes" => round(gigabytes * 1_073_741_824), "size_bytes" => 8 * 1_073_741_824, "used_inodes" => 1, "inodes" => 9} end
+      disk = %{"name" => "docker", "start" => use.(4.1), "peak" => use.(5.5), "full" => false}
+
+      jobs = [
+        {put_runner.(%{disks: [disk]}), ~r/^One of Symphony's own Linux runners\. .* Docker daemon.* Its Docker disk held 4\.1 GB as the job started and 5\.5 of 8\.0 GB at most\.$/},
+        {put_runner.(%{disks: [%{disk | "peak" => use.(8), "full" => true}]}), ~r/The job's Docker disk was full: 8\.0 of 8\.0 GB\. The job failed for its runner, not for the repository's code\.$/},
+        {put_runner.(%{labels: ["self-hosted", "symphony-macos"]}), ~r/^One of Symphony's own macOS runners, in a VM .* the next finds\.$/},
+        {"GitHub Actions 7", nil},
+        {nil, nil}
+      ]
+
+      context = %{scoped_context(File.cwd!()) | command_security: %{origin_gh_repo: "acme/symphony"}}
+
+      for {name, said} <- jobs do
+        gh_runner = fn
+          ["api", "repos/acme/symphony/actions/jobs/1/logs"], _opts ->
+            {"No space left on device\n", 0}
+
+          ["api", "repos/acme/symphony/check-runs/1/annotations"], _opts ->
+            {"[]", 0}
+
+          ["api", _job], _opts ->
+            {Jason.encode!(%{"id" => 1, "run_id" => 9, "conclusion" => "failure", "runner_name" => name, "html_url" => "https://github.com/acme/symphony/actions/runs/9/job/1"}), 0}
+        end
+
+        assert {:ok, %{jobs: [job]}} = GitHub.ci_log(context, %{"job_id" => 1}, gh_runner: gh_runner)
+        refute Map.has_key?(job, :runner_name)
+        if said, do: assert(job.runner =~ said), else: refute(Map.has_key?(job, :runner))
+      end
     end
 
     test "refuses a call without a scope, a target or a boolean failed_only" do

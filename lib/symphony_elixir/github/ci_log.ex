@@ -58,6 +58,7 @@ defmodule SymphonyElixir.GitHub.CiLog do
           required(:name) => String.t() | nil,
           required(:conclusion) => String.t() | nil,
           required(:url) => String.t() | nil,
+          required(:runner_name) => String.t() | nil,
           required(:failed_steps) => [String.t()],
           required(:annotations) => [String.t()],
           required(:log) => String.t(),
@@ -335,7 +336,7 @@ defmodule SymphonyElixir.GitHub.CiLog do
          :ok <- in_repo(job["html_url"], repo, {:job_not_in_repo, job_id, repo.repo}) do
       {:ok,
        with_failed_steps(
-         %{job_id: job_id, name: job["name"], conclusion: upcase(job["conclusion"]), url: job["html_url"], steps: StepLog.steps(job["steps"])},
+         %{job_id: job_id, name: job["name"], conclusion: upcase(job["conclusion"]), url: job["html_url"], runner_name: job["runner_name"], steps: StepLog.steps(job["steps"])},
          id(job["run_id"]),
          job["run_attempt"]
        )}
@@ -344,7 +345,7 @@ defmodule SymphonyElixir.GitHub.CiLog do
 
   defp with_failed_steps(job, run_id, attempt) do
     job
-    |> Map.take([:job_id, :name, :conclusion, :url, :steps])
+    |> Map.take([:job_id, :name, :conclusion, :url, :runner_name, :steps])
     |> Map.merge(%{run_id: run_id, attempt: attempt, failed_steps: for(%{name: name} <- StepLog.failed(job.steps), is_binary(name), do: name)})
   end
 

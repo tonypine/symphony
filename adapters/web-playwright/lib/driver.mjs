@@ -737,6 +737,30 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       ),
     );
 
+  // Has the images that offer versions of themselves (`srcset`) pick theirs again, one frame after the other. Chromium
+  // takes a larger version than the one that fits when its memory cache holds it, so which one an image shows depends on
+  // what loaded before it, and one page's pictures differ from drawing to drawing. With the cache emptied before each frame
+  // picks, an image picks after the ones before it in its frame, whatever loaded first. A picture of the whole page has the
+  // images pick once more while it is taken: from the cache emptied again, they pick the same.
+  const pickImageVersionsAgain = async (window, tab) => {
+    const network = await window.newCDPSession(tab);
+    // Turning the cache off is what empties it.
+    const emptyMemoryCache = async () => {
+      for (const cacheDisabled of [true, false]) await network.send("Network.setCacheDisabled", { cacheDisabled });
+    };
+    const pickIn = async ({ frame }) => {
+      await emptyMemoryCache();
+      await answered(
+        frame.evaluate(() => {
+          for (const offer of document.querySelectorAll("img[srcset], source[srcset]")) offer.setAttribute("srcset", offer.getAttribute("srcset"));
+        }),
+      );
+      await imagesDrawnIn(frame, true);
+    };
+    for (const shown of await framesShown(tab)) await ofEach([shown], pickIn);
+    await emptyMemoryCache();
+  };
+
   // The part of a region the page has, counted from the window's corner as every frame is, and Playwright's shot
   // of it. One not whole in the window is taken of the whole page, which Playwright counts from the page's
   // corner and draws where it is: nothing is scrolled.
@@ -830,6 +854,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       await go(address, tab);
       await storyDrawn(tab, catalog, entry);
       await imagesDrawn(tab, true);
+      await pickImageVersionsAgain(window, tab);
       // An animation caught midway would be another picture at each drawing: one that ends is drawn ended, and one
       // that never does as it is before it starts.
       return { pictures: [await picture("catalog", { fullPage: true, animations: "disabled" }, tab)] };
