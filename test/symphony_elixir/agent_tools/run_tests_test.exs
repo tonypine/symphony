@@ -906,11 +906,12 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       assert {true, %{"passed" => 2, "ran_tests" => [%{"name" => "more"}], "tests_run" => ["more", "adds more"]}} = call(named(["more"], "web/a.test.js"), session)
     end
 
-    # MA-77, MA-129: the names were refused, and the runs ran the whole file.
+    # MA-77, MA-129, and MA-80 of a test a helper of another file declares: the names were refused, and the runs ran the
+    # whole file.
     test "a Vitest test runs alone by the name its reports give it, a title made as the tests run too", ctx do
       file = "web/rows.test.js"
       write!(ctx.workspace, file)
-      File.write!(Path.join(ctx.workspace, file), ~S|describe("rows", () => { it("adds", f); for (const s of all) it(`${s}: kept`, f) })|)
+      File.write!(Path.join(ctx.workspace, file), ~S|describe("rows", () => { it("adds", f); for (const s of all) it(`${s}: kept`, f); memoryTest("holds", f) })|)
       vitest = %{"name" => "web", "test_files" => ["web/*.test.js"], "run" => "npx vitest run {files}", "tool" => "vitest", "source" => "s"}
       test = self()
 
@@ -922,7 +923,9 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [vitest]}]}
       run = session(ctx, manifest: manifest, test_command_runner: runner)
 
-      for {name, title} <- [{"rows adds", "adds"}, {"rows calcadas: kept", "calcadas: kept"}, {"rows > calcadas: kept", "calcadas: kept"}] do
+      names = [{"rows adds", "adds"}, {"rows calcadas: kept", "calcadas: kept"}, {"rows > calcadas: kept", "calcadas: kept"}, {"rows > holds", "holds"}]
+
+      for {name, title} <- names do
         assert {true, _answer} = call(named([name], file), run)
         assert_received {:ran, command}
         assert command =~ "--testNamePattern=(?:^| )(?:#{title})$", command

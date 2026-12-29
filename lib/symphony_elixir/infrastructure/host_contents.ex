@@ -3,7 +3,7 @@ defmodule SymphonyElixir.Infrastructure.HostContents do
   What lives on a host VM, and so what a recreate of it erases for good (`erasure/2`): the containers and
   volumes its agent reports, whoever started them (`contents`, kept in the host's `last_report`), and the
   environments Symphony has on it. A ticket's sandbox is named apart: a recreate ends its run as lost, and
-  its ticket goes on.
+  its ticket goes on. A GitHub job's container, disks and caches hold nothing: the job runs again.
 
   Three answers, never a guess:
 
@@ -29,6 +29,8 @@ defmodule SymphonyElixir.Infrastructure.HostContents do
   # How old the agent's word on what lives on the host may be. A silent VM is restarted, then recreated,
   # within 10 minutes of its last report; past this, someone may have put something there since.
   @known_for_seconds 15 * 60
+  # What the agent names a GitHub job's container and its volumes by (`githubrunner/containers.go`).
+  @github_job_prefix "symphony-github-"
   # What a clock may be set back by without a time it gave earlier reading as one to come.
   @clock_seconds 60
 
@@ -76,7 +78,7 @@ defmodule SymphonyElixir.Infrastructure.HostContents do
 
     if is_integer(age) and age >= 0 and Enum.all?(projects, &project?/1) do
       read_at = now |> DateTime.add(-age) |> DateTime.to_iso8601()
-      %{"projects" => for(project <- projects, not connector?(project), do: Map.take(project, ~w(name containers volumes))), "read_at" => read_at}
+      %{"projects" => for(project <- projects, not connector?(project), not github_job?(project), do: Map.take(project, ~w(name containers volumes))), "read_at" => read_at}
     end
   end
 
@@ -84,6 +86,8 @@ defmodule SymphonyElixir.Infrastructure.HostContents do
 
   # Symphony's own connector to Cloudflare holds nothing: the host's manifest makes it again.
   defp connector?(project), do: project["name"] == Compose.edge_network() and project["volumes"] in [nil, []]
+
+  defp github_job?(project), do: String.starts_with?(project["name"], @github_job_prefix)
 
   defp project?(%{"name" => name, "containers" => containers} = project) when is_binary(name) and is_integer(containers) do
     volumes = Map.get(project, "volumes", [])

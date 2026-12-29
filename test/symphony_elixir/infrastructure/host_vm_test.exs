@@ -991,6 +991,9 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       # Symphony's own connector holds nothing a recreate would lose; a volume under its name would.
       assert read.(%{"projects" => [%{"name" => "a", "containers" => 1}, %{"name" => "symphony_edge", "containers" => 1}]}) == whole
       assert %{"projects" => [_kept]} = read.(%{"projects" => [%{"name" => "symphony_edge", "containers" => 0, "volumes" => ["v"]}]})
+      # Nor does a GitHub job: its container, and its disks and caches, are made again for the next one.
+      jobs = [%{"name" => "symphony-github-rnr_1", "containers" => 1}, %{"name" => "symphony-github-rnr_1-docker", "containers" => 0, "volumes" => ["symphony-github-rnr_1-docker"]}]
+      assert read.(%{"projects" => [%{"name" => "a", "containers" => 1} | jobs]}) == whole
       assert %{"read_at" => "2026-12-07T11:59:00Z"} = read.(%{"projects" => [], "age_seconds" => 60})
 
       for odd <- [

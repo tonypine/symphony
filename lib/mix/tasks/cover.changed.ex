@@ -29,7 +29,8 @@ defmodule Mix.Tasks.Cover.Changed do
   The changed files are those since the merge-base with `--base`, uncommitted and untracked ones
   included. Extra `TEST_FILES` run as well: pass them when the tests that cover a module don't name it.
   `mix.exs`'s `cover_changed` `covering_tests` maps a `lib/` file to the test files that always run
-  when it changes, for a file such as the config schema whose modules the tests reach without naming.
+  when it changes or a module of it is checked, for a file such as the config schema whose modules the
+  tests reach without naming.
   With no module to check (test files only, or ignored modules) the changed test files, the tests
   of the changed `lib/` files and the extra ones still run, without coverage.
 

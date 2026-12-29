@@ -4,7 +4,9 @@ defmodule SymphonyElixir.TestRunner.JavaScriptTests do
   `SymphonyElixir.TestRunner.Vitest`, `SymphonyElixir.TestRunner.Jest` and
   `SymphonyElixir.TestRunner.Playwright`: the calls of `test` and `it` (`test.only`, `it.each`), outside
   comments and strings. And tells whether a file declares a test by the name its runner prints
-  (`declares_test?/2`), the values of a parameterized test in place of its title's placeholders.
+  (`declares_test?/2`), the values of a parameterized test in place of its title's placeholders. A test a
+  helper declares (`memoryTest("title", ...)`, a function of another file that calls `it`) is not listed,
+  since nothing in the file says the call is one, but it is found by its name.
   """
 
   alias SymphonyElixir.ProjectFiles
@@ -20,7 +22,13 @@ defmodule SymphonyElixir.TestRunner.JavaScriptTests do
            ~S{//[^\n]*+|/\*.*?\*/|(?<call>(?<![.\w$])(?:test|it|describe|suite)(?:\.\w+)*(?:} <>
              @type_arguments <>
              ~S{?\s*(?:} <>
-             @parens <> "|" <> @parens_outside_strings <> ~S{|`[^`]*`))?\s*\(\s*(?<title>} <> @string <> ~S{|[^\s,()][^,()\n]*)\s*,)|} <> @string,
+             @parens <>
+             "|" <>
+             @parens_outside_strings <>
+             ~S{|`[^`]*`))?\s*\(\s*(?<title>} <>
+             @string <>
+             ~S{|[^\s,()][^,()\n]*)\s*,)|} <>
+             ~S{(?<helper>(?<![.\w$])[A-Za-z_$][\w$]*\s*\(\s*(?<named>} <> @string <> ~S{)\s*,)|} <> @string,
            "s"
          )
 
@@ -65,6 +73,7 @@ defmodule SymphonyElixir.TestRunner.JavaScriptTests do
   @doc """
   The test of the test file `source` that a runner prints as `name` (`declares_test?/2`), named by its title as `name`
   has it, the values of a parameterized one in place, so `pick/3` runs that one test; nil when the file declares none.
+  A title the file gives a helper is one too.
   """
   @spec declared_test(String.t(), String.t()) :: Adapter.test() | nil
   def declared_test(source, name) do
@@ -88,9 +97,10 @@ defmodule SymphonyElixir.TestRunner.JavaScriptTests do
     Enum.find_value(titles, fn {pattern, line} -> if Regex.match?(pattern, name), do: %{name: name, line: line} end)
   end
 
+  # The titles a helper is given come last: a test the file declares itself is the one a name names first.
   defp patterns_in(source) do
     {describes, tests} = source |> calls() |> Enum.split_with(fn {call, _title, _line} -> describe?(call) end)
-    {title_patterns(describes), title_patterns(tests)}
+    {title_patterns(describes), title_patterns(tests ++ calls(source, "helper", "named"))}
   end
 
   defp title_patterns(calls), do: for({call, title, line} <- calls, quoted?(title), pattern = title_pattern(call, title), do: {pattern, line})
@@ -120,11 +130,12 @@ defmodule SymphonyElixir.TestRunner.JavaScriptTests do
   defp describe?(call), do: Regex.match?(@describe_call, call)
   defp each?(call), do: Regex.match?(@each_call, call)
 
-  defp calls(source) do
+  defp calls(source, call_group \\ "call", title_group \\ "title") do
     for [{offset, length}] <- Regex.scan(@token, source, return: :index, capture: :first),
-        text = binary_part(source, offset, length),
-        %{"call" => call, "title" => title} when call != "" <- [Regex.named_captures(@token, text)],
-        do: {call, title, SourceCode.line(source, offset)}
+        captures = Regex.named_captures(@token, binary_part(source, offset, length)),
+        call = captures[call_group],
+        call != "",
+        do: {call, captures[title_group], SourceCode.line(source, offset)}
   end
 
   defp test(title, each?, line) do

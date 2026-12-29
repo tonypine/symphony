@@ -53,7 +53,7 @@ module. When the branch edits or deletes a test file, it also checks every modul
 deleted one, at the merge-base), since the file may have been their only coverage: the modules it
 checks are the ones CI's coverage report fails the change on. When the tests that cover a
 module don't name it, map its `lib/` file to them in `mix.exs`'s `cover_changed` `covering_tests`:
-they then run whenever the file changes, here and in a run's Changed tests step
+they then run whenever the file changes or one of its modules is checked, here and in a run's Changed tests step
 (`mix cover.changed <test files>` checks them once by hand). It cover-compiles only the modules it checks, so it costs no more
 than the same `mix test`. A test that failed runs first, alone, on the next run.
 

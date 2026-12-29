@@ -16,6 +16,9 @@ defmodule SymphonyElixir.MixProject do
         covering_tests: %{
           # What a template's error names is read in the workflow preview's tests.
           "lib/symphony_elixir/prompt_builder.ex" => ["test/symphony_elixir/groomed_prompts_test.exs", "test/symphony_elixir/workflow_preview_test.exs"],
+          # The commands they refuse and the files a stopped run reached are read through the test runner.
+          "lib/symphony_elixir/test_runner/jest.ex" => ["test/symphony_elixir/test_runner_test.exs", "test/symphony_elixir/test_runner/test_commands_test.exs"],
+          "lib/symphony_elixir/test_runner/vitest.ex" => ["test/symphony_elixir/test_runner_test.exs", "test/symphony_elixir/test_runner/test_commands_test.exs"],
           # The plan usage it answers is asked for by Claude Code's own usage read.
           "lib/symphony_elixir/open_router/stub.ex" => ["test/symphony_elixir/claude_code/usage_test.exs"],
           # The first prompt of a ticket Symphony holds no record of is built in the agent runner's workspace tests.
@@ -86,8 +89,12 @@ defmodule SymphonyElixir.MixProject do
           "lib/symphony_elixir/agent_tools/ticket_ledger.ex" => ["test/symphony_elixir/agent_tools/run_tests_test.exs"],
           # The map's findings are read when a run pushes its branch, which the GitHub tools' tests drive.
           "lib/symphony_elixir/repo_manifest.ex" => ["test/symphony_elixir/agent_tools_github_test.exs"],
-          # A host whose machine can't be sent its VM's size after a run ended is read through the run's report.
-          "lib/symphony_elixir/remote_runs/dispatcher.ex" => ["test/symphony_elixir/remote_runs/report_test.exs"],
+          # A host whose machine can't be sent its VM's size after a run ended is read through the run's report, and the
+          # manifest a ticket's run would go by through the services tool.
+          "lib/symphony_elixir/remote_runs/dispatcher.ex" => [
+            "test/symphony_elixir/remote_runs/report_test.exs",
+            "test/symphony_elixir/agent_tools/services_test.exs"
+          ],
           "lib/symphony_elixir/config/schema.ex" => [
             "test/symphony_elixir/agent_tools_linear_test.exs",
             "test/symphony_elixir/claude_code/app_server_test.exs",
