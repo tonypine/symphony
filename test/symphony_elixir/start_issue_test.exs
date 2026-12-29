@@ -80,7 +80,8 @@ defmodule SymphonyElixir.StartIssueTest do
       assert [{"run.started_by_person", %{by: "the Director", note: "unblock this one", run_id: ^run_id}}] =
                ticket_events(@repo, "start-1", "run.started_by_person")
 
-      assert [_run_started] = ticket_events(@repo, "start-1", "run.started")
+      # The run's task records its start once it took its place on a host.
+      eventually(fn -> match?([_run_started], ticket_events(@repo, "start-1", "run.started")) end)
       assert [] = ticket_events(@repo, "impl-1", "run.started_by_person")
 
       # The three queued tickets still wait: no slot is free.

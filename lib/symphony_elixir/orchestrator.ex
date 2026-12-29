@@ -1272,11 +1272,12 @@ defmodule SymphonyElixir.Orchestrator do
   defp release_unstarted_run(%State{} = state, issue_id),
     do: release_issue_claim(%{state | retry_attempts: Map.delete(state.retry_attempts, issue_id)}, issue_id)
 
-  # A run the Conductor's turn came before, and which that turn kept from starting: it left no
-  # record of a run (`spawn_allocated_agent_on_worker_host/3`), so none is completed. When the
+  # A run that records its own start, and which the Conductor's turn before it, or a host with no
+  # place left, kept from starting: it left no record of a run
+  # (`spawn_allocated_agent_on_worker_host/3`), so none is completed. When the
   # ticket's events cannot be read the run counts as started: completing one with no record writes
   # nothing, while one left out would read as running for good.
-  defp never_started?(issue_id, %{conductor_turn: true, run_id: run_id}) do
+  defp never_started?(issue_id, %{records_own_start: true, run_id: run_id}) do
     case RunStore.list_ticket_events(issue_id, types: ["run.started"]) do
       events when is_list(events) -> not Enum.any?(events, &(&1.payload[:run_id] == run_id))
       {:error, _reason} -> false
@@ -1316,13 +1317,24 @@ defmodule SymphonyElixir.Orchestrator do
   # a cycle runs at once and the ticket shows "Host refuses runs" (or goes to another host). A
   # dispatch that held in a race with the gate waits for the next poll, or for a run's end that
   # frees a slot, instead: a cycle now would read the same gate and dispatch the ticket into the
-  # same hold. A race for a host's last slot is routine (the gate does not count the dispatches on
-  # their way), so it counts towards no dispatch loop; a race where the gate and the dispatch read
-  # the clone, the manifest or the base differently does (`uncounted_exit?/1`).
+  # same hold. A host that filled up as the run was sent is routine, so it counts towards no dispatch
+  # loop; a race where the gate and the dispatch read the clone, the manifest or the base differently
+  # does (`uncounted_exit?/1`).
   defp cycle_after_host_hold(%State{} = state, {:start_refused, _host, _why}), do: request_cycle(state)
   defp cycle_after_host_hold(%State{} = state, _hold), do: state
 
+  # A run that found no place on a host never started (`take_host_place/4`): a cycle runs at once, whose
+  # gate reads what the run read and says what the ticket waits for.
   defp handle_host_held_agent_exit(%State{} = state, issue_id, running_entry, session_id, hold) do
+    if never_started?(issue_id, running_entry) do
+      Logger.info("No place on a host for the run of issue_id=#{issue_id}: #{HostHold.describe(hold)}; it never started")
+      state |> release_unstarted_run(issue_id) |> request_cycle()
+    else
+      complete_host_held_run(state, issue_id, running_entry, session_id, hold)
+    end
+  end
+
+  defp complete_host_held_run(%State{} = state, issue_id, running_entry, session_id, hold) do
     persist_run_completion(running_entry, "held", HostHold.describe(hold))
     Logger.info("Agent task for issue_id=#{issue_id} session_id=#{session_id} is held on its host: #{HostHold.describe(hold)}; no retry is scheduled")
 
@@ -5204,9 +5216,16 @@ defmodule SymphonyElixir.Orchestrator do
       gate = blocker_gate(issue, state, terminal_states) -> gate
       reason = instructions_hold_reason(repo_key, issue) -> open_gate(reason, :instructions_hold)
       reason = update_hold_reason(repo_key, issue, state.update_hold_cache) -> open_gate(reason, :update_hold)
-      hold = host_hold(repo_key, issue, terminal_states, state.base_commits, state.symphony_url) -> hold
+      hold = host_hold(repo_key, issue, state, terminal_states) -> hold_in_turn(hold, issue, state)
       true -> nil
     end
+  end
+
+  # Whether the hosts have room for a run matters once the ticket has its turn: one that needs a slot of
+  # its own while none is free waits for the slot, whatever room the hosts have now.
+  defp hold_in_turn({_reason, _rule, gate} = hold, %Issue{id: issue_id}, %State{} = state) do
+    waits_for_slot? = slot_cost(state, issue_id) == 1 and available_slots(state) == 0
+    if waits_for_slot? and HostHold.ends_by_itself?(gate), do: nil, else: hold
   end
 
   # A ticket whose run lives or waits on a host is not dispatched again
@@ -5214,14 +5233,20 @@ defmodule SymphonyElixir.Orchestrator do
   # manifest, a host of its kind and a free slot there (`SymphonyElixir.Dispatch.HostHold`), read at
   # the base commit the last poll read for its repository; none read yet is read there. Symphony's
   # address is the one the last poll read, never read here.
-  defp host_hold(repo_key, %Issue{} = issue, terminal_states, base_commits, symphony_url) do
-    base_commit = if Map.has_key?(base_commits, repo_key), do: [base_commit: Map.fetch!(base_commits, repo_key)], else: []
-    gate_options = [terminal_states: terminal_states, symphony_url: symphony_url] ++ base_commit
+  defp host_hold(repo_key, %Issue{} = issue, %State{} = state, terminal_states) do
+    gate_options = [terminal_states: terminal_states] ++ host_gate_reads(repo_key, state)
 
     case HostRunHold.reason(issue.id) || HostHold.reason(issue, repo_key, gate_options) do
       {reason, gate} -> open_gate(reason, gate)
       nil -> nil
     end
+  end
+
+  # What the last poll read for the hosts' gate: Symphony's address, and the repository's base commit
+  # when it read one.
+  defp host_gate_reads(repo_key, %State{base_commits: base_commits, symphony_url: symphony_url}) do
+    base_commit = if Map.has_key?(base_commits, repo_key), do: [base_commit: Map.fetch!(base_commits, repo_key)], else: []
+    [symphony_url: symphony_url] ++ base_commit
   end
 
   # A paused ticket waits for its pause to lift (`SymphonyElixir.Pauses`): stopped, held back by its
@@ -6417,6 +6442,7 @@ defmodule SymphonyElixir.Orchestrator do
     run_profile = run_profile_for_issue(state, issue, state.continuation_dispatch == issue.id)
     reviewer_run_profile = if run_profile.kind == :code_review and review_agent_enabled?(settings), do: Config.run(settings, :code_review)
     conductor = conductor_plan(state, issue, run_profile, repo_key, running_attrs)
+    own_start = own_start(conductor, run_profile, running_attrs)
     started_at = DateTime.utc_now()
 
     running_entry = fn pid, ref ->
@@ -6432,20 +6458,27 @@ defmodule SymphonyElixir.Orchestrator do
         started_at: started_at
       })
       |> Map.merge(running_attrs)
-      |> Map.put(:conductor_turn, conductor != nil)
+      |> Map.merge(own_start)
     end
 
     # The run as its ticket and the history show it from here on: after the Conductor's turn when one
-    # comes first, so a turn that keeps the run from starting leaves no run behind.
+    # comes first, and once it has its place on a host when it goes to one, so a run that either keeps
+    # from starting leaves none behind.
     record_started = fn pid ->
       persist_run_start(issue, running_entry.(pid, nil), attempt)
       record_dispatch(issue, repo_key, run_id, run_profile, running_attrs)
     end
 
+    start_run = fn ->
+      :ok = take_host_place(own_start, state, issue, %{repo_key: repo_key, run_id: run_id, kind: run_profile.kind})
+      record_own_start(own_start, record_started)
+    end
+
     case Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, fn ->
+           :ok = wait_until_watched()
            siblings = sibling_active_workspace_identifiers(state, issue.id, repo_key)
            conductor_opts = [worker_host: worker_host, active_workspace_identifiers: siblings]
-           :ok = conduct_before_run(conductor, issue, fn -> record_started.(self()) end, conductor_opts)
+           :ok = conduct_before_run(conductor, issue, start_run, conductor_opts)
 
            opts =
              [
@@ -6463,12 +6496,13 @@ defmodule SymphonyElixir.Orchestrator do
          end) do
       {:ok, pid} ->
         ref = Process.monitor(pid)
+        send(pid, :watched)
 
         Logger.info(
           "Dispatching issue to agent: #{issue_context(issue)} pid=#{inspect(pid)} attempt=#{inspect(attempt)} worker_host=#{worker_host || "local"} slot=#{@slot_label} #{run_profile_log_fields(run_profile)}#{trigger_comment_log_fields(issue, run_profile, repo_key)}"
         )
 
-        if is_nil(conductor), do: record_started.(pid)
+        if not own_start.records_own_start, do: record_started.(pid)
         state = delete_persisted_retry(state, issue.id, repo_key)
 
         state = clear_quality_gate_blocking_cache_entry(state, issue.id)
@@ -6567,6 +6601,25 @@ defmodule SymphonyElixir.Orchestrator do
   defp conductor_plan(%State{} = state, %Issue{} = issue, %{kind: kind}, repo_key, _running_attrs),
     do: Conductor.plan(issue, kind, repo_key, conductor_opts(state, issue))
 
+  # What the run's task does itself before the run starts: a ticket's run that goes to a host takes its
+  # place there (`take_host_place/4`), and such a run, or one after a Conductor's turn, records its start.
+  defp own_start(conductor, run_profile, running_attrs) do
+    takes_host_place? = run_profile.kind in RunKind.host_kinds() and Map.get(running_attrs, :run_kind) != :pr
+    %{takes_host_place: takes_host_place?, records_own_start: takes_host_place? or conductor != nil}
+  end
+
+  defp record_own_start(%{records_own_start: false}, _record_started), do: :ok
+
+  defp record_own_start(%{records_own_start: true}, record_started) do
+    record_started.(self())
+    :ok
+  end
+
+  # Only a task watched from before its first step tells why it ended: one no host has a place for ends at once.
+  defp wait_until_watched do
+    receive do: (:watched -> :ok)
+  end
+
   # The Conductor's turn runs in the run's task before its agent, and the run's `run.started` is
   # recorded once the turn is done, so the turn sits before the run on the timeline. A turn that asked
   # the person a question paused the ticket: the run ends here, before it starts, and the orchestrator
@@ -6576,17 +6629,31 @@ defmodule SymphonyElixir.Orchestrator do
   # run here too, with an end of its own (`held_exit/2`): no
   # continuation follows it, and a cycle dispatches the ticket again at once, as a first run.
   # `opts` say where the run's workspace is made, which Grooming reads.
-  defp conduct_before_run(nil, _issue, _record_started, _opts), do: :ok
+  defp conduct_before_run(nil, _issue, start_run, _opts), do: start_run.()
 
-  defp conduct_before_run(plan, issue, record_started, opts) do
+  defp conduct_before_run(plan, issue, start_run, opts) do
     case Conductor.run(plan, issue, opts) do
       :held -> exit(:normal)
       :again -> exit({:shutdown, :groom_again})
       {:wait, why} -> exit({:shutdown, {:conductor_wait, why}})
-      :ok -> record_started.()
+      :ok -> start_run.()
     end
+  end
 
-    :ok
+  # Reserves the run's place on a host for its task, which the run's dispatch then sends it to
+  # (`SymphonyElixir.RemoteRuns.Dispatcher.hold/2`), read as the gate read it. A GitHub job, or another
+  # ticket, may have taken the last one since the gate's read, and a retry passes no gate: the run ends
+  # here, before it starts.
+  defp take_host_place(%{takes_host_place: false}, _state, _issue, _run), do: :ok
+
+  defp take_host_place(_own_start, %State{} = state, %Issue{} = issue, %{repo_key: repo_key, run_id: run_id, kind: kind}) do
+    ticket = %{repo_key: repo_key, issue_id: issue.id, identifier: issue.identifier}
+    opts = [kind: kind, reserve_for: run_id] ++ host_gate_reads(repo_key, state)
+
+    case HostRun.dispatcher().hold(ticket, opts) do
+      nil -> :ok
+      hold -> exit({:shutdown, {:host_held, hold}})
+    end
   end
 
   # A QA or Code Review run that carried its ticket into Merging meets the `before_merge` junction,
@@ -6667,12 +6734,13 @@ defmodule SymphonyElixir.Orchestrator do
   # which the next run's `SymphonyElixir.WorkspaceSync` compares. A run a usage limit, an
   # unreachable model API, a CI wait or its ticket's hold stopped records `counted: false`, as its
   # dispatch outcome is dropped.
-  # A run the Conductor's turn came before records its start after the turn (`conduct_before_run/4`):
-  # one the turn's question held, or one stopped during the turn, never started, and records no end.
-  defp record_run_ended(repo_key, issue_id, run_id, %{conductor_turn: true} = running_entry, reason) do
+  # A run the Conductor's turn came before, or that takes a place on a host, records its start after it
+  # (`conduct_before_run/4`): one the turn's question held, one no host had a place for, or one stopped
+  # before that, never started, and records no end.
+  defp record_run_ended(repo_key, issue_id, run_id, %{records_own_start: true} = running_entry, reason) do
     if run_events(issue_id, "run.started", &(&1[:run_id] == run_id)) == [],
       do: :ok,
-      else: record_run_ended(repo_key, issue_id, run_id, Map.delete(running_entry, :conductor_turn), reason)
+      else: record_run_ended(repo_key, issue_id, run_id, Map.delete(running_entry, :records_own_start), reason)
   end
 
   defp record_run_ended(repo_key, issue_id, run_id, running_entry, reason) do
@@ -9022,7 +9090,7 @@ defmodule SymphonyElixir.Orchestrator do
         })
         |> Map.merge(kept_run_progress(record))
         |> Map.put(:host_run, %{host_id: kept.host_id, host_name: kept.host_name, setup: SetupSteps.view(kept.setup)})
-        |> Map.put(:conductor_turn, false)
+        |> Map.put(:records_own_start, false)
 
       state = state |> delete_persisted_retry(issue_id, repo_key) |> take_slot(issue, repo_key)
 
@@ -10798,6 +10866,7 @@ defmodule SymphonyElixir.Orchestrator do
           run_kind: Map.get(metadata, :run_kind) || Map.get(metadata.issue, :run_kind),
           run_profile: Map.get(metadata, :run_profile),
           reviewer_run_profile: Map.get(metadata, :reviewer_run_profile),
+          takes_host_place: Map.get(metadata, :takes_host_place, false),
           identifier: metadata.identifier,
           title: running_entry_title(metadata),
           state: metadata.issue.state,

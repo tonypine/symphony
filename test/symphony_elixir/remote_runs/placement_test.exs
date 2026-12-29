@@ -595,6 +595,22 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     send(first, :stop)
   end
 
+  test "a run that picks again keeps one place: its own last one, or the one it picks now" do
+    host = host!("one", "linux", 1, 0)
+    order = [{:linux, %{}}]
+    assert Placement.pick_in_order(@ticket, order, reserve_for: "run-a") == {:ok, host, :linux}
+    assert Placement.pick_in_order(@ticket, order, reserve_for: "run-a") == {:ok, host, :linux}
+    assert Places.reserved_on(host) == ["run-a"]
+    assert Placement.pick_in_order(%{@ticket | issue_id: "issue-2"}, order, reserve_for: "run-b") == {:error, :no_free_slot}
+
+    # The capability it turned out to need is on another host.
+    other = host!("emulator", "linux", 1, 0, %{"android-emulator" => "kvm"})
+    assert Placement.pick_in_order(@ticket, [{:linux, %{"android-emulator" => "kvm"}}], reserve_for: "run-a") == {:ok, other, :linux}
+    assert Places.reserved_on(host) == []
+    assert Places.reserved_on(other) == ["run-a"]
+    :ok = Places.release("run-a")
+  end
+
   test "a reservation goes with the dispatch that made it, and a run whose spec is kept holds the slot once" do
     host = host!("two", "linux", 2, 0)
     order = [{:linux, %{}}]

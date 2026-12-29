@@ -380,7 +380,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   (`base_commit/1`), so a gate read for every ticket of a poll runs no git of its own; nil is a base
   it could not read. Without it the base commit is read here. Option `subject`: the run's
   (`dispatch/3`), a ticket's by default. Option `kind`: the run's kind (`:implementation` by
-  default).
+  default). Option `reserve_for`: a run about to start, whose place is reserved for it, by the calling
+  process, until that process sends it (`dispatch/3`) or ends.
   """
   @spec hold(ticket(), keyword()) :: hold() | nil
   def hold(ticket, opts \\ []) do

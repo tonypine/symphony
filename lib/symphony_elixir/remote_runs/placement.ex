@@ -138,7 +138,8 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   host_name, reason}`, rather than send it a run it declines again. A host VM a person stopped takes no run either,
   however recently it reported; when it would have met an entry and no host does, `{:stopped, host_name, who}`.
   Options are `pick/3`'s, `requires` aside, and `reserve_for`, the run a dispatch picks for: the
-  host's slot is reserved for it, by the calling process, until `release/1` or the process ends.
+  host's slot is reserved for it, by the calling process, until `release/1` or the process ends. A run that picks again
+  (once to take a place before it starts, once as it is sent) gives up the place it reserved for the one it picks now.
   """
   @spec pick_in_order(ticket(), [placement_entry()], keyword()) :: {:ok, String.t(), host_kind()} | {:error, refusal()}
   def pick_in_order(ticket, [_ | _] = entries, opts \\ []) do
@@ -148,7 +149,11 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
 
       run_id ->
         sandbox = sandbox_of(ticket, run_id, opts)
-        exclusively(fn -> ticket |> choose_in_order(entries, opts) |> reserve(run_id, sandbox) end)
+
+        exclusively(fn ->
+          :ok = Places.release(run_id)
+          ticket |> choose_in_order(entries, opts) |> reserve(run_id, sandbox)
+        end)
     end
   end
 

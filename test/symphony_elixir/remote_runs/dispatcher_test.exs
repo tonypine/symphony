@@ -11,7 +11,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PathUnlock
   alias SymphonyElixir.PrWatch.Ingest
-  alias SymphonyElixir.RemoteRuns.{BasePush, Control, Dispatcher, GitEndpoint, Placement, Report}
+  alias SymphonyElixir.RemoteRuns.{BasePush, Control, Dispatcher, GitEndpoint, Placement, Places, Report}
   alias SymphonyElixir.RemoteRuns.{RunSpec, RunToken, SavedWork}
   alias SymphonyElixir.{RepoManifest, TicketEvents, WorkflowRenderHold, WorkflowSource, WorkflowStore}
 
@@ -72,6 +72,19 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   end
 
   describe "dispatch/3" do
+    test "a run that took its place before it started is sent to it, and holds one place" do
+      host_id = host!("linux", 1, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+
+      assert Dispatcher.hold(@ticket, reserve_for: "run-1") == nil
+      assert Places.reserved_on(host_id) == ["run-1"]
+      assert Dispatcher.hold(%{@ticket | issue_id: "issue-other"}, reserve_for: "run-2") == :no_free_slot
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert_receive {CommandStream, :command, %{type: "run.start", run_id: "run-1"}}
+      assert Places.reserved_on(host_id) == []
+    end
+
     test "places the run, keeps its spec, mints its token, records the host and sends run.start", %{base_commit: base_commit, clone: clone} do
       host_id = host!("linux", 2, 0)
       {:ok, _pending} = CommandStream.connect(host_id, nil)

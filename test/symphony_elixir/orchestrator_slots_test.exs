@@ -274,6 +274,47 @@ defmodule SymphonyElixir.OrchestratorSlotsTest do
       assert Enum.sort(Map.keys(Orchestrator.dispatch_chosen_issues_for_test([next, waiting], start).slot_holders)) == ["u", "w"]
     end
 
+    test "with no slot free, the tickets in line wait for their turn, whatever room the hosts have", ctx do
+      write_slots_workflow!(ctx, max_concurrent_agents: 1)
+      SymphonyElixir.HostDispatchDouble.install()
+      working = recorded(issue("w", "MT-W", "In Progress"))
+      next = recorded(issue("n", "MT-N", "Todo"))
+      tracked([next])
+      start = orchestrator_state(1) |> holding(working) |> run(working)
+
+      SymphonyElixir.HostDispatchDouble.hold_for(:no_free_slot)
+      full = Orchestrator.dispatch_chosen_issues_for_test([next], start)
+      assert %{reason: "work slots full"} = full.slot_waiting["n"]
+      assert full.dispatch_skipped == %{}
+      %{dispatch_order: %{entries: [entry]}} = Orchestrator.put_dispatch_order_for_test(start, [next])
+      assert %{outcome: :waits, wait: "work slots full"} = entry
+
+      # What needs someone is said at once.
+      SymphonyElixir.HostDispatchDouble.hold_for(:no_clone)
+      assert %{gate: :no_clone} = Orchestrator.dispatch_chosen_issues_for_test([next], start).dispatch_skipped["n"]
+    end
+
+    test "a run whose place went to other work since the gate is not recorded, and the next with a place is its first", ctx do
+      write_slots_workflow!(ctx, max_concurrent_agents: 1)
+      SymphonyElixir.HostDispatchDouble.install()
+      next = recorded(issue("n", "MT-N", "In Progress"))
+      tracked([next])
+      dispatch = fn -> Orchestrator.dispatch_chosen_issues_for_test([next], orchestrator_state(1)).running["n"] end
+      started = fn -> for event <- RunStore.list_ticket_events("n", types: ["run.started"]), do: event.payload.run_number end
+
+      SymphonyElixir.HostDispatchDouble.lose_place_for(:no_free_slot)
+      %{ref: ref, records_own_start: true} = dispatch.()
+      assert_receive {:DOWN, ^ref, :process, _pid, {:shutdown, {:host_held, :no_free_slot}}}, 5_000
+      assert started.() == []
+      assert RunStore.list_runs("default", :all) == []
+      refute_received {:host_dispatched, _run_id, _ticket, _kind, _opts}
+
+      SymphonyElixir.HostDispatchDouble.lose_place_for(nil)
+      %{run_id: run_id} = dispatch.()
+      assert_receive {:host_dispatched, ^run_id, _ticket, _kind, _opts}, 5_000
+      assert started.() == [1]
+    end
+
     test "a ticket whose Linear issue has an open blocker link dispatches, and a reason the retired hold left holds it no longer (TP-1628)", ctx do
       write_slots_workflow!(ctx, max_concurrent_agents: 1)
 

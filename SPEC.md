@@ -5845,6 +5845,12 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   Claude Code login of the machine. Storing a token (Connect Claude, `SYMPHONY_CLAUDE_TOKEN`) ends
   every hold on Anthropic for a refused sign-in at once, with its pause reason and question, and
   the runs it held dispatch: no probe run is waited for.
+- A ticket's run MUST take its place on a host before it starts: one no host has a place for then (a GitHub job took the
+  last one since the dispatch gate read it, or a retry came due with every host full) never started. It records no run, counts in no
+  run number and toward no dispatch loop, and the ticket waits, with what it waits for as its status, until a pass finds it a place.
+  The place is the run's until it is sent, and goes when its task ends first.
+- What room the hosts have is read for a ticket whose turn it is: one that needs a free slot while none is left waits for the slot,
+  and its status MUST say that, not that the hosts are full.
 - While a ticket's run has a live spec on a host, or its run's end waits on an outside event
   (`run.awaiting` whose `ends_on` is `github` or `linear`), the ticket is never dispatched again.
   The status reads "Working on a host" or "Waiting on GitHub". A wait only the ticket's next run
