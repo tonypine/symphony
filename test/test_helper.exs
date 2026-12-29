@@ -87,6 +87,10 @@ Application.put_env(:symphony_elixir, :agent_caches,
   host_elixir_make_cache: Path.join(agent_cache_dir, "host-elixir-make")
 )
 
+# Agents launched in tests name no list of certificate authorities, on macOS as on Linux; a test
+# that is about it gives its own.
+Application.put_env(:symphony_elixir, :agent_root_certificates, list_command: nil)
+
 # Verification dev servers in tests start through a stand-in for `sandbox-exec` that drops the
 # profile and runs the command, so they also start on Linux and inside the agent sandbox, where
 # Seatbelt can't nest. The `:seatbelt` tests use the real one, and only run where it works; the

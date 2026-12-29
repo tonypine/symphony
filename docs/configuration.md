@@ -837,6 +837,11 @@ execution:
   Symphony only writes plain directories in the folder, never through a link, and when the folder
   itself is not a plain directory the run gets neither the env nor the write access. Hooks and SSH
   workers keep their own env.
+  On macOS a local agent also starts with `SSL_CERT_FILE` naming every certificate authority macOS
+  trusts, unless Symphony's own environment names a file: `/etc/ssl/cert.pem` lacks some, and a
+  sandbox can't ask the system for the rest, so its `curl` would refuse sites whose certificate is
+  good. Symphony keeps the file beside that folder, in
+  `~/Library/Caches/symphony/root-certificates.pem`, which no agent may write.
   A local agent's shell also has a `python3` of its own, the version a host's sandbox has, first on
   its PATH. Symphony downloads it before the first session that has a shell, checks it and keeps it
   beside that folder, in `~/Library/Caches/symphony/tools`, which no agent may write. Hooks, SSH workers and
