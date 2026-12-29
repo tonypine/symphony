@@ -38,14 +38,20 @@ defmodule SymphonyElixir.HostDispatchDouble do
   @doc "Holds the next runs back for `reason` (`SymphonyElixir.RemoteRuns.Dispatcher.hold/2`'s); nil lets them go."
   def hold_for(reason), do: update(:hold, reason)
 
+  @doc "Holds the next runs back for `reason` as each takes its place, after the gate let it go: a GitHub job took the last one between the two."
+  def lose_place_for(reason), do: update(:place_lost, reason)
+
   @doc """
   As `SymphonyElixir.RemoteRuns.Dispatcher.hold/2`: every run can go, unless `hold_for/1` said
-  otherwise or, as the Dispatcher's gate, the `symphony_url` it is given is an `http://` one.
+  otherwise (or `lose_place_for/1`, of a run that takes its place) or, as the Dispatcher's gate, the
+  `symphony_url` it is given is an `http://` one.
   """
   def hold(_ticket, opts) do
+    config = Application.fetch_env!(:symphony_elixir, @key)
+
     case Keyword.get(opts, :symphony_url) do
       "http://" <> _rest = url -> {:symphony_not_https, String.replace_suffix(url, "/agent", "")}
-      _https_or_none -> Map.get(Application.fetch_env!(:symphony_elixir, @key), :hold)
+      _https_or_none -> Map.get(config, :hold) || if(opts[:reserve_for], do: Map.get(config, :place_lost))
     end
   end
 

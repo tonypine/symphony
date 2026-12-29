@@ -240,7 +240,7 @@ defmodule SymphonyElixir.Situation do
     silent_hosts = silent_hosts(snapshot)
 
     %{
-      running: by_issue(snapshot, :running, &(&1 |> Map.take([:run_kind, :started_at, :step]) |> put_setting_up(&1) |> put_silent_host(&1, silent_hosts))),
+      running: by_issue(snapshot, :running, &(&1 |> Map.take([:run_kind, :started_at, :step, :takes_host_place]) |> put_setting_up(&1) |> put_silent_host(&1, silent_hosts))),
       retrying: by_issue(snapshot, :retrying, &retry_facts(&1, now)),
       slot_waiting: by_issue(snapshot, :slot_waiting, &Map.take(&1, [:since, :reason, :ci_wait])),
       skipped: by_issue(snapshot, :dispatch_skipped, &Map.take(&1, [:since, :reason, :rule, :gate, :provider, :reserve, :cause, :error, :sign_in_since])),
@@ -518,11 +518,18 @@ defmodule SymphonyElixir.Situation do
   """
   @spec compute(TicketState.t(), [Event.t()], live_facts(), tickets()) :: t()
   def compute(record, events, live, tickets \\ []) do
-    ctx = context(record, events, live, tickets)
+    ctx = context(record, events, drop_unstarted_run(live, record.issue_id, events), tickets)
 
     (Enum.find(@kinds, &holds?(&1, ctx)) || :nothing)
     |> situation(ctx)
     |> finish(ctx)
+  end
+
+  # A run that takes its place on a host before it starts is not under way until its start is recorded:
+  # the ticket still waits for its next run. A Conductor turn before it is a run of its own.
+  defp drop_unstarted_run(live, issue_id, events) do
+    takes_place? = match?(%{^issue_id => %{takes_host_place: true}}, live.running)
+    if takes_place? and is_nil(open_run(events)), do: %{live | running: Map.delete(live.running, issue_id)}, else: live
   end
 
   @doc """

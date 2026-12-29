@@ -1651,6 +1651,14 @@ defmodule SymphonyElixir.SituationTest do
       assert %{word: "Setting up sandbox"} = compute(record(), [], running)
     end
 
+    test "a run that takes its place on a host is under way once its start is recorded, not before" do
+      running = live(%{running: %{@id => %{run_kind: "implementation", started_at: @at, takes_host_place: true}}})
+      refute compute(record(), [], running).kind == "working"
+
+      started = event("run.started", %{run_id: "run-4", run_kind: "implementation", run_number: 1})
+      assert %{kind: "working", run: %{id: "run-4", number: 1}} = compute(record(), [started], running)
+    end
+
     test "a run whose host stopped reporting waits for it, by its name, since it last reported" do
       host = %{name: "symphony-host (living-room-pc)", last_reported_at: @at}
       running = live(%{running: %{@id => %{run_kind: "implementation", started_at: @at, silent_host: host}}})
@@ -1801,6 +1809,8 @@ defmodule SymphonyElixir.SituationTest do
       facts = Situation.live_facts(snapshot, @at)
 
       assert facts.running == %{"a" => %{run_kind: "qa", started_at: @at, step: nil}}
+      placing = %{snapshot | running: [%{issue_id: "p", run_kind: "qa", started_at: @at, takes_host_place: true}]}
+      assert Situation.live_facts(placing, @at).running["p"].takes_host_place
 
       setting_up = %{issue_id: "s", run_kind: "implementation", started_at: @at, host_run: %{setup: %{phase: "setting_up"}}}
       facts_setting_up = Situation.live_facts(%{snapshot | running: [setting_up]}, @at)

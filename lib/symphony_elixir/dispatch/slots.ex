@@ -53,7 +53,7 @@ defmodule SymphonyElixir.Dispatch.Slots do
     stored dependency or on its sub-tickets (`waits_in_slot?/1`), takes the free slot with no run and
     waits there; its run starts once the wait is over. A ticket held only until its hosts have room
     (`SymphonyElixir.Dispatch.HostHold.ends_by_itself?/1`) is still the first: one below it that
-    waits takes no slot. A ticket that has not started does so on a
+    waits takes no slot. With no slot free, a ticket that needs one waits for it, not for the hosts. A ticket that has not started does so on a
     dependency only when that dependency runs on a slot of its own or is done and waits for its
     release: one that waits on a dependency that needs a slot takes none, so the dependency, its
     own or a sibling under the same epic, goes first through that slot (TP-1635). With nothing
