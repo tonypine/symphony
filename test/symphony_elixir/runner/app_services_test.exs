@@ -62,7 +62,7 @@ defmodule SymphonyElixir.Runner.AppServicesTest do
     }
 
     assert AppServices.needed(manifest) == [
-             %{name: "postgres", image: "postgres:16", env: %{"POSTGRES_HOST_AUTH_METHOD" => "trust"}, port: 5432},
+             %{name: "postgres", image: "postgres:16", env: %{"POSTGRES_HOST_AUTH_METHOD" => "trust", "POSTGRES_DB" => "tests"}, port: 5432},
              %{name: "redis", image: "redis:latest", env: %{}, port: 6379},
              %{name: "mongodb", image: "mongo:7", env: %{}, port: 27_017},
              %{name: "search", image: "acme/search:latest", env: %{}, port: 7700}
@@ -96,7 +96,7 @@ defmodule SymphonyElixir.Runner.AppServicesTest do
     }
 
     assert AppServices.declared(manifest) == [
-             %{name: "postgres", image: "postgres:16", env: %{"POSTGRES_HOST_AUTH_METHOD" => "trust"}, port: 5432},
+             %{name: "postgres", image: "postgres:16", env: %{"POSTGRES_HOST_AUTH_METHOD" => "trust", "POSTGRES_DB" => "tests"}, port: 5432},
              %{name: "redis", image: "redis:latest", env: %{}, port: 6379},
              %{name: "search", image: "acme/search:latest", env: %{}, port: 7700}
            ]
@@ -163,6 +163,29 @@ defmodule SymphonyElixir.Runner.AppServicesTest do
     assert AppServices.address(%{name: "spicedb", image: "authzed/spicedb:latest", env: %{}}) == "spicedb"
   end
 
+  test "the tests have their own place on a server that has places, made as it starts, and share one that has none" do
+    named = fn name, options -> name |> AppServices.named(options) |> elem(1) end
+    env = fn name -> name |> named.(%{}) |> AppServices.connection_env(:tests) end
+
+    assert env.("postgres") == %{"DATABASE_URL" => "postgres://postgres@postgres:5432/tests"}
+    assert env.("mysql") == %{"DATABASE_URL" => "mysql://root@mysql:3306/tests"}
+    assert env.("mariadb") == %{"DATABASE_URL" => "mysql://root@mariadb:3306/tests"}
+    assert env.("redis") == %{"REDIS_URL" => "redis://redis:6379/1"}
+    assert env.("valkey") == %{"REDIS_URL" => "redis://valkey:6379/1"}
+    assert env.("mongodb") == %{"MONGODB_URL" => "mongodb://mongodb:27017/tests"}
+    assert env.("rabbitmq") == %{"AMQP_URL" => "amqp://rabbitmq:5672"}
+
+    # The database is one the server makes at its start: the one it was told to, else the one it always has.
+    for {name, variable} <- [{"postgres", "POSTGRES_DB"}, {"mysql", "MYSQL_DATABASE"}, {"mariadb", "MARIADB_DATABASE"}] do
+      assert named.(name, %{}).env[variable] == "tests"
+      assert %{"DATABASE_URL" => url} = name |> named.(%{"env" => %{variable => "own"}}) |> AppServices.connection_env(:tests)
+      assert String.ends_with?(url, "/own")
+    end
+
+    bare = %{name: "postgres", image: "postgres:16", env: %{}, port: 5432}
+    assert AppServices.connection_env(bare, :tests) == AppServices.connection_env(bare)
+  end
+
   describe "file-storage" do
     setup context do
       {:ok, file_storage} = AppServices.named("file-storage")
@@ -190,23 +213,29 @@ defmodule SymphonyElixir.Runner.AppServicesTest do
                "FILE_STORAGE_SECRET_ACCESS_KEY_FILE" => "/tmp/symphony-file-storage/file_storage_secret_access_key"
              }
 
+      assert AppServices.connection_env(file_storage, :tests) == %{AppServices.connection_env(file_storage) | "FILE_STORAGE_BUCKET" => "tests"}
+
       # Another image that happens to have the name is its own.
       assert {:ok, other} = AppServices.named("acme/file-storage:1")
       assert {other.name, AppServices.connection_env(other)} == {"file-storage", %{}}
     end
 
-    test "has its keys' files and its bucket once started, and starting it again changes nothing", context do
+    test "has its keys' files, the app's bucket and the tests' once started, and starting it again changes nothing", context do
       %{file_storage: %{env: env} = file_storage, key_folder: key_folder, options: options, socket: socket} = context
       test = self()
 
       Req.Test.stub(__MODULE__, fn connection ->
         send(test, {:bucket, connection.method, Plug.Conn.request_url(connection), Plug.Conn.get_req_header(connection, "authorization")})
-        if Process.put(:bucket_made, true), do: connection |> Plug.Conn.put_status(409) |> Req.Test.text("<Code>BucketAlreadyOwnedByYou</Code>"), else: Req.Test.text(connection, "")
+
+        if Process.put({:made, connection.request_path}, true),
+          do: connection |> Plug.Conn.put_status(409) |> Req.Test.text("<Code>BucketAlreadyOwnedByYou</Code>"),
+          else: Req.Test.text(connection, "")
       end)
 
       serve(socket, [@started, @started])
       assert AppServices.start(socket, [file_storage], "run-1", options) == :ok
       assert_received {:bucket, "PUT", "http://file-storage:7070/files", [authorization]}
+      assert_received {:bucket, "PUT", "http://file-storage:7070/tests", [_authorization]}
       assert authorization =~ "Credential=#{env["ROOT_ACCESS_KEY_ID"]}/"
       assert authorization =~ "/us-east-1/s3/aws4_request"
       assert File.read!(Path.join(key_folder, "file_storage_access_key_id")) == env["ROOT_ACCESS_KEY_ID"]

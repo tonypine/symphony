@@ -3056,7 +3056,18 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
         assert %{"services" => [%{"service" => "redis", "image" => "redis:7", "declared" => true, "running" => false}]} = Jason.decode!(call.("services", %{})["output"])
         started = Jason.decode!(call.("start_service", %{"service" => "redis"})["output"])
-        assert started == %{"service" => "redis", "image" => "redis:7", "declared" => true, "running" => true, "host" => "redis", "port" => 6379, "env" => %{"REDIS_URL" => "redis://redis:6379"}}
+
+        assert started == %{
+                 "service" => "redis",
+                 "image" => "redis:7",
+                 "declared" => true,
+                 "running" => true,
+                 "host" => "redis",
+                 "port" => 6379,
+                 "env" => %{"REDIS_URL" => "redis://redis:6379"},
+                 "tests_env" => %{"REDIS_URL" => "redis://redis:6379/1"}
+               }
+
         assert Jason.decode!(call.("services", %{"service" => "redis"})["output"]) == started
         # The agent's shell has the variables from its next command.
         assert %{"REDIS_URL" => "redis://redis:6379"} = Runtimes.variables(home)
@@ -3117,7 +3128,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert %{"ran" => false, "failures" => [], "errors" => [%{"reason" => reason}]} = Jason.decode!(answer)
     assert reason =~ "the service nosuch, which these tests need, did not start, so none of them ran: This run's host starts no service containers"
 
-    database = "postgres://postgres@postgres:5432/postgres"
+    database = "postgres://postgres@postgres:5432/tests"
     assert File.read!(Path.join(context.root, "ran")) == "before #{database}\nsite #{database}\n"
     assert_received {:services_added, ^socket, [%{name: "nosuch"}], "run-1"}
     assert_received {:services_added, ^socket, [%{name: "postgres", image: "postgres:17"}], "run-1"}

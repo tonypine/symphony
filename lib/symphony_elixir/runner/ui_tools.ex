@@ -287,7 +287,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   `secrets` (the run's secret reader), `toolchain`, `head_tree` (the workspace's HEAD tree, git by
   default), `on_crash` (told a tool whose own code failed: its name, the reference its answer gives and the error), `built` (the `run` lines of the `app.builds` already made in the workspace from that tree, none by default: they are not made again), `call_timeout_ms`, `catalog_draw_timeout_ms` (`{base, per_entry}`: how long a draw of a list may take), `wait_poll_ms`, `window_wait_ms`, `redraw_wait_ms` (how long an app has to draw a switched appearance), `place_shown_ms` (how long a place's proof has to show), `app_options` (more options for
   `AppEnvironment.start/2`), `service_env` (the connection variables of the services the run
-  started, `SymphonyElixir.Runner.AppServices.connection_env/1`: every app command gets them),
+  started, `SymphonyElixir.Runner.AppServices.connection_env/2`: every app command gets them),
   `services_faults` (why each of the run's services the host could not start did not, by its name on the
   network; none by default), `start_services` (given the pass's manifest and the
   name of the product whose app environment is about to start, it starts the services they need that do not
