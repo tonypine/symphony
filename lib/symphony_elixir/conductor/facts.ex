@@ -26,8 +26,9 @@ defmodule SymphonyElixir.Conductor.Facts do
       this ticket (`class_count`);
     * `verdicts`: the newest verdicts;
     * `failed_runs` (at `after_run_failed` only): the runs that failed in a row up to the last one,
-      oldest first (the newest 5), each with its `exit`, the `error` its host or its runner gave and
-      the `failed_setup_step` (its name and error) when it failed before its agent started;
+      oldest first (the newest 5), each with its `exit`, the `error` its host or its runner gave,
+      the `work` it left in the ticket's workspace and the `failed_setup_step` (its name and error)
+      when it failed before its agent started;
     * `qa_passes` (at `after_qa_blocked` only): the ticket's QA verdicts, oldest first, each with
       its outcome, head and reason, whether it was a block on CI, and the steps of its pass that
       ended blocked: a stepped pass's step answers (`status`, `expected`, `actual`) and the steps
@@ -1381,6 +1382,7 @@ defmodule SymphonyElixir.Conductor.Facts do
 
   defp failed_run(ended, events) do
     run_id = payload(ended, :run_id)
+    finished = newest_of_run(events, "run.finished", run_id, fn _finished -> true end)
 
     %{
       event_id: ended.id,
@@ -1389,7 +1391,8 @@ defmodule SymphonyElixir.Conductor.Facts do
       ended_at: iso8601(ended.at),
       exit: payload(ended, :exit),
       duration_ms: payload(ended, :duration_ms),
-      error: events |> newest_of_run("run.finished", run_id, fn _finished -> true end) |> error_text(),
+      error: error_text(finished),
+      work: finished && payload(finished, :workspace),
       failed_setup_step: failed_setup_step(events, run_id)
     }
     |> drop_nil()

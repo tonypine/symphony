@@ -3517,8 +3517,8 @@ exactly as before.
 **After a failed run** (`after_run_failed`). Every ticket run that fails, of any kind and wherever it
 fails (its host declined it, a setup step failed, the agent crashed, went silent or repeated a
 failing tool, the verification server never started), is read by the Conductor before another run
-starts. Its facts add `failed_runs`: the runs that failed in a row, each with its error and the setup
-step it failed in. The next run starts when the turn lets it; a turn that asks the person, files a
+starts. Its facts add `failed_runs`: the runs that failed in a row, each with its error, the work it left
+in the ticket's workspace and the setup step it failed in. The next run starts when the turn lets it; a turn that asks the person, files a
 ticket that blocks this one or moves the ticket keeps it from starting. While no provider can take the turn, or Symphony is about to restart, the next run
 waits with it. The person is asked, with the failed run's error, when the turn failed or timed out
 twice, when what it decided could not be carried out (a fix ticket it may not file, a refused move),

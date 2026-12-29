@@ -114,7 +114,10 @@ inconclusive. Your job is to get this ticket a real QA result without the person
 
 At `after_run_failed`, the ticket's last run failed, and no other run starts before you answer.
 - Read why: `failed_runs` holds each run that failed in a row, with the `error` it ended with and the
-  `failed_setup_step` when it failed before its agent started. Name the cause in your own words, from
+  `failed_setup_step` when it failed before its agent started. Its `work` is what the run left: the
+  branch's `head`, how many commits are not on GitHub yet (`unpushed_commits`) and whether every file
+  is committed (`clean`). The next run goes on from it: nothing of it is lost, so never ask for it again.
+  Name the cause in your own words, from
   the error and, when it points at the repository (its manifest, a script, a test), from the code.
 - Another run of the same kind starts once you answer, unless you hold the ticket. Let it start only
   when the next try can end differently: the cause passes by itself (a network error, a service that

@@ -43,7 +43,13 @@ defmodule SymphonyElixir.ErrorSentenceTest do
     end
 
     test "the runner's own ends" do
-      assert ErrorSentence.describe({:host_run_ended, "failed", "step tests failed"}, @host) == "The run failed on symphony-host."
+      assert ErrorSentence.describe({:host_run_ended, "failed", "The agent's turn failed: command timeout"}, @host) ==
+               "The run failed on symphony-host. The agent's turn failed: command timeout."
+
+      assert ErrorSentence.describe({:host_run_ended, "failed", "npm error code E401\n`npm ci` exited with status 1\n"}, @host) ==
+               "The run failed on symphony-host. `npm ci` exited with status 1."
+
+      assert ErrorSentence.describe({:host_run_ended, "failed", " "}, @host) == "The run failed on symphony-host."
       assert ErrorSentence.describe({:host_run_ended, "cancelled", nil}, @host) == "The run on symphony-host was cancelled."
       assert ErrorSentence.describe({:host_run_ended, "stopped", nil}, @host) == "The run on symphony-host was stopped."
       assert ErrorSentence.describe({:host_run_ended, nil, nil}, @host) == "The run on symphony-host ended without passing."
