@@ -8,7 +8,8 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   that host has a free place for it, the ticket's own aside (`Places.free_for/3`). When it has none,
   the run goes to another host of the same system only if the work Symphony keeps saved for that
   system (`SymphonyElixir.RemoteRuns.SavedWork`: the other host puts it back) is the save of the
-  latest run that went into that sandbox (`runs_on/2`). Otherwise the sandbox holds work no save
+  latest run that worked in that sandbox (`runs_on/2`; a QA run changes nothing there, and saves
+  nothing), or when only QA runs went into it. Otherwise the sandbox holds work no save
   has, and the run waits for a place on that host, which the refusal names (`{:last_host_full,
   name}`): a save older than the sandbox is never what a run goes on from. A full host that no longer
   lists the sandbox, in a report that came after the last run there ended, holds nothing to wait for:
@@ -270,18 +271,29 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
 
   defp without(capable_by_entry, host), do: for({kind, hosts} <- capable_by_entry, do: {kind, Enum.reject(hosts, &(&1.id == host.id))})
 
-  # Whether the save Symphony keeps for the system is the one the latest run in the ticket's sandbox on `host` made:
-  # an older save would take the ticket back to before what that sandbox holds.
+  # Whether the save Symphony keeps for the system is the one the latest run that worked in the ticket's sandbox on
+  # `host` made: an older save would take the ticket back to before what that sandbox holds. A QA run leaves its clone
+  # as it was and saves nothing, so a sandbox only QA ran in holds no work.
   defp latest_work_saved?(%{repo_key: repo_key, issue_id: issue_id}, host, host_kind, events) when is_binary(repo_key) do
     kind = to_string(host_kind)
 
     case SavedWork.latest(repo_key, issue_id) do
-      %{"host_kind" => ^kind, "run_id" => saved_by} when is_binary(saved_by) -> List.first(runs_on(events, host.id)) == saved_by
-      _none_or_another_system -> false
+      %{"host_kind" => ^kind, "run_id" => saved_by} when is_binary(saved_by) ->
+        case events |> Enum.reject(&qa_dispatch?/1) |> runs_on(host.id) do
+          [latest | _earlier] -> latest == saved_by
+          # Events that can't be read say nothing of the sandbox.
+          [] -> events != []
+        end
+
+      _none_or_another_system ->
+        false
     end
   end
 
   defp latest_work_saved?(_ticket, _host, _host_kind, _events), do: false
+
+  defp qa_dispatch?(%{type: "run.dispatched", payload: payload}), do: field(payload, :kind) in [:qa, "qa"]
+  defp qa_dispatch?(_event), do: false
 
   @doc """
   The runs of a ticket that went into its sandbox on host `host_id`, newest first, from the ticket's `events` in the

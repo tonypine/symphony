@@ -57,6 +57,24 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
       assert Placement.pick_in_order(@ticket, ctx.order) == {:ok, ctx.roomy, :linux}
     end
 
+    test "goes on another VM after a QA run in that sandbox, which leaves no work of its own to save", ctx do
+      dispatched!(@ticket, "run-0", ctx.full)
+      dispatched!(@ticket, "qa-1", ctx.full, "qa")
+      # The work of the run before QA has no save: it is still in that sandbox alone.
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:error, {:last_host_full, "linux-1"}}
+
+      saved!(ctx.saved_work_root, "run-0", "linux")
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:ok, ctx.roomy, :linux}
+    end
+
+    test "does not wait for a host where only its QA ran, its work being saved from another", ctx do
+      dispatched!(@ticket, "run-0", ctx.roomy)
+      saved!(ctx.saved_work_root, "run-0", "linux")
+      dispatched!(@ticket, "qa-1", ctx.full, "qa")
+
+      assert Placement.pick_in_order(@ticket, ctx.order) == {:ok, ctx.roomy, :linux}
+    end
+
     test "is placed like a ticket with no sandbox once that host no longer lists it, in a report later than its last run's end", ctx do
       dispatched!(@ticket, "run-0", ctx.full)
       going = for other <- ["other-1", "other-2"], do: %{run_id: "#{other}-10-1", starting: false, runner_gone: false}
@@ -888,7 +906,7 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     {:ok, _host, []} = Store.write(fn -> with {:ok, host} <- Store.update(Host, host_id, fields, DateTime.utc_now()), do: {:ok, host, []} end)
   end
 
-  defp dispatched!(ticket, run_id, host_id) do
-    {:ok, _event} = TicketEvents.record(ticket.repo_key, ticket.issue_id, "run.dispatched", %{run_id: run_id, host_id: host_id, kind: "implementation"}, run_id: run_id)
+  defp dispatched!(ticket, run_id, host_id, kind \\ "implementation") do
+    {:ok, _event} = TicketEvents.record(ticket.repo_key, ticket.issue_id, "run.dispatched", %{run_id: run_id, host_id: host_id, kind: kind}, run_id: run_id)
   end
 end

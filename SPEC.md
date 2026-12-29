@@ -5911,8 +5911,9 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   (the save was made on another host) puts it back over that clone, whose own work gives way. `work.restored` says
   whether its agent resumes the saved session or starts a new one from the saved work and the ticket's record. A ticket
   whose last host has no free place, or is low on memory, goes to another host of its system only when the save
-  Symphony keeps for that system was made by the latest run that went into its sandbox on that host (a run sent to save
-  that sandbox's work counts; a run the host declined because it was full never went into it). Otherwise the sandbox
+  Symphony keeps for that system was made by the latest run that worked in its sandbox on that host (a run sent to save
+  that sandbox's work counts; a run the host declined because it was full never went into it; a QA run changes nothing
+  there and saves nothing, so it does not count, and a sandbox only QA ran in holds no work). Otherwise the sandbox
   holds work no save has, and the ticket's run MUST wait for a place on that host: a save older than the sandbox is
   never what a run goes on from. What a person reads says which host it waits for ("<host> is full, and its sandbox
   there holds work Symphony has no save of: it waits for a place on <host>"). A full host that no longer lists the
