@@ -40,7 +40,7 @@ defmodule SymphonyElixir.AgentTools.ArgumentShape do
     end
   end
 
-  # Every field of `arguments` the schema does not have there, each with the place it goes, or with what its place takes.
+  # Every field of `arguments` the schema does not have there: the place it goes, or what its place takes.
   defp check_places(schema, arguments) do
     case misplaced(schema, arguments, nil) do
       [] -> :ok

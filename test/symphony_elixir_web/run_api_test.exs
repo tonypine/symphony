@@ -7,10 +7,10 @@ defmodule SymphonyElixirWeb.RunApiTest do
 
   alias SymphonyElixir.Conductor.{Facts, Message}
   alias SymphonyElixir.{DirectorMoves, Inbox, Paths, PathUnlock, Pauses, Questions, RunStore}
-  alias SymphonyElixir.{TicketEvents, TicketPlan, TicketSignals}
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Control, RunQuestions, RunToken, SavedWork, ToolCalls, TransferLimits}
+  alias SymphonyElixir.{TicketEvents, TicketPlan, TicketSignals}
   alias SymphonyElixirWeb.ControlApiController
   alias SymphonyElixirWeb.Plugs.{RawBodyReader, RunCredential}
 

@@ -36,8 +36,8 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   require Logger
 
   alias SymphonyElixir.{AgentSandboxConfig, Config, DecisionMove, PathUnlock}
-  alias SymphonyElixir.{Questions, RunStore, TicketEvents, TicketState}
   alias SymphonyElixir.Conductor.Message
+  alias SymphonyElixir.{Questions, RunStore, TicketEvents, TicketState}
   alias SymphonyElixir.RemoteRuns.{Control, RunSpec}
 
   @step_id_max 200
@@ -235,8 +235,9 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
 
   defp with_review_move(%{options: options} = request, %{repo_key: repo_key, issue_id: issue_id}) do
     phase = with %{} = record <- RunStore.get_ticket_state(issue_id), do: TicketState.normalize(record).phase
+    review_state = Config.settings_for_repo!(repo_key).tracker.code_review_state
 
-    case DecisionMove.with_back_to_review(options, phase, Config.settings_for_repo!(repo_key).tracker.code_review_state) do
+    case DecisionMove.with_back_to_review(options, phase, review_state) do
       {:ok, options} -> {:ok, %{request | options: options}}
       {:error, message} -> invalid(message)
     end

@@ -6194,6 +6194,10 @@ SHA-256 digest alone, and revoked when the run ends; a token that does not open 
 The sandbox runs untrusted code, so nothing the runner sends names what it acts on: every call acts
 on the run's own ticket, repository and branch, read from the spec Symphony kept.
 
+Symphony MUST receive the whole body of a request it refuses, up to the most one request may carry,
+before it answers: an answer sent while a file still comes in closes the connection on the runner,
+which would take it for a Symphony out of reach and wait instead of reading the refusal.
+
 - `POST reports` (`{protocol, reports: [{seq, type, payload, artifact?, artifact_compression?, artifact_meta?, head_sha?}]}`
   → `{applied_through}`): the run's events, numbered from 1 and resent from `applied_through` until
   acknowledged. A batch is checked whole before any of it is applied: each `type` MUST be one the

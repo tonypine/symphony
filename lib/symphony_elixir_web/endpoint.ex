@@ -7,6 +7,7 @@ defmodule SymphonyElixirWeb.Endpoint do
 
   plug(Plug.RequestId)
   plug(Plug.Telemetry, event_prefix: [:phoenix, :endpoint])
+  plug(SymphonyElixirWeb.Plugs.RefusedUpload)
 
   plug(Plug.Parsers,
     # Plug 1.21 lowered the JSON and multipart defaults from 8 MB to 1 MB; agents post larger bodies.
