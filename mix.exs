@@ -14,7 +14,10 @@ defmodule SymphonyElixir.MixProject do
       # under the `PromptBuilder` alias of `test/support/test_support.exs`.
       cover_changed: [
         covering_tests: %{
-          "lib/symphony_elixir/prompt_builder.ex" => ["test/symphony_elixir/groomed_prompts_test.exs"],
+          # What a template's error names is read in the workflow preview's tests.
+          "lib/symphony_elixir/prompt_builder.ex" => ["test/symphony_elixir/groomed_prompts_test.exs", "test/symphony_elixir/workflow_preview_test.exs"],
+          # The plan usage it answers is asked for by Claude Code's own usage read.
+          "lib/symphony_elixir/open_router/stub.ex" => ["test/symphony_elixir/claude_code/usage_test.exs"],
           # The first prompt of a ticket Symphony holds no record of is built in the agent runner's workspace tests.
           "lib/symphony_elixir/first_turn_prompt.ex" => ["test/symphony_elixir/core_agent_runner_workspace_test.exs"],
           # The changed answers a run starts with (record_corrections/3) are recorded in the agent runner's tests.

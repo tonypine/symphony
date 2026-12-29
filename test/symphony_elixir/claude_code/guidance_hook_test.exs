@@ -8,7 +8,9 @@ defmodule SymphonyElixir.ClaudeCode.GuidanceHookTest do
     assert settings |> Map.keys() |> Enum.sort() == ["PostToolUse", "PostToolUseFailure"]
 
     for {event, [%{"matcher" => matcher, "hooks" => [hook]}]} <- settings do
-      assert %{"type" => "mcp_tool", "server" => "symphony", "tool" => "waiting_guidance", "timeout" => 10} = hook
+      assert %{"type" => "mcp_tool", "server" => "symphony", "tool" => tool, "timeout" => 10} = hook
+      # The name Symphony's MCP server answers to.
+      assert tool == GuidanceHook.tool_name()
       assert hook["input"] == %{"event" => event, "agent_id" => "${agent_id}"}
       for tool <- ["Bash", "Edit", "Agent", "mcp__other__find"], do: assert(tool =~ Regex.compile!(matcher))
       refute "mcp__symphony__run_tests" =~ Regex.compile!(matcher)
