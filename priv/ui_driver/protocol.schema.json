@@ -652,7 +652,8 @@
             "additionalProperties": false,
             "properties": {
               "component": { "type": "string", "minLength": 1 },
-              "states": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+              "states": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              "sources_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "One SHA-256 of all the component's states are drawn from. Two builds of a catalog that give the same one draw them the same. Left out when the adapter can't tell." }
             }
           }
         }

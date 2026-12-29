@@ -25,7 +25,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
-import { entryAddress, known, listEntries, requireKnown, storyDrawn } from "./catalog.mjs";
+import { entryAddress, known, listEntries, listEntriesWithSources, requireKnown, storyDrawn } from "./catalog.mjs";
 import { describeObstacle, inPageElementHit, inPageIsDrawnAt, inPageRevealLabel, inPageRevealLabelled } from "./click_obstacle.mjs";
 import { grantClipboardPermissions } from "./clipboard_permissions.mjs";
 import { AdapterError } from "./errors.mjs";
@@ -1318,7 +1318,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
 
     async catalog_list() {
       running();
-      return { entries: await listEntries(target.catalog, target.base_url, fetchPage) };
+      return { entries: await listEntriesWithSources(target.catalog, target.base_url, fetchPage, log) };
     },
 
     async catalog_draw({ width, entries }, { signal } = {}) {

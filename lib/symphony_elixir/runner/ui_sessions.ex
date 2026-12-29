@@ -231,6 +231,10 @@ defmodule SymphonyElixir.Runner.UiSessions do
   @spec start_app(GenServer.server(), map()) :: UiTools.tool_result()
   def start_app(server, arguments), do: GenServer.call(server, {:start_app, arguments}, :infinity)
 
+  @doc "Symphony's own list of the catalog, with what each entry is drawn from (`SymphonyElixir.Runner.UiTools.list_entries/2`)."
+  @spec list_entries(GenServer.server(), map()) :: UiTools.tool_result()
+  def list_entries(server, arguments), do: GenServer.call(server, {:list_entries, arguments}, :infinity)
+
   @doc """
   Symphony's own draw of catalog entries (`SymphonyElixir.Runner.UiTools.draw_entries/2`), kept as
   evidence no more than `call_tool_unkept/3`'s are.
@@ -355,6 +359,11 @@ defmodule SymphonyElixir.Runner.UiSessions do
   def handle_call({:call_tool_unkept, name, arguments}, _from, state) do
     {result, tools} = UiTools.call(name, arguments, state.tools)
     {_evidence, tools} = UiTools.take_evidence(tools)
+    {:reply, result, told_idle(%{state | tools: tools})}
+  end
+
+  def handle_call({:list_entries, arguments}, _from, state) do
+    {result, tools} = UiTools.list_entries(arguments, state.tools)
     {:reply, result, told_idle(%{state | tools: tools})}
   end
 

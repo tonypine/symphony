@@ -1980,6 +1980,12 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert Enum.any?(evidence, &(&1.label == picture))
     {%{"error" => %{"code" => "not_found"}}, false, _state} = call!(state, "ui_catalog_draw", %{"component" => "Card", "state" => "default", "width" => 400, "appearance" => "dark"})
 
+    # What an entry is drawn from is for Symphony's own list alone, never an agent's.
+    {%{"entries" => [listed]}, true, state} = call!(state, "ui_catalog_list")
+    assert listed == %{"component" => "Button", "states" => ["default", "pressed"]}
+    {%{"success" => true, "output" => output}, state} = UiTools.list_entries(%{}, state)
+    assert Jason.decode!(output) == %{"entries" => [Map.put(listed, "sources_sha256", String.duplicate("a", 64))]}
+
     # Symphony's own draw is of a whole list: each entry answers its pictures or its own error.
     entries = for component <- ~w(Button Card Button), do: %{"component" => component, "state" => "default", "appearance" => "light"}
     {%{"success" => true, "output" => output}, state} = UiTools.draw_entries(%{"width" => 400, "entries" => entries}, state)

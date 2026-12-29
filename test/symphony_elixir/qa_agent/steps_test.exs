@@ -640,6 +640,11 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
         {List.last(turns()).prompt, completed.payload.reason}
       end
 
+      # Entries drawn from the same on both sides are drawn on neither, and told as such.
+      {output, on_end} = said.(%{"read" => %{"pictures" => 3, "seconds" => 3}}, %{"left_out" => 40})
+      assert output =~ "1 the same, 40 left out, drawn from the same as the base's."
+      assert on_end =~ "pictures drawn in 240 s, 40 left out, drawn from the same as the base's. Base: 3 read"
+
       read = %{"pictures" => 3, "seconds" => 3}
       {output, on_end} = said.(%{"read" => read}, %{})
       kept = "The change's pictures were drawn in 240 s and kept for the passes after it is merged."
@@ -693,12 +698,12 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     end
 
     test "with no picture changed, still judges the app's screens the plan names", ctx do
-      gallery({:ok, FakeDriver.gallery_changed(%{"changed" => [], "files" => [], "same" => ["a.png", "b.png"]})})
+      gallery({:ok, FakeDriver.gallery_changed(%{"changed" => [], "files" => [], "same" => ["a.png", "b.png"], "left_out" => 816})})
       answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
 
       assert {:ok, %{result: %{verdict: :pass}}} = run(ctx)
       design = Enum.find(turns(), &(&1.id == "design_check"))
-      assert design.prompt =~ "no picture changed (2 the same): there is no Gallery picture to judge."
+      assert design.prompt =~ "no picture changed (818 the same): there is no Gallery picture to judge."
       assert design.prompt =~ ~s("screen": "Home")
     end
 

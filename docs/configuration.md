@@ -4386,15 +4386,19 @@ is asked for and the product does not declare is refused, and the step ends as a
   that drives the app (a walk, a recheck, the design check) gets a launch of its own, below;
 - `symphony:qa_gallery`: the Component Gallery pictures the change changed. The gallery of the
   change's app and the gallery of its base's app (the merge-base of the head with the base branch,
-  built from a checkout of its own, as its own manifest says, once its toolchain's `install` and `prepare` ran there) each draw every entry and state, in one run of the gallery,
+  built from a checkout of its own, as its own manifest says, once its toolchain's `install` and `prepare` ran there) each draw every entry and state that can differ, in one run of the gallery,
   each named its width, the QA target's, and its appearance, the QA target's (light and dark for `web` and
   `android_app`, and every one the app declares when no check names one), and the pictures are paired
   by file name and compared by their decoded pixels: a picture that differs, or that only the change has, is judged; one only the base has is listed as removed
-  and not judged. The base is drawn once at each width: Symphony keeps its pictures for the repository's later QA passes, of any
+  and not judged. An entry can't differ when both galleries say it is drawn from the same (its story, the components, styles, fonts and
+  pictures its page loads, whatever the names its build gave them): it is left out, on both sides, and told as such. A web Storybook built by Vite says so. Of any other gallery, or when it can't be told, every entry is drawn. A change to what
+  every page loads, a global style or the Storybook's own set-up, has every entry drawn too. Not seen: a file of the app whose path a story's code puts together as it
+  runs. The base is drawn once at each width: Symphony keeps its pictures for the repository's later QA passes, of any
   ticket and on any host, the pictures of each width as a set of their own, under a key made of the base's git tree, the part, that width, each
   appearance, the run image and architecture, the adapters', the runner's and the runtimes' versions, the run's internet access and
   allowed hosts, its services' images, its secrets' values (hashed inside the run with all the rest, and never sent) and the day (and, for a part that is no web page or a host with no run
-  image, the host and its system's version). A pass asks for each width it draws at, whatever other sizes the passes before it drew: one whose keys are all kept checks out, prepares and draws nothing of the base. At
+  image, the host and its system's version). A pass asks for each width it draws at, whatever other sizes the passes before it drew: one whose keys are all kept, with every picture it compares, checks out, prepares and draws nothing of the base. A set also holds the list of its gallery's
+  entries, which says what to draw, and the pictures passes drew so far: one that lacks some has them drawn and added. At
   the widths with none kept, or damaged ones (which are removed), and at no other, it draws the base and keeps each set, 500 MB at most, sent in pieces of 95 MB at most and kept once every piece and the
   whole's SHA-256 are in. The change's own pictures are kept the same way, by the git tree of its commit, once drawn: a
   pull request squashed or merged while up to date with its base branch leaves that very tree on it, so the next ticket's pass finds its
@@ -4402,7 +4406,7 @@ is asked for and the product does not declare is refused, and the step ends as a
   workspace holds changes that are not in the commit, or when the manifest the pass goes by (its toolchain, checks and secrets are the
   base branch's) is not the commit's own. The step's output says whether the base's pictures
   came from the store or were drawn, why, whether the change's were kept, and the seconds each side took; its end on the
-  ticket says it in one line ("Change: 1128 pictures drawn in 130 s. Base: 1120 read from Symphony's store in 3 s. 6
+  ticket says it in one line ("Change: 20 pictures drawn in 14 s, 1108 left out, drawn from the same as the base's. Base: 6 read from Symphony's store in 1 s. 6
   changed, 14 new, 0 removed."; with one size read and the other drawn, "Base: 572 read from Symphony's store in 3 s, 572 drawn in 70 s."), and ends with what
   the store was asked for and did not have ("Symphony's store was asked for base a7a8474b9200 at 390 px wide: none are kept drawn the same way today."). A repository keeps the twenty sets kept or read last (ten trees at two sizes), and none longer than two days
   after: the others are removed when the next ones are sent. A web gallery's entries are drawn as many at once as the run has cores, each

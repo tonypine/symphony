@@ -44,6 +44,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
     def handle_call({:call_tool_unkept, name, arguments}, _from, state), do: answer(state, false, name, arguments)
     def handle_call({:open_place, arguments}, _from, state), do: answer(state, true, "open_place", arguments)
     def handle_call({:check_places, arguments}, _from, state), do: answer(state, false, "check_places", arguments)
+    def handle_call({:list_entries, arguments}, _from, state), do: answer(state, false, "ui_catalog_list", arguments)
     def handle_call({:draw_entries, arguments}, _from, state), do: answer(state, false, "ui_catalog_draw", arguments)
 
     defp answer(%{started?: false, by_program?: false} = state, kept?, "ui_catalog_" <> _rest = name, arguments) do
@@ -542,6 +543,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
                "new" => ["new-default-1.png"],
                "removed" => ["gone-default-1.png"],
                "same" => ["button-default-1.png"],
+               "left_out" => 0,
                "files" => for(name <- ["button-hover-state-1.png", "new-default-1.png"], do: Path.join([ctx.root, "head-evidence", "gallery", name]))
              }
 
@@ -561,10 +563,16 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       # Both catalogs are listed on the pass's product, the change's and the base's.
       assert {:head, false, "ui_catalog_list", %{"product" => "mac-app"}} in recorded
       assert {:base, false, "ui_catalog_list", %{"product" => "mac-app"}} in recorded
-      assert List.last(recorded) == {:base, false, "close", %{}}
-      # The change's app is gone before the base's starts: they hold one desktop in turn.
-      assert ["ui_stop_app", "ui_start_app", "ui_stop_app"] = for({:head, false, name, _arguments} <- recorded, name in ~w(ui_start_app ui_stop_app), do: name)
-      assert recorded |> Enum.drop_while(&(elem(&1, 0) == :head)) |> Enum.all?(&(elem(&1, 0) == :base))
+      assert {:base, false, "close", %{}} in recorded
+      # The change's app is gone before the base's starts, and the base's before it is started to be drawn: they hold
+      # one desktop in turn.
+      in_turn = recorded |> Enum.chunk_by(&elem(&1, 0)) |> Enum.map(fn [{label, _, _, _} | _] = calls -> {label, for({_, _, "ui_" <> _ = name, _} <- calls, do: name)} end)
+
+      assert [
+               {:head, ["ui_stop_app", "ui_start_app", "ui_catalog_list", "ui_stop_app"]},
+               {:base, ["ui_start_app", "ui_catalog_list", "ui_catalog_draw"]},
+               {:head, ["ui_stop_app", "ui_start_app", "ui_catalog_draw", "ui_stop_app"]}
+             ] = in_turn
     end
 
     test "with no appearance named by a check, draws every entry in each one the app declares, head and base alike", ctx do
@@ -592,7 +600,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
       for label <- [:head, :base] do
         assert [[%{"appearance" => "dark"}, %{"appearance" => "light"}]] = for({^label, false, "ui_catalog_draw", %{"entries" => entries}} <- recorded, do: entries)
-        starts = for {^label, :left_to_app, "ui_start_app", started} <- recorded, do: started
+        starts = for {^label, :left_to_app, "ui_start_app", started} <- recorded, uniq: true, do: started
         assert [%{"window" => %{"width" => 1400}, "settings" => settings}] = starts
         assert settings == %{}
       end
@@ -634,7 +642,8 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
       for label <- [:head, :base] do
         assert [430, 390] = for({^label, false, "ui_catalog_draw", %{"width" => width}} <- recorded, do: width)
-        assert [_one_start] = for({^label, false, "ui_start_app", started} <- recorded, do: started)
+        # Whatever the sizes: the change's once to list its gallery and once to draw it.
+        assert length(for({^label, false, "ui_start_app", started} <- recorded, do: started)) == if(label == :head, do: 2, else: 1)
       end
 
       # One not drawn says at which size, and with two appearances a name holds both.
@@ -722,7 +731,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert_received {:base_manifest, %RepoManifest{products: [%{name: "mac-app", catalogs: [%{draw_args: @list}]}]}}
       recorded = calls()
       assert [] = for({_label, _kept?, "ui_start_app", _arguments} <- recorded, do: :started)
-      assert [:head, :base] = for({label, false, "ui_catalog_draw", %{"product" => "mac-app"}} <- recorded, do: label)
+      assert [:base, :head] = for({label, false, "ui_catalog_draw", %{"product" => "mac-app"}} <- recorded, do: label)
     end
 
     test "a base whose key can't be made, or changes while it is drawn, or that can't be kept, is compared all the same and says why it is not kept", ctx do
@@ -749,8 +758,8 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
         {:ok, left} = Agent.start_link(fn -> keys end)
         take = fn [next | rest] -> {next, if(rest == [], do: [next], else: rest)} end
         key = fn drawing, _manifest -> if drawing.tree == "tree-1", do: Agent.get_and_update(left, take), else: {:error, "not the change's"} end
-        keep = fn "one", %{"button-default@-1.png" => ^red} -> kept end
-        %{key: key, fetch: fn "one", [^red] -> {:error, "none are kept"} end, keep: keep}
+        keep = fn "one", %{"button-default@-1.png" => ^red, "entries.json" => _entries} -> kept end
+        %{key: key, fetch: fn "one", [], _wanted? -> {:error, "none are kept"} end, keep: keep}
       end
 
       told = fn product, command, store ->
@@ -774,7 +783,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert told.("mac-app", with_tree, store.([{:ok, "one"}, {:ok, "two"}], :ok)) == Map.put(drawn, "not_kept", "what they are drawn from changed meanwhile")
     end
 
-    test "the change's pictures are kept by its commit's tree before the base is looked for, or the answer says why they are not", ctx do
+    test "the change's pictures are kept by its commit's tree, as the base's by its own, or the answer says why they are not", ctx do
       base_dir = Path.join(ctx.root, "base-evidence")
       red = png(<<255, 0, 0, 255>>)
       yaml = manifest_drawn_with(@list)
@@ -795,7 +804,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
         turn = fn -> Agent.get_and_update(asked, &{&1, &1 + 1}) end
         key = fn %{tree: tree}, _manifest -> {:ok, if(tree == "change-tree" and answered[:other_day], do: "#{tree}-#{turn.()}", else: tree)} end
         keep = fn key, pictures -> send(test, {:kept, key, pictures}) && Map.get(answered, key, :ok) end
-        fetch = fn key, _held -> send(test, {:fetched, key}) && {:error, "none are kept"} end
+        fetch = fn key, _held, _wanted? -> send(test, {:fetched, key}) && {:error, "none are kept"} end
 
         open_base = fn _checkout, _manifest -> FakeSessions.start(:base, one_button(base_dir, red), base_dir, by_program: true) end
         defaults = [product: "mac-app", catalog_draw_args: @list, catalog_needs_no_app?: true]
@@ -807,8 +816,8 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
       assert told.([], %{}) == nil
       {:messages, messages} = Process.info(self(), :messages)
-      pictures = %{"button-default@-1.png" => red}
-      assert [{:kept, "change-tree", ^pictures}, {:fetched, "base-tree"}, {:kept, "base-tree", ^pictures}] = Enum.filter(messages, &(elem(&1, 0) in [:kept, :fetched]))
+      pictures = %{"button-default@-1.png" => red, "entries.json" => ~s([{"component":"Button","sources_sha256":null,"states":["default"]}])}
+      assert [{:fetched, "base-tree"}, {:kept, "base-tree", ^pictures}, {:kept, "change-tree", ^pictures}] = Enum.filter(messages, &(elem(&1, 0) in [:kept, :fetched]))
 
       assert told.([], %{"change-tree" => {:error, "too large"}}) == "too large"
       assert told.([], %{other_day: true}) == "what they are drawn from changed meanwhile"
@@ -837,7 +846,10 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       compared = fn base_picture, kept ->
         store = %{
           key: fn %{tree: tree}, _manifest -> {:ok, tree} end,
-          fetch: fn key, [^red] -> if key == "judged^{tree}", do: kept, else: {:error, "none are kept"} end,
+          fetch: fn
+            "judged^{tree}", [^red], _wanted? -> kept
+            _base, [], _wanted? -> {:error, "none are kept"}
+          end,
           keep: fn _key, _pictures -> :ok end
         }
 
@@ -874,12 +886,13 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
       key = fn drawing, _manifest -> {:ok, {String.replace(drawing.tree, "^{tree}", ""), drawing.width}} end
       # What an earlier pass kept of the base at 1440 px: a name is the same however many sizes a pass draws.
-      kept_names = ["button-default@-dark-1.png", "button-default@-light-1.png"]
+      kept_names = ["button-default@-dark-1.png", "button-default@-light-1.png", "entries.json"]
+      entries = ~s([{"component":"Button","states":["default"]}])
 
       fetch = fn
-        {"abc", 1440}, _held -> {:ok, Map.new(kept_names, &{&1, red})}
-        {"abc", 390}, _held -> {:error, "none are kept"}
-        {"abc", _width}, _held -> {:error, "damaged"}
+        {"abc", 1440}, _held, wanted? -> {:ok, kept_names |> Enum.filter(wanted?) |> Map.new(&{&1, if(&1 == "entries.json", do: entries, else: red)})}
+        {"abc", 390}, _held, _wanted? -> {:error, "none are kept"}
+        {"abc", _width}, _held, _wanted? -> {:error, "damaged"}
       end
 
       keep = fn {_tree, width} = key, pictures ->
@@ -921,6 +934,88 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert_received {:kept, {"HEAD", 1440}, ^kept_names}
     end
 
+    # A Storybook's list: each component with the letter its sources are told by.
+    defp storybook(components), do: {:ok, %{"entries" => for({name, letter} <- components, do: %{"component" => name, "states" => ["on", "off"], "sources_sha256" => letter})}}
+
+    test "of a gallery that tells what its entries are drawn from, only those drawn from something else are drawn, on both sides", ctx do
+      [head_dir, base_dir] = for name <- ["head-evidence", "base-evidence"], do: Path.join(ctx.root, name)
+      [red, blue] = for pixel <- [<<255, 0, 0, 255>>, <<0, 0, 255, 255>>], do: png(pixel)
+      test = self()
+      {:ok, sets} = Agent.start_link(fn -> %{} end)
+
+      git = git_with_base(manifest_drawn_with([]))
+
+      command = fn
+        "git", ["rev-parse", "--verify", tree], _dir -> {tree <> "\n", 0}
+        "git", ["status", "--porcelain"], _dir -> {"", 0}
+        program, arguments, directory -> git.(program, arguments, directory)
+      end
+
+      # A store that keeps what it is given, as Symphony's does.
+      store = %{
+        key: fn %{tree: tree}, _manifest -> {:ok, tree} end,
+        keep: fn key, pictures -> Agent.update(sets, &Map.put(&1, key, pictures)) end,
+        fetch: fn key, _held, wanted? ->
+          case Agent.get(sets, & &1[key]) do
+            nil -> {:error, "none are kept"}
+            set -> {:ok, Map.filter(set, fn {name, _bytes} -> wanted?.(name) end)}
+          end
+        end
+      }
+
+      compared = fn head, head_pictures, base_pictures ->
+        base = %{"ui_catalog_list" => storybook(Card: "a", Gone: "b", Label: "c", Menu: "d"), "ui_catalog_draw" => drawing(base_dir, base_pictures)}
+        open_base = fn _checkout, _manifest -> send(test, :base_opened) && FakeSessions.start(:base, base, base_dir, by_program: true) end
+        answers = %{"ui_catalog_list" => storybook(head), "ui_catalog_draw" => drawing(head_dir, head_pictures)}
+        {:ok, %{raw: raw}} = RepoManifest.parse(manifest_drawn_with([]))
+        options = [product: "mac-app", catalog_needs_no_app?: true, command: command, open_base: open_base]
+        options = options ++ [base_store: store, run_manifest: raw]
+        assert {:ok, changes} = QaStepDriver.gallery_changes(driver(ctx, answers, options))
+        recorded = calls()
+        asked = for {label, false, "ui_catalog_draw", %{"entries" => entries}} <- recorded, do: {label, entries |> Enum.map(& &1["component"]) |> Enum.uniq()}
+        send(test, {:stops, Enum.count(recorded, &match?({:head, false, "ui_stop_app", _arguments}, &1))})
+        opened? = receive(do: (:base_opened -> true), after: (0 -> false))
+        {Map.take(changes, ~w(changed new removed same left_out)), asked, opened?, changes["base_pictures"]}
+      end
+
+      # Menu is new to the change's list by its sources alone, Fresh by its name; Card and Label are the base's.
+      head = [Card: "a", Fresh: "e", Label: "c", Menu: "other"]
+      drawn_head = [{"f1.png", red}, {"f2.png", red}, {"m1.png", red}, {"m2.png", blue}]
+      drawn_base = [{"g1.png", red}, {"g2.png", red}, {"bm1.png", red}, {"bm2.png", red}]
+
+      assert {changes, asked, true, %{"drawn" => %{"pictures" => 4, "missed" => "base abc at 1400 px wide: none are kept"}}} = compared.(head, drawn_head, drawn_base)
+      assert asked == [base: ["Gone", "Menu"], head: ["Fresh", "Menu"]]
+      assert_received {:stops, 4}
+
+      assert changes == %{
+               "changed" => ["menu-off-1.png"],
+               "new" => ["fresh-off-1.png", "fresh-on-1.png"],
+               "removed" => ["gone-off-1.png", "gone-on-1.png"],
+               "same" => ["menu-on-1.png"],
+               "left_out" => 4
+             }
+
+      # The next pass on that base reads what it lists, and the same entries' pictures, and never opens it: the change's
+      # gallery is listed and drawn in one start.
+      assert {^changes, [head: ["Fresh", "Menu"]], false, %{"read" => %{"pictures" => 4}}} = compared.(head, drawn_head, drawn_base)
+      assert_received {:stops, 2}
+
+      # A change of another entry has the base drawn for that one, kept beside the ones there.
+      other = [Card: "a", Gone: "b", Label: "other", Menu: "d"]
+      two = [{"l1.png", red}, {"l2.png", red}]
+      assert {%{"changed" => [], "same" => ["label-off-1.png", "label-on-1.png"], "left_out" => 6}, asked, true, told} = compared.(other, two, two)
+      assert asked == [head: ["Label"], base: ["Label"]]
+      assert %{"drawn" => %{"pictures" => 2, "missed" => "base abc at 1400 px wide: the ones kept are of other entries"}} = told
+      kept = Agent.get(sets, &Map.keys(&1["abc^{tree}"]))
+      assert kept == for(name <- ~w(entries.json gone-off@-1.png gone-on@-1.png label-off@-1.png label-on@-1.png menu-off@-1.png menu-on@-1.png), do: name)
+
+      # One whose gallery is drawn from the same as the base's draws nothing.
+      nothing = %{"changed" => [], "new" => [], "removed" => [], "same" => [], "left_out" => 8}
+      assert {^nothing, [], false, %{"read" => %{"pictures" => 0}}} = compared.([Card: "a", Gone: "b", Label: "c", Menu: "d"], [], [])
+      assert %{"entries.json" => _entries} = kept_for_head = Agent.get(sets, & &1["HEAD^{tree}"])
+      assert map_size(kept_for_head) == 1
+    end
+
     test "a base whose gallery takes no list is never started: every picture of the change is new, and the answer says why", ctx do
       directory = Path.join(ctx.root, "head-evidence")
 
@@ -948,7 +1043,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       gallery = fn manifest -> driver(ctx, one_button(head_dir, red), options ++ [command: git_with_base(manifest)]) end
 
       assert {:ok, %{"same" => ["button-default-1.png"], "new" => []}} = QaStepDriver.gallery_changes(gallery.(manifest_drawn_with([])))
-      assert [:head, :base] = for({label, false, "ui_catalog_draw", _arguments} <- calls(), do: label)
+      assert [:base, :head] = for({label, false, "ui_catalog_draw", _arguments} <- calls(), do: label)
 
       # The change that brings the gallery: all of it is new, and its base has nothing to open.
       first = gallery.(manifest_drawn_with(nil))
@@ -1053,16 +1148,17 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       end
 
       list = {:ok, %{"entries" => [%{"component" => "Button", "states" => ["a", "b", "c"]}]}}
-      failing = driver(ctx, %{"ui_catalog_list" => list, "ui_catalog_draw" => {:error, "adapter_fault", "crashed on Button/b"}}, command: checks_out)
+      drawn = %{"ui_catalog_list" => list, "ui_catalog_draw" => drawing(Path.join(ctx.root, "head-evidence"), [{"a.png", "a"}, {"b.png", "b"}, {"c.png", "c"}])}
+      open_base = fn _checkout, _manifest -> FakeSessions.start(:base, drawn, ctx.root |> Path.join("head-evidence")) end
+      failing = driver(ctx, %{"ui_catalog_list" => list, "ui_catalog_draw" => {:error, "adapter_fault", "crashed on Button/b"}}, command: checks_out, open_base: open_base)
       assert QaStepDriver.gallery_changes(failing) == {:error, {:qa_tool, "adapter_fault", "crashed on Button/b"}}
 
       error = &%{"error" => %{"code" => "adapter_fault", "detail" => &1}}
       two_undrawn = %{"ui_catalog_list" => list, "ui_catalog_draw" => {:ok, %{"drawn" => [error.("too tall"), %{"pictures" => ["b.png"]}, error.("no image")]}}}
       undrawn = "1 (Button/c in dark): no image\n1 (Button/a in dark): too tall\n2 of 3 entries were not drawn"
-      undrawn_head = driver(ctx, two_undrawn, command: checks_out)
+      undrawn_head = driver(ctx, two_undrawn, command: checks_out, open_base: open_base)
       assert QaStepDriver.gallery_changes(undrawn_head) == {:error, {:qa_tool, "catalog_not_drawn", undrawn}}
 
-      drawn = %{"ui_catalog_list" => list, "ui_catalog_draw" => drawing(Path.join(ctx.root, "head-evidence"), [{"a.png", "a"}, {"b.png", "b"}, {"c.png", "c"}])}
       base = fn _checkout, _manifest -> FakeSessions.start(:base, two_undrawn, ctx.root) end
       undrawn_base = driver(ctx, drawn, command: checks_out, open_base: base)
       assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(undrawn_base)
@@ -1070,13 +1166,19 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
     end
 
     test "many undrawn entries are counted under their reasons, within what a failed step keeps of its output", ctx do
-      checks_out = fn "git", ["merge-base" | _], _dir -> {"abc\n", 0} end
+      checks_out = fn
+        "git", ["merge-base" | _], _dir -> {"abc\n", 0}
+        "git", ["worktree" | _], _dir -> {"", 0}
+      end
+
       states = for n <- 1..680, do: "state-#{n}"
       error = &%{"error" => %{"code" => "adapter_fault", "detail" => &1}}
       drawn = List.duplicate(error.("the fonts did not load"), 670) ++ for(n <- 1..10, do: error.("too tall by #{n} " <> String.duplicate("x", 500)))
       answers = %{"ui_catalog_list" => {:ok, %{"entries" => [%{"component" => "Button", "states" => states}]}}, "ui_catalog_draw" => {:ok, %{"drawn" => drawn}}}
 
-      assert {:error, {:qa_tool, "catalog_not_drawn", detail}} = QaStepDriver.gallery_changes(driver(ctx, answers, command: checks_out))
+      no_entries = fn _checkout, _manifest -> FakeSessions.start(:base, %{"ui_catalog_list" => {:ok, %{"entries" => []}}}, ctx.root) end
+      driver = driver(ctx, answers, command: checks_out, open_base: no_entries)
+      assert {:error, {:qa_tool, "catalog_not_drawn", detail}} = QaStepDriver.gallery_changes(driver)
       assert detail =~ "670 (Button/state-1 in dark, Button/state-2 in dark, Button/state-3 in dark and 667 more): the fonts did not load\n"
       assert String.ends_with?(detail, "\n8 for 8 other reasons\n680 of 680 entries were not drawn")
       assert String.length(detail) < 1_900

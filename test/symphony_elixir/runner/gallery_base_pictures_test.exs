@@ -190,14 +190,18 @@ defmodule SymphonyElixir.Runner.GalleryBasePicturesTest do
       assert store.keep.("change-again", change) == :ok
       assert passed(:sent) == []
 
-      assert store.fetch.("base", Map.values(change)) == {:ok, base}
+      assert store.fetch.("base", Map.values(change), fn _name -> true end) == {:ok, base}
       assert passed(:read) == [<<1>>]
-      assert store.fetch.("base", []) == {:ok, base}
+      assert store.fetch.("base", [], fn _name -> true end) == {:ok, base}
       assert passed(:read) == [<<1>>, <<2>>]
+      # Asked by name, only those are read, and none for a name it does not hold.
+      assert store.fetch.("base", [], &(&1 in ["b.png", "gone.png"])) == {:ok, %{"b.png" => <<2>>}}
+      assert passed(:read) == [<<2>>]
     end
 
     test "none kept, damaged ones, one Symphony loses and a Symphony that does not answer are each said, never raised", ctx do
-      answers = fn status, body -> store(ctx, &Plug.Conn.send_resp(&1, status, body)).fetch.("key-1", []) end
+      any = fn _name -> true end
+      answers = fn status, body -> store(ctx, &Plug.Conn.send_resp(&1, status, body)).fetch.("key-1", [], any) end
       assert answers.(404, "{}") == {:error, "none are kept drawn the same way today"}
       assert answers.(410, "{}") == {:error, "the ones kept were damaged, and are removed"}
 
@@ -207,14 +211,14 @@ defmodule SymphonyElixir.Runner.GalleryBasePicturesTest do
           conn -> Plug.Conn.send_resp(conn, 410, "{}")
         end)
 
-      assert damaged.fetch.("key-1", []) == {:error, "the ones kept were damaged, and are removed"}
-      assert damaged.fetch.("key-1", ["a"]) == {:ok, %{"a.png" => "a"}}
+      assert damaged.fetch.("key-1", [], any) == {:error, "the ones kept were damaged, and are removed"}
+      assert damaged.fetch.("key-1", ["a"], any) == {:ok, %{"a.png" => "a"}}
 
       loses = store(ctx, &Req.Test.json(&1, %{missing: [digest("a")]}))
       assert loses.keep.("key-1", %{"a.png" => "a"}) == {:error, "Symphony still lacks 1 of them once they were sent"}
 
       away = store(ctx, &Req.Test.transport_error(&1, :econnrefused))
-      assert {:error, "the ones kept could not be read: Symphony could not be reached" <> _why} = away.fetch.("key-1", [])
+      assert {:error, "the ones kept could not be read: Symphony could not be reached" <> _why} = away.fetch.("key-1", [], any)
       assert {:error, "Symphony could not be reached" <> _why} = away.keep.("key-1", %{"a.png" => "a"})
     end
 

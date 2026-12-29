@@ -854,9 +854,13 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp gallery_facts(changes) do
     [changed, new, removed, same] = for key <- ~w(changed new removed same), do: length(changes[key])
 
-    "Change: #{changed + new + same} pictures drawn in #{changes["change_seconds"]} s. Base: #{base_facts(changes)}. " <>
+    "Change: #{changed + new + same} pictures drawn in #{changes["change_seconds"]} s#{left_out_fact(changes)}. Base: #{base_facts(changes)}. " <>
       "#{changed} changed, #{new} new, #{removed} removed.#{judged_fact(changes)}#{missed_fact(changes)}"
   end
+
+  # The pictures no side drew: what they are drawn from is the same on both.
+  defp left_out_fact(%{"left_out" => left_out}) when left_out > 0, do: ", #{left_out} left out, drawn from the same as the base's"
+  defp left_out_fact(_changes), do: ""
 
   # What an earlier pass's design check judged that is the same picture now, or why Symphony could not tell.
   defp judged_fact(%{"judged" => %{"head" => head, "why" => why}}), do: " All to judge: those the pass on #{short(head)} judged could not be read (#{why})."
@@ -886,7 +890,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
     "Compared the Component Gallery of this change with its base's (commit #{String.slice(to_string(changes["base"]), 0, 12)}), " <>
       "drawn #{drawn_at(changes)}: #{length(names.("changed"))} changed, " <>
-      "#{length(names.("new"))} new, #{length(names.("removed"))} removed, #{length(names.("same"))} the same.\n" <>
+      "#{length(names.("new"))} new, #{length(names.("removed"))} removed, #{length(names.("same"))} the same#{left_out_fact(changes)}.\n" <>
       drawing_times(changes) <>
       Enum.map_join(names.("files"), "", &"- #{&1}\n") <>
       judged_line(changes) <>
@@ -2350,7 +2354,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp gallery_pictures(%{"files" => [_ | _] = files} = changes) do
     "The Component Gallery pictures the change changed or added, drawn by Symphony #{drawn_at(changes)}, from the change's app and " <>
-      "compared with its base's (#{length(changes["changed"])} changed, #{length(changes["new"])} new, #{length(changes["same"])} the same): " <>
+      "compared with its base's (#{length(changes["changed"])} changed, #{length(changes["new"])} new, #{count_same(changes)} the same): " <>
       "judge each of these files, and no other entry:\n" <>
       Enum.map_join(files, "\n", &"- #{&1}") <>
       judged_pictures(changes) <> removed_pictures(changes)
@@ -2360,11 +2364,14 @@ defmodule SymphonyElixir.QaAgent.Steps do
     do: "The Component Gallery: every picture the change changed or added is one an earlier pass judged." <> judged_pictures(changes) <> removed_pictures(changes)
 
   defp gallery_pictures(%{} = changes) do
-    "The Component Gallery: Symphony drew every entry from the change's app and from its base's, #{drawn_at(changes)}, and no picture " <>
-      "changed (#{length(changes["same"])} the same): there is no Gallery picture to judge." <> removed_pictures(changes)
+    "The Component Gallery: Symphony compared the change's with its base's, #{drawn_at(changes)}, and no picture " <>
+      "changed (#{count_same(changes)} the same): there is no Gallery picture to judge." <> removed_pictures(changes)
   end
 
   defp gallery_pictures(nil), do: "The Component Gallery: this pass's list draws no Gallery pictures for you; judge the app's screens alone."
+
+  # One left out is the same as well: it was not drawn because what it is drawn from is.
+  defp count_same(changes), do: length(changes["same"]) + Map.get(changes, "left_out", 0)
 
   defp judged_pictures(%{"judged" => %{"head" => head, "files" => [_ | _] = files}}) do
     "\nThe same as the design check on #{short(head)} judged, so not judged again. Open one only when an open finding is on it:\n" <>
