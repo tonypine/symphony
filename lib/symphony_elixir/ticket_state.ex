@@ -32,7 +32,8 @@ defmodule SymphonyElixir.TicketState do
   Linear (`shown_description`, `SymphonyElixir.TicketDescription`), which its next write starts from,
   so no write reads the description back; and the Linear comment that is the ticket's review brief
   (`review_brief`: its `comment_id`, chosen by Symphony and stored before the comment is created, and
-  its `url` once Linear answered), which every run of the ticket edits in place
+  its `url` once Linear answered, and its `pending_body`, the text Linear could not be given yet),
+  which every run of the ticket edits in place
   (`SymphonyElixir.AgentTools.Linear.write_review_brief/3`); and the ticket's place in the dispatch queue (`sort_key`, `SymphonyElixir.Dispatch.Queue`): a
   fractional sort key (`SymphonyElixir.Dispatch.SortKey`) ordering a top-level ticket in the one
   queue, and a sub-ticket among the sub-tickets of the same parent, given by
@@ -266,6 +267,9 @@ defmodule SymphonyElixir.TicketState do
           stale_checks_noted: %{head_sha: String.t() | nil, names: [String.t()]} | nil
         }
 
+  @typedoc "A projection to Linear a ticket has one of, named by its type alone."
+  @type plain_projection :: :phase | :pause | :linear_issue | :title | :description | :review_brief
+
   @typedoc """
   A projection of the record to Linear whose write failed, so Linear may not show what the record
   holds: the phase a move of Symphony's wrote (`type: :phase`), a question's request comment
@@ -276,26 +280,25 @@ defmodule SymphonyElixir.TicketState do
   `SymphonyElixir.Pauses.Projector`), or the ticket's Linear issue itself, for a ticket created in
   Symphony whose issue Linear has not created yet (`type: :linear_issue`,
   `SymphonyElixir.LinearCopy`): its Linear copy is behind (`linear_behind?/1`), or the title Symphony
-  gave the ticket (`type: :title`, `SymphonyElixir.SelfHeal.Fixer.retitle/3`). The reconciler projects the record's truth
+  gave the ticket (`type: :title`, `SymphonyElixir.SelfHeal.Fixer.retitle/3`), or what a run wrote while
+  Linear could not be reached: the summary block (`type: :description`) or the review brief
+  (`type: :review_brief`, `SymphonyElixir.AgentTools.Linear`). The reconciler projects the record's truth
   again and drops the mark (`SymphonyElixir.TicketObservation.reconcile_all/3`). A mark a record
   kept from before the holds were retired, of a hold's machine label, reads as a mark of the pause,
   whose projector writes the labels now. The mark only says what to re-project and when and why it
   failed.
   """
   @type projection :: %{
-          required(:type) => :phase | :question_comment | :question_answer | :pause | :linear_issue | :title,
+          required(:type) => plain_projection() | :question_comment | :question_answer,
           optional(:question) => String.t(),
           optional(:comment) => String.t() | nil,
           required(:error) => String.t() | nil,
           required(:at) => DateTime.t() | nil
         }
 
-  @typedoc "What a projection mark names: the phase, a question's request comment or its answer, the pause's labels and section, the Linear issue, or the title."
+  @typedoc "What a projection mark names: the phase, a question's request comment or its answer, the pause's labels and section, the Linear issue, the title, the description a run's summary tool wrote, or the review brief."
   @type projection_name ::
-          :phase
-          | :pause
-          | :linear_issue
-          | :title
+          plain_projection()
           | {:question_comment, String.t()}
           | {:question_answer, String.t(), String.t() | nil}
 
@@ -382,8 +385,15 @@ defmodule SymphonyElixir.TicketState do
           updated_at: DateTime.t() | nil
         }
 
-  @typedoc "The Linear comment that is the ticket's review brief; its `url` is nil until Linear answered the write that created it."
-  @type review_brief :: %{comment_id: String.t(), url: String.t() | nil}
+  @typedoc """
+  The Linear comment that is the ticket's review brief; its `url` is nil until Linear answered the
+  write that created it, and its `pending_body` is there while Linear could not be given that text.
+  """
+  @type review_brief :: %{
+          required(:comment_id) => String.t(),
+          required(:url) => String.t() | nil,
+          optional(:pending_body) => String.t()
+        }
 
   @typedoc """
   When each person last looked at the ticket, by the person's name (`SymphonyElixir.Marks`): a view
@@ -428,6 +438,9 @@ defmodule SymphonyElixir.TicketState do
   @observed_fields ~w(issue_identifier references phase title description team project labels priority assignee parent url created_at source_updated_at)a
 
   @linear "linear"
+
+  # The projections to Linear a ticket has one of, named by their type alone (`t:projection/0`).
+  @plain_projections [:phase, :pause, :linear_issue, :title, :description, :review_brief]
 
   @doc """
   A new record for `repo_key`'s `issue_id`, with any `attrs` applied. `attrs` may set `:phase`,
@@ -675,7 +688,7 @@ defmodule SymphonyElixir.TicketState do
 
   @doc """
   Marks a projection of the record to Linear as failed (`t:projection/0`): `projection` is `:phase`,
-  `:pause`, `:title`, `{:question_comment, question_id}` or `{:question_answer, question_id, comment_id}`, and `error` what Linear said. A mark of the same projection is replaced,
+  `:pause`, `:title`, `:description`, `:review_brief`, `{:question_comment, question_id}` or `{:question_answer, question_id, comment_id}`, and `error` what Linear said. A mark of the same projection is replaced,
   so a record keeps one per projection, the latest.
   """
   @spec mark_projection(t(), projection_name(), term(), DateTime.t()) :: t()
@@ -696,14 +709,11 @@ defmodule SymphonyElixir.TicketState do
     %{record | pending_projection: Enum.reject(record.pending_projection, &same_mark?(&1, mark))}
   end
 
-  @doc "The projection a mark names: `:phase`, `:pause`, `:linear_issue`, `:title`, `{:question_comment, question_id}` or `{:question_answer, question_id, comment_id}`."
+  @doc "The projection a mark names: `:phase`, `:pause`, `:linear_issue`, `:title`, `:description`, `:review_brief`, `{:question_comment, question_id}` or `{:question_answer, question_id, comment_id}`."
   @spec projection_of(projection()) :: projection_name()
   def projection_of(%{type: :question_comment, question: id}), do: {:question_comment, id}
   def projection_of(%{type: :question_answer, question: id} = mark), do: {:question_answer, id, Map.get(mark, :comment)}
-  def projection_of(%{type: :phase}), do: :phase
-  def projection_of(%{type: :pause}), do: :pause
-  def projection_of(%{type: :linear_issue}), do: :linear_issue
-  def projection_of(%{type: :title}), do: :title
+  def projection_of(%{type: type}) when type in @plain_projections, do: type
 
   @doc """
   Whether the ticket's Linear copy is behind: it was created in Symphony and its Linear issue is not
@@ -716,10 +726,7 @@ defmodule SymphonyElixir.TicketState do
 
   defp same_mark?(mark, other), do: projection_of(mark) == projection_of(other) and mark.at == Map.get(other, :at)
 
-  defp projection_key(:phase), do: %{type: :phase}
-  defp projection_key(:pause), do: %{type: :pause}
-  defp projection_key(:linear_issue), do: %{type: :linear_issue}
-  defp projection_key(:title), do: %{type: :title}
+  defp projection_key(type) when type in @plain_projections, do: %{type: type}
   defp projection_key({:question_comment, id}) when is_binary(id), do: %{type: :question_comment, question: id}
 
   defp projection_key({:question_answer, id, comment}) when is_binary(id) and (is_binary(comment) or is_nil(comment)),
@@ -737,10 +744,8 @@ defmodule SymphonyElixir.TicketState do
 
     # A hold's label, which the pause projector writes since the holds were retired, is the pause's.
     case Map.get(mark, :type) do
-      type when type in [:pause, :hold_label] -> [Map.merge(%{type: :pause}, stamps)]
-      :phase -> [Map.merge(%{type: :phase}, stamps)]
-      :linear_issue -> [Map.merge(%{type: :linear_issue}, stamps)]
-      :title -> [Map.merge(%{type: :title}, stamps)]
+      :hold_label -> [Map.merge(%{type: :pause}, stamps)]
+      type when type in @plain_projections -> [Map.merge(%{type: type}, stamps)]
       :question_comment -> question_mark(Map.get(mark, :question), stamps)
       :question_answer -> answer_mark(Map.get(mark, :question), map_string(mark, :comment), stamps)
       _unknown -> []
@@ -945,7 +950,11 @@ defmodule SymphonyElixir.TicketState do
   defp text(value) when is_binary(value), do: value
   defp text(_value), do: nil
 
-  defp normalize_review_brief(%{comment_id: comment_id} = brief) when is_binary(comment_id), do: %{comment_id: comment_id, url: map_string(brief, :url)}
+  defp normalize_review_brief(%{comment_id: comment_id} = brief) when is_binary(comment_id) do
+    pending = with body when is_binary(body) <- Map.get(brief, :pending_body), do: %{pending_body: body}
+    Map.merge(%{comment_id: comment_id, url: map_string(brief, :url)}, pending || %{})
+  end
+
   defp normalize_review_brief(_none), do: nil
 
   # A record read before links kept their id and state holds the blocker's identifier alone.

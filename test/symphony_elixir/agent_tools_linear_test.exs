@@ -1806,6 +1806,70 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       assert stored_brief().url == url
     end
 
+    test "a brief written while Linear is out of reach is kept, the last one, and written once Linear answers", ctx do
+      down = fn _query, _variables, _opts -> {:error, {:linear_api_request, %Req.TransportError{reason: :closed}}} end
+
+      for body <- ["First", "Second"] do
+        assert {:ok, %{"result" => "kept", "message" => "Linear could not be reached. " <> _what_symphony_does}} =
+                 Linear.write_review_brief(ctx.context, body, linear_client: down)
+      end
+
+      assert %{comment_id: id, url: nil, pending_body: "Second"} = stored_brief()
+      assert [%{type: :review_brief}] = RunStore.get_ticket_state("issue-current").pending_projection
+
+      assert {:error, {:linear_api_request, _reason}} = Linear.write_pending_review_brief("issue-current", linear_client: down)
+      assert %{pending_body: "Second"} = stored_brief()
+
+      # Linear answers that it has no such comment, then goes away again before the create: the text stays.
+      create_fails = fn query, variables, opts ->
+        client = if query =~ "SymphonyAgentCreateReviewBrief", do: down, else: ctx.client
+        client.(query, variables, opts)
+      end
+
+      assert {:error, {:linear_api_request, _reason}} = Linear.write_pending_review_brief("issue-current", linear_client: create_fails)
+      assert %{pending_body: "Second"} = stored_brief()
+
+      assert :ok = Linear.write_pending_review_brief("issue-current", linear_client: ctx.client)
+      assert [{written, "Second"}] = Map.to_list(comments(ctx.linear))
+      assert stored_brief() == %{comment_id: written, url: comment_url(written)}
+      assert written != id
+
+      # Nothing is kept any more, and an edit made while Linear is down is kept for the same comment.
+      flush_linear_calls()
+      assert :ok = Linear.write_pending_review_brief("issue-current", linear_client: ctx.client)
+      refute_received {:linear_called, _name, _variables, _brief}
+      assert {:ok, %{"result" => "kept"}} = Linear.write_review_brief(ctx.context, "Third", linear_client: down)
+      assert :ok = Linear.write_pending_review_brief("issue-current", linear_client: ctx.client)
+      assert comments(ctx.linear) == %{written => "Third"}
+    end
+
+    test "a link the summary block could not be given is kept with the description", ctx do
+      opts = [linear_client: ctx.client, today: ~D[2026-10-06]]
+      assert {:ok, _summary} = Linear.update_issue_summary(ctx.context, %{"status" => "Working", "changelog_entry" => "Started"}, opts)
+
+      no_description = fn query, variables, client_opts ->
+        if query =~ "SymphonyAgentUpdateIssueDescription", do: {:error, {:linear_api_status, 503, "busy"}}, else: ctx.client.(query, variables, client_opts)
+      end
+
+      assert {:ok, %{"url" => url, "result" => "created"}} = Linear.write_review_brief(ctx.context, "First", linear_client: no_description)
+      record = RunStore.get_ticket_state("issue-current")
+      assert record.shown_description =~ "**Review brief:** [Review brief](#{url})"
+      assert [%{type: :description}] = record.pending_projection
+    end
+
+    test "a brief for a ticket whose Linear issue is not created yet is kept; one for a ticket with none is refused", ctx do
+      no_linear = fn _query, _variables, _opts -> flunk("Linear should not be called") end
+      reference = %{system: "linear", id: "11111111-1111-4111-8111-111111111111", key: nil, url: nil}
+      record = %{repo_key: "repo-a", issue_id: "issue-current", issue_identifier: "TP-7", description: "Ship it.", references: [reference]}
+      :ok = RunStore.put_ticket_state(TicketState.mark_projection(record, :linear_issue, :linear_down))
+
+      assert {:ok, %{"result" => "kept"}} = Linear.write_review_brief(ctx.context, "First", linear_client: no_linear)
+      assert %{comment_id: _chosen, url: nil, pending_body: "First"} = stored_brief()
+
+      :ok = RunStore.put_ticket_state(%{record | references: []})
+      assert {:error, :no_linear_reference} = Linear.write_review_brief(ctx.context, "First", linear_client: no_linear)
+    end
+
     test "two calls at once write one comment", ctx do
       calls = for body <- ["One", "Two"], do: Task.async(fn -> Linear.write_review_brief(ctx.context, body, linear_client: ctx.client) end)
       results = for {:ok, %{"result" => result}} <- Task.await_many(calls), do: result

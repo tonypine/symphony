@@ -3,6 +3,7 @@ defmodule SymphonyElixir.TicketObservationTest do
 
   import ExUnit.CaptureLog
 
+  alias SymphonyElixir.AgentTools.Linear, as: LinearTools
   alias SymphonyElixir.Situation.Recorder
   alias SymphonyElixir.{TicketEvents, TicketObservation, TicketSignals, TicketState, TransitionGuard}
 
@@ -517,6 +518,45 @@ defmodule SymphonyElixir.TicketObservationTest do
       assert record(repo_key).pending_projection == []
     end
 
+    test "the summary block and the review brief a run wrote while Linear was down are written once it answers", %{repo_key: repo_key} do
+      {:ok, _outcome} = observe_existing(repo_key, linear_issue(%{updated_at: ~U[2026-01-01 00:00:00Z]}), now: @now)
+      down = fn _query, _variables, _opts -> {:error, {:linear_api_request, %Req.TransportError{reason: :closed}}} end
+      context = %{issue_id: "issue-observed"}
+
+      summary = %{"status" => "PR open", "changelog_entry" => "Opened the PR"}
+      assert {:ok, %{"result" => "kept"}} = LinearTools.update_issue_summary(context, summary, linear_client: down)
+      assert {:ok, %{"result" => "kept"}} = LinearTools.write_review_brief(context, "Check the new row", linear_client: down)
+      assert ["description", "review_brief"] = pending_types(repo_key)
+
+      # Linear is still down for one poll.
+      reply(:update_issue_description, {:error, :linear_down})
+      on_exit(fn -> :persistent_term.erase({ReconcileTracker, :update_issue_description}) end)
+      capture_log(fn -> reconcile(repo_key, [linear_issue()], linear_client: down) end)
+      assert_received {:tracker, {:update_issue_description, "issue-observed", _text}}
+      assert ["description", "review_brief"] = pending_types(repo_key)
+
+      reply(:update_issue_description, :ok)
+      reconcile(repo_key, [linear_issue()], linear_client: brief_client(self()))
+      assert_received {:tracker, {:update_issue_description, "issue-observed", written}}
+      assert written =~ "**Status:** PR open"
+      assert_received {:brief_written, "Check the new row"}
+      assert pending_types(repo_key) == []
+      assert %{url: "https://linear.app/acme/brief"} = brief = record(repo_key).review_brief
+      refute Map.has_key?(brief, :pending_body)
+    end
+
+    test "what a run wrote waits while the ticket's Linear issue is not created yet", %{repo_key: repo_key} do
+      marked!(repo_key, "In Progress", :description)
+      record = TicketState.mark_projection(record(repo_key), :linear_issue, :linear_down, @phase_at)
+      mark = Enum.find(record.pending_projection, &(&1.type == :linear_issue))
+
+      # The issue's own create is the next run's: this one lists the marks before it.
+      :ok = RunStore.put_ticket_state(%{record | removed_at: nil, pending_projection: Enum.reject(record.pending_projection, &(&1 == mark)) ++ [mark]})
+      capture_log(fn -> reconcile(repo_key, []) end)
+      assert "description" in pending_types(repo_key)
+      refute_received {:tracker, {:update_issue_description, _issue_id, _text}}
+    end
+
     test "the labels the pause projector could not write are written once Linear answers, and no decision reaches the description (TP-1243)", %{repo_key: repo_key} do
       ticket = {:ticket, repo_key, "issue-observed"}
       on_exit(fn -> for call <- [:update_issue_description], do: :persistent_term.erase({ReconcileTracker, call}) end)
@@ -815,8 +855,30 @@ defmodule SymphonyElixir.TicketObservationTest do
   defp counts, do: Map.drop(TicketObservation.summary(), [:reconcile])
 
   # Reconciles with the fake tracker, and waits for the follow-up.
-  defp reconcile(repo_key, issues) do
-    opts = [now: @now, tracker: ReconcileTracker, task_supervisor: @moves]
+  defp pending_types(repo_key), do: record(repo_key).pending_projection |> Enum.map(&to_string(&1.type)) |> Enum.sort()
+
+  # A Linear that takes the review brief: the edit of a comment it does not hold, then the create.
+  defp brief_client(test_pid) do
+    fn query, variables, _opts ->
+      cond do
+        query =~ "SymphonyAgentUpdateComment" ->
+          {:ok, %{"errors" => [%{"message" => "Entity not found: Comment"}], "data" => nil}}
+
+        query =~ "SymphonyAgentExistingComment" ->
+          {:ok, %{"data" => %{"comments" => %{"nodes" => []}}}}
+
+        query =~ "SymphonyAgentCreateReviewBrief" ->
+          send(test_pid, {:brief_written, variables.body})
+          {:ok, %{"data" => %{"commentCreate" => %{"success" => true, "comment" => %{"id" => variables.id, "url" => "https://linear.app/acme/brief"}}}}}
+
+        query =~ "SymphonyAgentUpdateIssueDescription" ->
+          {:ok, %{"data" => %{"issueUpdate" => %{"success" => true, "issue" => %{"id" => variables.id}}}}}
+      end
+    end
+  end
+
+  defp reconcile(repo_key, issues, more \\ []) do
+    opts = [now: @now, tracker: ReconcileTracker, task_supervisor: @moves] ++ more
     counts = TicketObservation.reconcile_all(repo_key, issues, opts ++ [identity: :linear])
     settle()
     counts

@@ -79,7 +79,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       "description" =>
         "Write the ticket's review brief, the one comment that tells a person what to review. The first call creates the comment; every later call, from any run of the ticket, " <>
           "edits that same comment in place, so pass the whole brief each time. Symphony keeps which comment it is and points the review brief link of the issue's summary block at it. " <>
-          "Returns the comment's `url` and `result`: `created` or `edited`.",
+          "Returns the comment's `url` and `result`: `created` or `edited`, or `kept` when Linear could not be reached and Symphony writes the brief there later.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,

@@ -3047,7 +3047,8 @@ slot over `issues.poll_interval_ms`, and a poll that fails is tried again after
   ticket gets its record, and drift on a phase Symphony owns is moved back;
 - makes again each write to Linear that failed: a move of Symphony's or the Director's whose Linear
   write failed leaves the record moved and marked (`pending_projection`), and so does a hold's label
-  that could not be set or cleared; the run reads the record again just before the write, writes its
+  that could not be set or cleared, and the summary block or review brief a run wrote while Linear
+  could not be reached; the run reads the record again just before the write, writes its
   phase, or sets or clears the label as it holds the hold, and drops that mark (a newer one, from a
   write that failed meanwhile, stays for the next run). A ticket the poll already shows as the record says
   is not written again; a mark whose phase is no longer Symphony's, or whose ticket was removed, is
