@@ -414,6 +414,8 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     assert %{"success" => true} = UiSessions.call_tool_unkept(pass, "ui_look", %{"target" => "window"})
     assert %{"output" => drawn} = UiSessions.draw_entries(pass, %{"width" => 400, "entries" => [%{"component" => "Button", "state" => "default", "appearance" => "dark"}]})
     assert %{"gap" => "ui_catalog_draw"} = Jason.decode!(drawn)
+    assert %{"output" => listed} = UiSessions.list_entries(pass, %{})
+    assert %{"gap" => "ui_catalog_list"} = Jason.decode!(listed)
     assert %{evidence: ["runner-picture", "runner-tree"]} = UiSessions.pass_result(pass)
     assert UiSessions.evidence_directory(pass) == context.evidence
     GenServer.stop(pass)

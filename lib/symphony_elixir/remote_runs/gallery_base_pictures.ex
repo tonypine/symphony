@@ -4,8 +4,8 @@ defmodule SymphonyElixir.RemoteRuns.GalleryBasePictures do
   Symphony so that no later pass of any ticket, on any host, draws the same base again.
 
   A picture is kept once, whatever sets hold it, under the SHA-256 of its bytes:
-  `gallery-bases/<repo_key>/pictures/<sha256>` of the state folder. A set, the pictures of one width, is the list of their
-  names with each one's SHA-256: `gallery-bases/<repo_key>/<key>.json`. Two sets of one Gallery differ by the few pictures a change
+  `gallery-bases/<repo_key>/pictures/<sha256>` of the state folder. A set, the pictures drawn so far at one width and the file of
+  what their Gallery lists, is the list of their names with each one's SHA-256: `gallery-bases/<repo_key>/<key>.json`. Two sets of one Gallery differ by the few pictures a change
   changed, so a run sends, and reads, those few alone.
 
   A run asks to keep a set (`keep/3`) and is told which of its pictures are not here: it sends each (`put_picture/3`) and

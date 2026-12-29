@@ -41,7 +41,9 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   the base is the merge-base of the base branch on `origin` with `HEAD`, checked out beside the
   workspace; a second pass of `ui_*` sessions (`open_base`) asks the base's catalog there, as its own manifest
   says, so its dependencies are installed and its own build is made as the change's are. The change's app is stopped before: the two passes are two
-  holders of one desktop, and the base's would wait for it. Every catalog entry and state is drawn on both at the QA
+  holders of one desktop, and the base's would wait for it. Each side first says what its catalog lists
+  (`UiSessions.list_entries/2`); an entry both list as drawn from the same (`sources_sha256`) is drawn on neither
+  (`left_out`, how many pictures that saves a side), and of a catalog that does not tell every entry is drawn. The others are drawn, each state, at the QA
   target's width and appearance, or, where no check names a size, at the width of each of the app's own
   (`gallery_windows`), each side's in one run of its gallery a size (`UiSessions.draw_entries/2`),
   without keeping a picture as evidence; an entry that is not drawn fails the comparison, counted under its reason. Each side's
@@ -50,13 +52,14 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   (`no_base`, which `qa_gallery` answers too, for the plan). A change whose own name none is refused before anything
   starts, told to merge the base branch or to change its manifest. A base is drawn once at each width: the pictures of
   each are a set of their own, read from `base_store` when a pass drew the same before (the same tree, width, appearances
-  and all else they are drawn from, `SymphonyElixir.Runner.GalleryBasePictures`), whatever other sizes that pass drew. The
-  base is drawn at the widths with none there, or damaged ones, alone, and those are kept there. The change's pictures are kept there too, once drawn, as a base's are, by the tree of its commit: once it is
+  and all else they are drawn from, `SymphonyElixir.Runner.GalleryBasePictures`), whatever other sizes that pass drew. A
+  set holds what the base's catalog lists too, so a pass that finds one opens no base to know what to draw. The
+  base is drawn at the widths with none there, damaged ones, or without a picture this pass compares, alone, and those are kept there, beside what the set had. The change's pictures are kept there too, once drawn, as a base's are, by the tree of its commit: once it is
   merged up to date with its base branch, that tree is the base of the next ticket. They are not when the workspace is not what `HEAD` holds, or
   when the manifest the pass goes by (`run_manifest`) is not the commit's own, since no base would be drawn so. The answer says
   where the base's came from (`base_pictures`: those `read` from the store and those `drawn`, each when there are, with how many
   `pictures` and the `seconds`; for the drawn what the store was asked for and why it had none, `missed`, and why they were
-  not kept if they were not, `not_kept`), how long the change's took to draw and keep (`change_seconds`) and why they were not kept if they were not
+  not kept if they were not, `not_kept`), how long the change's took to list, draw and keep (`change_seconds`) and why they were not kept if they were not
   (`change_not_kept`). The pairs are compared by
   bytes, then by pixels (`SymphonyElixir.Png`), and the change's pictures that
   changed or are new are copied into the pass's evidence folder (`gallery/`), for the design check.
@@ -88,6 +91,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   # Where in the pass's evidence folder the Gallery pictures to judge are.
   @gallery_folder "gallery"
+  # The file a kept set of pictures says in what its gallery lists.
+  @entries_file "entries.json"
   # Where the name a picture is kept by leaves room for its size's.
   @size_mark "@"
   @manifest_path ".symphony/manifest.yml"
@@ -179,8 +184,14 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
          :ok <- drawable(windows),
          {:ok, base} <- merge_base(state),
          {drawn_by, _args_or_why} = base_form when drawn_by != :error <- base_drawing(state, base),
-         {{:ok, head, not_kept}, change_seconds} <- timed(fn -> change_pictures(driver, state, windows) end),
-         {:ok, base_drawn, base_pictures} <- base_pictures(state, base, base_form, {windows, head}),
+         keys = change_keys(state, windows),
+         kept_base = kept_base(state, base, base_form, windows),
+         {{:ok, entries, drawn}, list_seconds} <- timed(fn -> change_gallery(driver, state, windows, kept_base) end),
+         {:ok, base_side} <- opened_base(state, kept_base, {windows, entries}),
+         to_draw = drawn_from_others(entries, base_side.entries),
+         change = {entries, to_draw, drawn},
+         {{:ok, head, not_kept}, draw_seconds} <- timed(fn -> change_pictures(state, windows, change, keys) end),
+         {:ok, base_drawn, base_pictures} <- base_pictures(state, base_side, {windows, entries}, head),
          compared = compare(head, base_drawn),
          {:ok, saved} <- save(state, head, compared.changed ++ compared.new) do
       {files, judged} = judged_before(state, {windows, head}, saved)
@@ -193,8 +204,9 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
         "new" => compared.new,
         "removed" => compared.removed,
         "same" => compared.same,
+        "left_out" => (count_states(entries) - count_states(to_draw)) * length(windows) * length(state.catalog_appearances),
         "files" => files,
-        "change_seconds" => change_seconds
+        "change_seconds" => list_seconds + draw_seconds
       }
 
       base_pictures = if base_pictures, do: %{"base_pictures" => base_pictures}, else: %{}
@@ -225,7 +237,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     with {:ok, manifest} <- manifest_drawing_a_list(state, head) do
       keys = pictures_keys(state, {"judged", head}, manifest, windows)
       held = held(drawn)
-      kept = for {width, key} <- keys, do: {width, with({:ok, key} <- key, do: state.base_store.fetch.(key, held))}
+      kept = for {width, key} <- keys, do: {width, with({:ok, key} <- key, do: state.base_store.fetch.(key, held, &String.ends_with?(&1, ".png")))}
       unread = Enum.find_value(kept, fn {_width, answer} -> match?({:error, _why}, answer) && answer end)
       unread || {:ok, in_files(Map.new(kept, fn {width, {:ok, pictures}} -> {width, pictures} end), windows)}
     end
@@ -513,17 +525,44 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     end
   end
 
-  # The change's pictures, and why they were not kept for the pass whose base this commit's tree will be.
-  defp change_pictures(driver, state, windows) do
-    keys = change_keys(state, windows)
+  # What the change's gallery lists and, once the base's entries are known, its pictures of those that may differ from
+  # them, in one start of it: a start may build it again. Its app is stopped after, since the base's holds the same
+  # desktop.
+  defp change_gallery(driver, state, windows, kept_base) do
+    Agent.update(driver, &%{&1 | running: nil})
 
-    with {:ok, head} <- head_pictures(driver, state, windows),
-         drawn = read_all(head),
-         :ok <- all_read("change", in_files(drawn, windows)) do
-      not_kept = keep_each(state, drawn, keys, change_keys(state, windows))
-      {:ok, in_files(head, windows), put_not_kept(%{}, "change_not_kept", not_kept, drawn)}
+    with_fresh_app(state, fn ->
+      with {:ok, entries} <- catalog(state.ui_sessions, product_arguments(state)),
+           {:ok, drawn} <- drawn_beside(state, windows, entries, kept_base),
+           do: {:ok, entries, drawn}
+    end)
+  end
+
+  defp drawn_beside(_state, _windows, _entries, %{entries: :not_kept}), do: {:ok, nil}
+  defp drawn_beside(state, windows, entries, base), do: draw_change(state, windows, drawn_from_others(entries, base.entries))
+
+  defp draw_change(state, windows, to_draw) do
+    draw_all(state.ui_sessions, product_arguments(state), to_draw, {windows, state.catalog_appearances})
+  end
+
+  # The change's pictures of the entries `to_draw`, unless they are drawn, and why they were not kept for the pass whose
+  # base this commit's tree will be. They are kept beside all the `entries` its gallery lists.
+  defp change_pictures(state, windows, {entries, to_draw, drawn}, keys) do
+    with {:ok, head} <- change_drawn(state, windows, to_draw, drawn),
+         read = read_all(head),
+         :ok <- all_read("change", in_files(read, windows)) do
+      pictures = Map.new(read, fn {width, pictures} -> {width, bytes(pictures)} end)
+      not_kept = keep_each(state, pictures, entries, {keys, change_keys(state, windows)})
+      {:ok, in_files(head, windows), put_not_kept(%{}, "change_not_kept", not_kept, read)}
     end
   end
+
+  defp change_drawn(state, windows, [], nil), do: draw_change(state, windows, [])
+
+  defp change_drawn(state, windows, to_draw, nil),
+    do: with_fresh_app(state, fn -> draw_change(state, windows, to_draw) end)
+
+  defp change_drawn(_state, _windows, _to_draw, drawn), do: {:ok, drawn}
 
   # The keys, by width, a later pass asks for when its base's tree is this commit's. None when something else than
   # that tree draws the change.
@@ -551,21 +590,27 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     end
   end
 
-  defp head_pictures(driver, state, windows) do
-    Agent.update(driver, &%{&1 | running: nil})
-
-    with_fresh_app(state, fn ->
-      with {:ok, entries} <- catalog(state.ui_sessions, product_arguments(state)) do
-        draw_all(state.ui_sessions, product_arguments(state), entries, {windows, state.catalog_appearances})
-      end
-    end)
+  defp catalog(sessions, arguments) do
+    listed = answer(UiSessions.list_entries(sessions, arguments))
+    with {:ok, %{"entries" => entries}} <- listed, do: {:ok, read_entries(entries)}
   end
 
-  defp catalog(sessions, arguments) do
-    with {:ok, %{"entries" => entries}} <- answer(UiSessions.call_tool_unkept(sessions, "ui_catalog_list", arguments)) do
-      {:ok, for(%{"component" => name} = entry <- entries, is_binary(name), do: %{component: name, states: states(entry)})}
+  defp read_entries(entries) do
+    for %{"component" => name} = entry <- entries, is_binary(name) do
+      %{component: name, states: states(entry), sources: entry["sources_sha256"]}
     end
   end
+
+  # The entries of one side that the other's may be another picture of: each one the other side does not list as drawn
+  # from the same, and so every one of a gallery that does not tell what its entries are drawn from.
+  defp drawn_from_others(entries, nil), do: entries
+
+  defp drawn_from_others(entries, of_other_side) do
+    told = for %{sources: "" <> sources} = entry <- of_other_side, do: {entry.component, sources}
+    Enum.reject(entries, &({&1.component, &1.sources} in told))
+  end
+
+  defp count_states(entries), do: Enum.sum_by(entries, &length(&1.states))
 
   defp states(%{"states" => [_ | _] = states}), do: Enum.filter(states, &is_binary/1)
   defp states(_entry), do: ["default"]
@@ -661,11 +706,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   defp draw_at_width(sessions, product, entries, {width, appearances}) do
     directory = UiSessions.evidence_directory(sessions)
-
-    asked =
-      for entry <- entries, entry_state <- entry.states, appearance <- appearances do
-        %{"component" => entry.component, "state" => entry_state, "appearance" => appearance}
-      end
+    asked = asked_entries(entries, appearances)
 
     with {:ok, %{"drawn" => drawn}} <- answer(UiSessions.draw_entries(sessions, Map.merge(product, %{"width" => width, "entries" => asked}))),
          answered = Enum.zip(asked, drawn),
@@ -678,6 +719,14 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
       {:ok, Enum.reduce(named, %{}, &Map.merge(&2, &1))}
     end
   end
+
+  defp asked_entries(entries, appearances) do
+    for entry <- entries, entry_state <- entry.states, appearance <- appearances do
+      %{"component" => entry.component, "state" => entry_state, "appearance" => appearance}
+    end
+  end
+
+  defp picture_labels(entries, appearances), do: for(asked <- asked_entries(entries, appearances), do: picture_label(asked, appearances))
 
   defp all_drawn(answered) do
     undrawn =
@@ -733,32 +782,57 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   defp slug(text), do: text |> String.downcase() |> String.replace(~r/[^a-z0-9]+/, "-") |> String.trim("-")
 
-  # The base's pictures, and where they came from: each size's from the store, when a pass drew the same before,
-  # and the other sizes', all in one go, drawn now and kept there.
-  defp base_pictures(_state, _base, {:no_list, _why}, _drawn), do: {:ok, %{}, nil}
+  # The base as the store knows it: the `entries` its gallery lists, which a set holds beside the pictures, nil for a
+  # base with no gallery to compare with. When no width's set tells them (`asked`, why), only its own gallery can.
+  defp kept_base(_state, _base, {:no_list, _why}, _windows), do: %{entries: nil}
 
-  defp base_pictures(state, base, {:ok, manifest}, {windows, head}) do
+  defp kept_base(state, base, {:ok, manifest}, windows) do
     keys = pictures_keys(state, {"base", base}, manifest, windows)
+    asked = for {width, {:ok, key}} <- keys, into: %{}, do: {width, kept_entries(state, key)}
+    entries = List.first(for({_width, {:ok, entries}} <- asked, do: entries), :not_kept)
+    %{commit: base, manifest: manifest, keys: keys, asked: asked, entries: entries}
+  end
+
+  defp kept_entries(state, key) do
+    with {:ok, %{@entries_file => json}} <- state.base_store.fetch.(key, [], &(&1 == @entries_file)) do
+      {:ok, json |> Jason.decode!() |> read_entries()}
+    end
+  end
+
+  # The base with the entries its own gallery lists, when the store did not tell them, and the pictures of those the
+  # change's may differ from (`drawn`), in the one start that takes.
+  defp opened_base(state, %{entries: :not_kept} = base, change) do
+    with {:ok, entries, drawn} <- draw_and_keep_base(state, base, change, base.asked) do
+      {:ok, Map.merge(base, %{entries: entries, drawn: drawn})}
+    end
+  end
+
+  defp opened_base(_state, base, _change), do: {:ok, base}
+
+  # The base's pictures of the entries the change's may differ from, and where they came from: each size's from the
+  # store, when passes drew them before, and the other sizes', all in one go, drawn now and kept there.
+  defp base_pictures(_state, %{entries: nil}, _change, _head), do: {:ok, %{}, nil}
+  defp base_pictures(_state, %{drawn: {pictures, told}}, {windows, _entries}, _head), do: {:ok, in_files(pictures, windows), %{"drawn" => told}}
+
+  defp base_pictures(state, side, {windows, entries}, head) do
+    labels = MapSet.new(picture_labels(drawn_from_others(side.entries, entries), state.catalog_appearances))
     held = held(head)
-    {asked, read_seconds} = timed(fn -> for {width, {:ok, key}} <- keys, into: %{}, do: {width, state.base_store.fetch.(key, held)} end)
+    {asked, read_seconds} = timed(fn -> for {width, {:ok, key}} <- side.keys, into: %{}, do: {width, kept_pictures(state, key, held, labels)} end)
     read = for {width, {:ok, pictures}} <- asked, into: %{}, do: {width, Map.new(pictures, fn {name, bytes} -> {name, {:ok, bytes}} end)}
     missing = Enum.reject(windows, &is_map_key(read, &1.width))
+    read_told = %{"pictures" => count(read), "seconds" => read_seconds}
 
-    case timed(fn -> drawn_and_kept(state, base, manifest, missing, keys) end) do
-      {{:ok, drawn, not_kept}, draw_seconds} ->
-        read_told = %{"pictures" => count(read), "seconds" => read_seconds}
+    with {:ok, _entries, {drawn, drawn_told}} <- draw_and_keep_base(state, side, {missing, entries}, asked) do
+      sides = [{"read", read, read_told}, {"drawn", drawn, drawn_told}]
+      {:ok, in_files(Map.merge(read, drawn), windows), for({from, pictures, facts} <- sides, pictures != %{}, into: %{}, do: {from, facts})}
+    end
+  end
 
-        drawn_told =
-          %{"pictures" => count(drawn), "seconds" => draw_seconds}
-          |> put_missed(base, asked)
-          |> put_not_kept("not_kept", not_kept, drawn)
-
-        sides = [{"read", read, read_told}, {"drawn", drawn, drawn_told}]
-        told = for {from, pictures, facts} <- sides, pictures != %{}, into: %{}, do: {from, facts}
-        {:ok, in_files(Map.merge(read, drawn), windows), told}
-
-      {error, _seconds} ->
-        error
+  # The pictures of `labels` the set kept by `key` holds, or why not when it lacks one: a pass draws the entries its own
+  # change may differ in, so a base's set holds those that passes asked for so far.
+  defp kept_pictures(state, key, held, labels) do
+    with {:ok, pictures} <- state.base_store.fetch.(key, held, &(String.replace(&1, ~r/-\d+\.png\z/, "") in labels)) do
+      if Enum.all?(labels, &is_map_key(pictures, "#{&1}-1.png")), do: {:ok, pictures}, else: {:error, "the ones kept are of other entries"}
     end
   end
 
@@ -767,31 +841,60 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   defp count(pictures), do: pictures |> Map.values() |> Enum.sum_by(&map_size/1)
 
-  defp drawn_and_kept(_state, _base, _manifest, [], _keys), do: {:ok, %{}, []}
+  defp draw_and_keep_base(_state, side, {[], _entries}, _asked), do: {:ok, side.entries, {%{}, %{}}}
 
-  defp drawn_and_kept(state, base, manifest, windows, keys) do
-    with {:ok, drawn} <- draw_checked_out_base(state, base, manifest, windows),
-         :ok <- all_read("base", in_files(drawn, windows)) do
-      {:ok, drawn, keep_each(state, drawn, keys, pictures_keys(state, {"base", base}, manifest, windows))}
+  # The base drawn at `windows` from its own checkout, and kept with what the store holds of it at each width: the
+  # entries it lists, its pictures and what is told of them, which names what the store was `asked` and had not.
+  defp draw_and_keep_base(state, side, {windows, entries}, asked) do
+    {result, seconds} =
+      timed(fn ->
+        with {:ok, listed, drawn} <- draw_checked_out_base(state, side, {windows, entries}),
+             :ok <- all_read("base", in_files(drawn, windows)),
+             do: {:ok, listed, drawn, keep_base(state, side, windows, {listed, drawn})}
+      end)
+
+    with {:ok, listed, drawn, not_kept} <- result do
+      told = %{"pictures" => count(drawn), "seconds" => seconds} |> put_missed(side.commit, asked) |> put_not_kept("not_kept", not_kept, drawn)
+      {:ok, listed, {drawn, told}}
     end
   end
 
-  # Keeps the pictures of each width as a set of its own, and answers the widths whose were not, each with why.
-  defp keep_each(state, drawn, keys, keys_after) do
-    for {width, pictures} <- drawn,
-        {:error, why} <- [keep(state, keys[width], keys_after[width], pictures)],
+  defp keep_base(state, side, windows, {listed, drawn}) do
+    sets = Map.new(drawn, fn {width, pictures} -> {width, Map.merge(kept_so_far(state, side, width), bytes(pictures))} end)
+    keep_each(state, sets, listed, {side.keys, pictures_keys(state, {"base", side.commit}, side.manifest, windows)})
+  end
+
+  # The pictures the base's set holds at `width`, of entries this pass does not compare: the ones drawn now are kept
+  # beside them.
+  defp kept_so_far(_state, %{entries: :not_kept}, _width), do: %{}
+
+  defp kept_so_far(state, side, width) do
+    with {:ok, key} <- side.keys[width],
+         {:ok, pictures} <- state.base_store.fetch.(key, [], &String.ends_with?(&1, ".png")) do
+      pictures
+    else
+      {:error, _why} -> %{}
+    end
+  end
+
+  defp bytes(pictures), do: Map.new(pictures, fn {name, {:ok, bytes}} -> {name, bytes} end)
+
+  # Keeps the pictures of each width as a set of its own, with the entries the gallery they are of lists, and answers
+  # the widths whose were not, each with why.
+  defp keep_each(state, pictures, entries, {keys, keys_after}) do
+    listed = Jason.encode!(for entry <- entries, do: %{"component" => entry.component, "states" => entry.states, "sources_sha256" => entry.sources})
+
+    for {width, pictures} <- pictures,
+        {:error, why} <- [keep(state, keys[width], keys_after[width], Map.put(pictures, @entries_file, listed))],
         do: {width, why}
   end
 
-  defp keep(_state, {:error, _why} = no_key, _after, _drawn), do: no_key
+  defp keep(_state, {:error, _why} = no_key, _after, _pictures), do: no_key
 
   # What they are drawn from may have changed while they were, as the day does: the key before is then not the
   # one after.
-  defp keep(state, {:ok, key} = same, same, drawn) do
-    state.base_store.keep.(key, Map.new(drawn, fn {name, {:ok, bytes}} -> {name, bytes} end))
-  end
-
-  defp keep(_state, _before, _after, _drawn), do: {:error, "what they are drawn from changed meanwhile"}
+  defp keep(state, {:ok, key} = same, same, pictures), do: state.base_store.keep.(key, pictures)
+  defp keep(_state, _before, _after, _pictures), do: {:error, "what they are drawn from changed meanwhile"}
 
   # What the store was asked for and did not have.
   defp put_missed(told, base, asked) do
@@ -852,7 +955,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   # Drawn from its own checkout and build by a pass of sessions of its own, which is stopped and whose
   # checkout is removed once drawn.
-  defp draw_checked_out_base(state, base, manifest, windows) do
+  defp draw_checked_out_base(state, %{commit: base, manifest: manifest}, change) do
     checkout = Prepare.beside_workspace(state.workspace, Path.basename(state.workspace) <> ".qa-base")
     _removed = git(state, ["worktree", "remove", "--force", checkout])
     File.rm_rf(checkout)
@@ -860,7 +963,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     case git(state, ["worktree", "add", "--force", "--detach", checkout, base]) do
       {_output, 0} ->
         try do
-          draw_base(state, {checkout, manifest}, windows)
+          draw_base(state, {checkout, manifest}, change)
         after
           _removed = git(state, ["worktree", "remove", "--force", checkout])
         end
@@ -870,7 +973,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     end
   end
 
-  defp draw_base(state, {checkout, manifest}, windows) do
+  defp draw_base(state, {checkout, manifest}, {windows, change_entries}) do
     alone? = if manifest, do: UiTools.catalog_needs_no_app?(manifest, state.product), else: state.catalog_needs_no_app?
     state = %{state | catalog_needs_no_app?: alone?}
 
@@ -882,8 +985,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
           with {:ok, _started} <- start_for_catalog(state, sessions),
                {:ok, entries} <- catalog(sessions, product),
-               {:ok, drawn} <- draw_all(sessions, product, entries, drawn_at) do
-            {:ok, read_all(drawn)}
+               {:ok, drawn} <- draw_all(sessions, product, drawn_from_others(entries, change_entries), drawn_at) do
+            {:ok, entries, read_all(drawn)}
           else
             {:error, {:qa_tool, code, detail}} -> gallery_failed("the base's catalog could not be drawn (#{code}: #{detail})")
           end

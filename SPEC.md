@@ -2594,10 +2594,11 @@ checks). The runner walks Symphony's QA steps on it as `QaAgent.Steps` walks the
 (`SymphonyElixir.Runner.QaSteps`): the build, launch, restart in a step's launch settings,
 resize, health check and quit are answered with the `ui_*` tools (`ui_start_app`, `ui_stop_app`,
 `ui_resize`, `ui_app_status`; `SymphonyElixir.Runner.QaStepDriver`); a step's page is the
-product's `page` launch setting; the Gallery's comparison draws each catalog whole in one
+product's `page` launch setting; the Gallery's comparison draws, of each catalog, the entries
+that aren't drawn from the same on both sides (an adapter MAY tell it, `sources_sha256` in `catalog_list`; every entry when it doesn't) in one
 run of its gallery (`UiSessions.draw_entries/2`), with no app started when the gallery's built program draws
 it, the base's in a second pass of sessions on a checkout of the merge-base, by its own manifest, unless a pass of any
-ticket already drew the same base, whose pictures Symphony keeps, a set for each width, by the base's git tree and all else they are drawn from
+ticket already drew the same base, whose pictures and list of entries Symphony keeps, a set for each width, by the base's git tree and all else they are drawn from
 (`SymphonyElixir.Runner.GalleryBasePictures`), and compares the
 pictures as the Mac does, keeping the changed and new ones as evidence; where the pass stands is
 kept in a file beside the workspace, so a restarted run goes on from it. `run.finished`'s

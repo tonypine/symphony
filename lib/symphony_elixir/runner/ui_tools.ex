@@ -513,6 +513,16 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   @doc """
+  Symphony's own list of the catalog: `ui_catalog_list`'s answer, each entry with its `sources_sha256` when the
+  adapter tells it, one SHA-256 of all its states are drawn from. An agent's list leaves it out.
+  """
+  @spec list_entries(map(), t()) :: {tool_result(), t()}
+  def list_entries(arguments, state) do
+    {body, state} = run_guarded(:list_entries, arguments, state)
+    {tool_result(body), state}
+  end
+
+  @doc """
   Symphony's own draw of catalog entries, all in one run of the gallery: `width` (px) and `entries`, each
   its `component`, `state` and `appearance`. Answers `drawn`, one per entry in their order: its
   `pictures`, or the `error` (`code`, `detail`) that kept it alone from being drawn.
@@ -920,6 +930,11 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp run("ui_catalog_list", arguments, state) do
+    {body, state} = run(:list_entries, arguments, state)
+    {without_sources(body), state}
+  end
+
+  defp run(:list_entries, arguments, state) do
     case catalog_owner(state, arguments) do
       nil -> no_session(state)
       owner -> on_catalog(state, owner, {"ui_catalog_list", Map.get(arguments, "catalog")}, "catalog_list", %{})
@@ -2598,6 +2613,9 @@ defmodule SymphonyElixir.Runner.UiTools do
         end
     end
   end
+
+  defp without_sources({:ok, %{"entries" => entries}}), do: {:ok, %{"entries" => Enum.map(entries, &Map.delete(&1, "sources_sha256"))}}
+  defp without_sources(not_listed), do: not_listed
 
   # A catalog's answer. An entry it does not have by the name asked, and lists under the same name written
   # another way (`CatalogEntries`), is drawn by the listed one, which its answer then says.

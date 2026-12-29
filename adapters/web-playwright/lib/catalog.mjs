@@ -1,7 +1,9 @@
 // The product's component catalog in a browser (protocol.schema.json, app_target.catalog): the page
 // of one component in one state is its url_template, filled in. A Storybook (kind storybook) says
 // what it holds in the index.json beside that page, and on the page itself whether the story drew.
+import { createHash } from "node:crypto";
 import { AdapterError } from "./errors.mjs";
+import { readStorySources } from "./story_sources.mjs";
 
 // How long a story has to draw once its page loaded.
 const STORY_DRAWS_WITHIN_MS = 10_000;
@@ -34,22 +36,40 @@ function storyIdPattern(template) {
 
 // A Storybook's components, each with its states, in the order the Storybook has them.
 export async function listEntries(catalog, baseUrl, fetchPage) {
+  return (await listComponents(catalog, baseUrl, fetchPage)).map(({ component, states }) => ({ component, states }));
+}
+
+// The same, each with the SHA-256 of all its stories are drawn from (story_sources.mjs), of a Storybook that tells it.
+export async function listEntriesWithSources(catalog, baseUrl, fetchPage, log) {
+  const components = await listComponents(catalog, baseUrl, fetchPage);
+  const storyFiles = [...new Set(components.flatMap((each) => each.storyFiles))];
+  const sources = await readStorySources(storyFiles, pageAddress(catalog.url_template, baseUrl), fetchPage, log);
+  return components.map(({ component, states, storyFiles: its }) => {
+    const read = its.map((storyFile) => sources.get(storyFile));
+    return { component, states, ...(read.every(Boolean) && { sources_sha256: createHash("sha256").update(read.join()).digest("hex") }) };
+  });
+}
+
+async function listComponents(catalog, baseUrl, fetchPage) {
   const template = templateOf(catalog);
   if (catalog.kind !== "storybook") throw new AdapterError("gap", `a catalog of kind ${catalog.kind} is a page, which lists no components`);
 
   const pattern = storyIdPattern(template);
-  const states = new Map();
-  for (const { id, type } of await storyIndex(template, baseUrl, fetchPage)) {
+  const components = new Map();
+  for (const { id, type, importPath } of await storyIndex(template, baseUrl, fetchPage)) {
     const read = type === "docs" ? null : pattern.exec(id);
     if (!read) continue;
     const { component, state } = read.groups;
-    states.set(component, [...(states.get(component) ?? []), state]);
+    const { states, storyFiles } = components.get(component) ?? { states: [], storyFiles: [] };
+    components.set(component, { component, states: [...states, state], storyFiles: [...new Set([...storyFiles, importPath])] });
   }
-  return Array.from(states, ([component, its]) => ({ component, states: its }));
+  return [...components.values()];
 }
 
+const pageAddress = (template, baseUrl) => new URL(template.split(/[?#]/)[0], baseUrl).href;
+
 async function storyIndex(template, baseUrl, fetchPage) {
-  const address = new URL("index.json", new URL(template.split(/[?#]/)[0], baseUrl)).href;
+  const address = new URL("index.json", pageAddress(template, baseUrl)).href;
   let index;
   try {
     const response = await fetchPage(address);

@@ -75,7 +75,9 @@ to `registry.yml`.
   the catalog's own product when it names one (`catalog.product`). A catalog in a browser has a `url_template`,
   the address of one entry with `{component}`, `{state}` and, when the page takes its appearance there,
   `{appearance}`. For a Storybook (`kind: storybook`) the web adapter reads the entries from its `index.json`,
-  and answers once the story drew; Storybook's own error is the entry's error.
+  and answers once the story drew; Storybook's own error is the entry's error. `catalog_list` may give an entry
+  its `sources_sha256`, one SHA-256 of all it is drawn from: the QA gallery step draws no entry that has the same one in
+  the change's gallery and in its base's. Leave it out when any part of it can't be told.
 - Every call is bounded by Symphony, at 30 s. The adapter answers each one, once, in order. A call
   that loops (an edge scroll, a reveal, a wait for a menu) starts no native call once
   `CALL_BUDGET_MS` (`lib/protocol.mjs`, the schema's `call_budget_ms`) has passed and answers what

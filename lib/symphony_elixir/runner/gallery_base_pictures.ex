@@ -27,6 +27,9 @@ defmodule SymphonyElixir.Runner.GalleryBasePictures do
   written, logged or part of an answer: what leaves `key/3` is the key, or a sentence that names a version command. The
   day, the tree and the rest being in the same hash, two keys tell nothing of which fact differs.
 
+  A set holds the pictures a pass drew and, in a file beside them, what that gallery lists with what each entry is
+  drawn from. A pass draws only the entries its change can have changed, so a set may lack the others.
+
   Symphony keeps each picture once, by the SHA-256 of its bytes, and a set as the list of its pictures' names and SHA-256s. Of a Gallery of
   hundreds a change changes a few, so only the pictures Symphony does not have are sent, and only those the pass does not
   hold are read (`held`, the pictures it drew itself), each in a request of its own, `@at_once` at once.
@@ -38,7 +41,7 @@ defmodule SymphonyElixir.Runner.GalleryBasePictures do
   alias SymphonyElixir.Workspace
 
   # Changed when what is kept, or how a picture is named, does.
-  @key_version 2
+  @key_version 3
   @question_timeout_ms 60_000
   # What a picture waits for is mostly the way to Symphony and back.
   @at_once 8
@@ -49,17 +52,17 @@ defmodule SymphonyElixir.Runner.GalleryBasePictures do
   @typedoc """
   What the driver asks the store: the `key` of the pictures its own facts and the base's manifest make, `fetch` and
   `keep` by that key, each answering why not in words that go inside a sentence. `fetch` is given the bytes of the
-  pictures the pass holds, which it does not read again.
+  pictures the pass holds, which it does not read again, and which of the set's names it asks for (`wanted?`).
   """
   @type store :: %{
           key: (map(), RepoManifest.t() -> {:ok, String.t()} | {:error, String.t()}),
-          fetch: (String.t(), [binary()] -> {:ok, pictures()} | {:error, String.t()}),
+          fetch: (String.t(), [binary()], (String.t() -> boolean()) -> {:ok, pictures()} | {:error, String.t()}),
           keep: (String.t(), pictures() -> :ok | {:error, String.t()})
         }
 
   @doc "The store of the pass of the walk's `context`; nil for one with no Symphony to ask."
   @spec store(map()) :: store() | nil
-  def store(%{run_api: run_api} = context), do: %{key: &key(context, &1, &2), fetch: &fetch(&1, &2, run_api), keep: &keep(&1, &2, run_api)}
+  def store(%{run_api: run_api} = context), do: %{key: &key(context, &1, &2), fetch: &fetch(&1, &2, &3, run_api), keep: &keep(&1, &2, run_api)}
 
   def store(_context), do: nil
 
@@ -114,10 +117,11 @@ defmodule SymphonyElixir.Runner.GalleryBasePictures do
     driven && driven.platform
   end
 
-  defp fetch(key, held, run_api) do
+  defp fetch(key, held, wanted?, run_api) do
     held = Map.new(held, &{digest(&1), &1})
 
     with {:ok, set} <- RunApiClient.get_gallery_set(key, run_api),
+         set = Map.filter(set, fn {name, _sha256} -> wanted?.(name) end),
          to_read = set |> Map.values() |> Enum.uniq() |> Enum.reject(&is_map_key(held, &1)),
          {:ok, read} <- at_once(to_read, &RunApiClient.get_gallery_picture(&1, run_api)) do
       pictures = Map.merge(held, read)

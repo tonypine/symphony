@@ -505,7 +505,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
     {{:result, result}, %{state | motion_text: motion}}
   end
 
-  defp answer("catalog_list", _params, state), do: {{:result, %{"entries" => [%{"component" => "Button", "states" => ["default", "pressed"]}]}}, state}
+  defp answer("catalog_list", _params, state), do: {{:result, %{"entries" => [%{"component" => "Button", "states" => ["default", "pressed"], "sources_sha256" => String.duplicate("a", 64)}]}}, state}
   defp answer("requests", %{"root" => root}, state) when root != 1, do: {{:error, :invalid_params, "the session has 1 root, not #{root}"}, state}
 
   defp answer("requests", params, state) do
