@@ -157,7 +157,10 @@ defmodule SymphonyElixir.TestRunner.PlaywrightTest do
 
       expression = %{name: "story.title", line: 5, computed: true}
       assert Playwright.named_test("story.title", [expression]) == expression
-      assert Playwright.pick(%{"run" => "x {files}"}, @file_path, %{tests: [expression]}) == {:error, ~s(the title of "story.title" is made as the tests run)}
+
+      assert {:error, ~s(the title of "story.title" is made as the tests run, so it is several tests: name) <> _how} =
+               Playwright.pick(%{"run" => "x {files}"}, @file_path, %{tests: [expression]})
+
       assert %{name: "[desktop] › any", line: 5} = named = Playwright.named_test("[desktop] › any", [expression])
       assert {:ok, _pick} = Playwright.pick(%{"run" => "x {files}"}, @file_path, %{tests: [named]})
     end

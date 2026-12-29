@@ -122,6 +122,48 @@ defmodule SymphonyElixir.TestRunner.JavaScriptRunnersTest do
     end
   end
 
+  test "a test is named by the runner's full name too, its describes and its title joined with spaces, the longest title first" do
+    tests = JavaScriptTests.read(~s|describe("/mcp (Postgres)", () => { it("adds", () => {}); it("a row adds", () => {}) })|)
+    assert [adds, row_adds] = tests
+
+    for adapter <- [Vitest, Jest] do
+      assert adapter.named_test("/mcp (Postgres) adds", tests) == adds
+      assert adapter.named_test("/mcp (Postgres) a row adds", tests) == row_adds
+      assert adapter.named_test("/mcp (Postgres) readds", tests) == nil
+    end
+  end
+
+  test "a test whose title is made as the tests run is named by what the runner prints of it, and runs by that" do
+    source = """
+    describe("every reader's fixtures", () => {
+      for (const slug of slugs) it(`${slug}: the same rows`, () => {})
+      it.each(cases)("$name keeps %s rows", () => {})
+      it(title, () => {})
+    })
+    """
+
+    tests = JavaScriptTests.read(source)
+
+    for adapter <- [Vitest, Jest] do
+      for {name, run} <- [
+            {"calcadas (a): the same rows", "calcadas (a): the same rows"},
+            {"every reader's fixtures > calcadas: the same rows", "calcadas: the same rows"},
+            {"every reader's fixtures calcadas: the same rows", "every reader's fixtures calcadas: the same rows"}
+          ] do
+        assert %{name: ^run, line: 2} = test = adapter.named_test(name, tests)
+        refute test[:computed]
+      end
+
+      assert %{name: "bus keeps 3 rows", line: 3} = adapter.named_test("every reader's fixtures › bus keeps 3 rows", tests)
+      # The title as the file writes it is every one of its tests: it names no one of them.
+      assert %{computed: true} = adapter.named_test("${slug}: the same rows", tests)
+      for name <- ["calcadas: other rows", "every reader's fixtures > calcadas"], do: assert(adapter.named_test(name, tests) == nil, name)
+    end
+
+    assert {:ok, %{arguments: ["a.test.ts", "--testNamePattern=(?:^| )(?:calcadas \\(a\\): the same rows)$"]}} =
+             JavaScriptTests.pick(%{"run" => "vitest run"}, "a.test.ts", [JavaScriptTests.named_test("calcadas (a): the same rows", tests)])
+  end
+
   test "Vitest writes a JUnit report", %{workspace: workspace} do
     report = Path.join(workspace, "r.xml")
     assert Vitest.name() == "vitest"
@@ -181,7 +223,7 @@ defmodule SymphonyElixir.TestRunner.JavaScriptRunnersTest do
       assert {:ok, %{files: ["a.test.ts"], names: :none, arguments: [^pattern]}} = adapter.pick(%{"run" => "x {files}"}, "a.test.ts", picked)
       assert {:ok, %{arguments: ["a.test.ts", ^pattern]}} = adapter.pick(%{"run" => "x"}, "a.test.ts", picked)
       assert {:error, why} = adapter.pick(%{"run" => "x {files}"}, "a.test.ts", %{picked | tests: [%{name: "adds %i", line: 1, computed: true}]})
-      assert why == ~s(the title of "adds %i" is made as the tests run)
+      assert why == ~s(the title of "adds %i" is made as the tests run, so it is several tests: name the one you want as the runner prints it)
 
       failed = fn name, tests -> adapter.failed_test(%{test: name, location: nil, lines: []}, "a.test.ts", tests) end
       assert %{name: "ends"} = failed.("a.test.ts.math > ends", picked.tests)

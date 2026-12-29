@@ -76,10 +76,13 @@ defmodule SymphonyElixir.TestRunner.JavaScriptTests do
   defp title_patterns(calls), do: for({call, title, _line} <- calls, quoted?(title), pattern = title_pattern(call, title), do: pattern)
 
   defp title_pattern(call, title) do
-    text = unquoted(title)
     template? = String.starts_with?(title, "`")
     placeholders = for {true, pattern} <- [{each?(call), @each_placeholder}, {template?, @template_value}], do: pattern
+    text_pattern(unquoted(title), placeholders)
+  end
 
+  # The names a title's `text` stands for, any text in place of each of its `placeholders`; nil for placeholders alone.
+  defp text_pattern(text, placeholders) do
     # Fixed text and placeholders in turn, the fixed text first.
     pieces =
       if placeholders == [],
@@ -129,7 +132,7 @@ defmodule SymphonyElixir.TestRunner.JavaScriptTests do
         {:ok, %{template: run, files: [file], names: :none, arguments: files ++ ["--testNamePattern=(?:^| )(?:#{titles})$"]}}
 
       test ->
-        {:error, "the title of #{inspect(test.name)} is made as the tests run"}
+        {:error, "the title of #{inspect(test.name)} is made as the tests run, so it is several tests: name the one you want as the runner prints it"}
     end
   end
 
@@ -137,14 +140,31 @@ defmodule SymphonyElixir.TestRunner.JavaScriptTests do
 
   @doc """
   The test of `tests` that `name` names: by its title, or by its title after the describes it is in, as the runner
-  prints it (`totals > adds`). A title may hold the separator too, so the longest one that ends `name` is taken.
+  prints it (`totals > adds`) or as its reports join it (`totals adds`). A title may hold the separator too, so the
+  longest one that ends `name` is taken. A test whose title is made as the tests run (`it.each`, a template string) is
+  named by what it is made into, and is then the one test of that name.
   """
   @spec named_test(String.t(), [Adapter.test()]) :: Adapter.test() | nil
   def named_test(name, tests) do
     Enum.find(tests, &(&1.name == name)) ||
       tests
-      |> Enum.filter(&String.ends_with?(name, [" > " <> &1.name, " › " <> &1.name]))
-      |> Enum.max_by(&byte_size(&1.name), fn -> nil end)
+      |> Enum.filter(&String.ends_with?(name, [" > " <> &1.name, " › " <> &1.name, " " <> &1.name]))
+      |> Enum.max_by(&byte_size(&1.name), fn -> nil end) || made_test(name, tests)
+  end
+
+  defp made_test(name, tests) do
+    placeholders = [@each_placeholder, @template_value]
+    patterns = for %{computed: true} = test <- tests, pattern = text_pattern(test.name, placeholders), do: {pattern, test}
+
+    # The title alone comes first: a runner matches a test's name with spaces between its describes, not separators.
+    named = for inner <- inner_names(name), {pattern, test} <- patterns, Regex.match?(pattern, inner), do: %{name: inner, line: test.line}
+    List.first(named)
+  end
+
+  # What follows each describe separator in `name`, the shortest first, and `name` itself last.
+  defp inner_names(name) do
+    ends = for [{offset, length}] <- Regex.scan(@describe_separator, name, return: :index), do: offset + length
+    for start <- Enum.reverse([0 | ends]), do: binary_part(name, start, byte_size(name) - start)
   end
 
   @doc "The one test whose title ends the failed test's full name; nil when two do, or the file computes a title, which could be it."
