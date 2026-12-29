@@ -33,7 +33,8 @@ defmodule SymphonyElixir.Situation do
   (`waiting_for_ci`), a person (`waiting_on_you`), Symphony's upkeep, or a run that already ended,
   whose PR the watcher reads next. One the watcher holds back until the ticket has a slot
   (`SymphonyElixir.PrWatch.waits_for_slot?/1`) reads `waiting_for_slot` in the held rule's words, and a
-  wait on a hold (R4) that is off the ticket since reads "Reading the PR". A ticket in `Code Review`, `QA` or `Merging` the watcher has not
+  wait on a hold (R4) that is off the ticket since reads "Reading the PR", as does a PR whose checks ended after the watcher
+  turned auto-merge on for it. A ticket in `Code Review`, `QA` or `Merging` the watcher has not
   decided on yet reads "Reading the PR", as the dispatch gate says. When Symphony can tell none of
   that, the situation says so ("Not known", `unknown`) and never borrows another one's words, and
   `sync/3` logs a warning naming the ticket and its phase when a ticket comes to it;
@@ -1121,7 +1122,7 @@ defmodule SymphonyElixir.Situation do
     decision = decision(ctx)
 
     cond do
-      hold_lifted?(decision, ctx) -> :reading
+      hold_lifted?(decision, ctx) or auto_merge_overtaken?(decision, ctx) -> :reading
       run = due_run(ctx) -> {:run, run}
       known_wait?(decision) -> {:wait, decision}
       is_nil(decision) and ctx.phase in @watched_phases -> :reading
@@ -1132,6 +1133,10 @@ defmodule SymphonyElixir.Situation do
   # The hold the watcher waited on when it decided is off the ticket: it reads the PR again next.
   defp hold_lifted?(%{rule: "R4"}, ctx), do: PrWatch.Repo.hold(ctx.record) == :none
   defp hold_lifted?(_decision, _ctx), do: false
+
+  # The watcher turned GitHub's auto-merge on while the checks ran, and they are over: it reads the PR again next.
+  defp auto_merge_overtaken?(%{kind: :arm}, %{facts: %{ci: ci}}), do: ci != :pending
+  defp auto_merge_overtaken?(_decision, _ctx), do: false
 
   # A ticket with a phase is one Symphony tracks, and the Inbox lists it (`not_known?/2`).
   defp unknown_next(%{phase: phase}) when is_binary(phase), do: "It is listed in the Inbox; check it now from its page."
