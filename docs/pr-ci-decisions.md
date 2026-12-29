@@ -75,7 +75,9 @@ ticket there, the Conductor looks at the result once more, and may ask the perso
 say how a red CI is repaired; so may its answer to a message. A merge or a CI Fix started beside that
 turn would not know what it decides. The orchestrator publishes the turn before the run it follows is
 over, and the watcher reads the runs before the published turns, so it always finds one or the other at
-work. The turn's end has the watcher read the ticket at once. No turn runs, and nothing waits for one,
+work. It looks again right before it decides on a ticket, after it read the plan: GitHub's answer takes
+seconds, and a Rework run that started meanwhile has already taken the hold it answers, so without it the
+red head would get a CI Fix beside it. The turn's end has the watcher read the ticket at once. No turn runs, and nothing waits for one,
 while the Conductor is off, no provider can take its turn, or dispatch is paused; one that fails or that
 a restart cut off holds nothing.
 

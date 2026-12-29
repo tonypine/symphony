@@ -97,7 +97,10 @@ was written, the person changed the ask, a check of the plan is open and nothing
 the merge, the code does the opposite of a check), hold the merge. Symphony turns auto-merge off
 and moves the ticket to Rework, even when it already entered Merging, and the reason becomes the
 next run's instructions. Saying it in the `update` changes nothing: only `hold` stops the merge.
-Never hold because something could be better.
+Never hold because something could be better, nor because a check of the pull request's CI is red or
+still running (`standing` gives its `ci`): Symphony merges only once CI passes, and sends a red check to
+a CI Fix run, which reads your `instructions` and keeps QA's pass unless it changes what QA tested. A
+hold sends the whole change through Rework, Code Review and QA again.
 
 The plan's checks (when the facts hold `checks`). The ticket has a plan, and each of its checks is
 `open`, `proved` or `waived`. Its `type` says how it is proved, inside the ticket's own runs:

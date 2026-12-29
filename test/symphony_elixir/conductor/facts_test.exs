@@ -2,6 +2,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.Conductor.{Answer, Facts, Grooming}
+  alias SymphonyElixir.PrDecision
   alias SymphonyElixir.RepoManifest.Slice
   alias SymphonyElixir.{RunStore, TicketEvents, TicketPlan, TicketState}
 
@@ -226,6 +227,21 @@ defmodule SymphonyElixir.Conductor.FactsTest do
              %{step: 1, test: "parses each step", event_id: first.id},
              %{step: 2, test: "test/walkthrough_test.exs", event_id: newest.id}
            ]
+  end
+
+  test "the pull request's CI is the one the watcher read on its head", ctx do
+    pull_request = %{number: 7, url: "https://github.com/o/r/pull/7", state: "open", head_sha: "def456"}
+    watch = %{head_sha: "def456", facts: %PrDecision.Facts{ci: :red, failing_check: "unit tests"}}
+
+    read = fn watch ->
+      record = ctx.record |> Map.put(:pull_request, pull_request) |> Map.put(:pr_watch, watch)
+      Facts.build(record, "before_merge", events: [], diff_stat: fn _record -> nil end, token_cap: nil).standing.pull_request
+    end
+
+    assert %{ci: "red", failing_check: "unit tests"} = read.(watch)
+    assert %{ci: "green"} = green = read.(%{watch | facts: %PrDecision.Facts{ci: :green, failing_check: nil}})
+    refute is_map_key(green, :failing_check)
+    refute is_map_key(read.(%{watch | head_sha: "older"}), :ci)
   end
 
   test "a ticket with no events, no description and no pull request reads empty facts", ctx do
