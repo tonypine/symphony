@@ -234,7 +234,7 @@ Each fact a rule decides on, the values the table test enumerates, and when the 
 | `landing_timed_out` | `false`, `true` | `mergeable` is `blocked` |
 | `merge_guard` | `clear`, `open_checks`, `rewritten`, `held` | `phase` is `code_review` or `qa` or `ci_fix` or `merging` and `hold` is `none` and `run` is `none` and `pr` is `open` and `ci` is `green` and `mergeable` is `clean` or `dirty` |
 | `merge_guard` | `clear`, `held` | `phase` is `rework` and `hold` is `none` and `run` is `none` and `pr` is `open` and `mergeable` is `clean` |
-| `conductor_turn` | `none`, `active` | `phase` is `merging` and `hold` is `none` and `run` is `none` and `pr` is `open` and `merge_guard` is `clear` |
+| `conductor_turn` | `none`, `active` | `phase` is `merging` and `hold` is `none` and `run` is `none` and `pr` is `open` |
 
 ## Waits
 
