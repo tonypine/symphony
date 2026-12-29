@@ -25,7 +25,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   run's kind, and each rejection names its `reason` and returns the type's schema: an unknown type
   (`unknown_type`) or one the run may not record (`not_allowed`, with the types it may), a payload
   the schema refuses (`invalid_payload`, naming the fields), a `finding.resolved` naming no finding
-  of the ticket (`unknown_finding`) or one already resolved (`already_resolved`, naming the
+  of the ticket (`unknown_finding`), or a change Code Review asked for (`review_change`), or one already resolved (`already_resolved`, naming the
   resolution), or carrying no head that fixes it (`no_head`), a `check.proved` naming no check of the
   current plan (`unknown_check`, with the ids it `known`s) or proving it another way than the plan
   says (`proved_another_way`), a `check.waiver_requested` for no check of the plan (`unknown_check`),
@@ -91,6 +91,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   @proved_by %{"test" => "a test", "qa_step" => "QA, which walks it in its own run", "design_match" => "QA, which judges it against its design", "removed" => "Symphony's own search"}
 
   alias SymphonyElixir.AgentTools.{GitHub, RunTests, TicketRepo}
+  alias SymphonyElixir.CodeReview.ChangeRequests
   alias SymphonyElixir.TicketEvents.{Event, Types}
 
   @max_limit 200
@@ -506,7 +507,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
         :ok
 
       {:error, {:unknown_finding, _id}} ->
-        refusal("unknown_finding", "#{inspect(id)} is not a finding of this ticket.", "finding.resolved")
+        refuse_unknown_finding(id, stored)
 
       {:error, {:finding_already_resolved, _id, resolution}} ->
         refusal("already_resolved", "#{inspect(id)} is already resolved by #{resolution}; only an open or reopened finding can be resolved.", "finding.resolved", nil, %{
@@ -519,6 +520,16 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   end
 
   defp finding(_type, _payload, _stored, _head), do: :ok
+
+  # What Code Review asked for has ids of its own (`r41f2`), and only the next review can close it.
+  defp refuse_unknown_finding(id, stored) do
+    if Enum.any?(ChangeRequests.open(stored), &(&1.id == id)) do
+      message = "#{inspect(id)} is a change Code Review asked for: the next review checks it on the new head, so there is nothing to record for it."
+      refusal("review_change", message, "finding.resolved")
+    else
+      refusal("unknown_finding", "#{inspect(id)} is not a finding of this ticket.", "finding.resolved")
+    end
+  end
 
   # A proof names a check of the current plan (a ticket with no plan has none), proved the way the
   # plan says now: a run that still works from the plan before it can't prove by a test what QA is
