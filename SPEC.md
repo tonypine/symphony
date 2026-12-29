@@ -7290,6 +7290,9 @@ Orchestrator behavior on tracker errors:
   tracker calls locally, and surface the pause in the status snapshot.
 - Soft brake: record `x-ratelimit-requests-remaining` from every response and stretch the issue-poll
   interval 2x below 10% of `x-ratelimit-requests-limit` (4x below 5%) until the budget recovers.
+- Linear out of reach: once two requests in a row got no answer, refuse tracker calls locally with that
+  error instead of letting each wait out its connect timeout, and let one request through every 30
+  seconds; the first answer of any kind opens the way again.
 - Transient errors (a rate limit, a transport error such as a timeout or refused connection, or an
   HTTP 429/5xx answer) on a Linear call a run makes do not fail the run: the call waits for Linear
   (until the pause ends, or 5 s doubling up to 60 s) and retries in the same run and session, for at
