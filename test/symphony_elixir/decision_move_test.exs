@@ -56,6 +56,10 @@ defmodule SymphonyElixir.DecisionMoveTest do
     refute_received {:memory_tracker_state_update, @issue_id, _state}
   end
 
+  test "perform/4 answers the guard's refusal of a retired state" do
+    assert {:error, {:retired_state, "Auto Review"}} = DecisionMove.perform(@repo_key, @issue_id, %{to: "Auto Review"})
+  end
+
   test "back_to_review/4 moves a ticket in Rework to Code Review with the handoff, and is refused elsewhere" do
     assert DecisionMove.back_to_review("Rework", "Rework", "Code Review", "abc123") == {:ok, %{to: "Code Review", handoff: %{head: "abc123"}}}
     assert {:error, why} = DecisionMove.back_to_review("QA", "Rework", "Code Review", nil)

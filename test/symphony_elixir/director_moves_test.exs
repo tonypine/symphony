@@ -183,6 +183,14 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert [%{"move" => "restart", "from_state" => "Rework", "to_state" => "In Progress"}] = audit_records()
     end
 
+    test "says so when the team has no In Progress state", %{opts: opts} do
+      github_activity(state: "OPEN")
+      put_issues([restart_issue()])
+      Application.put_env(:symphony_elixir, :memory_tracker_update_issue_state_result, {:error, :state_not_found})
+
+      assert {:error, {:linear, :state_not_found}} = DirectorMoves.move(:restart, "MOT-40", %{reason: "No"}, restart_opts(opts))
+    end
+
     test "records the restart in the ticket's signals ledger", %{opts: opts} do
       github_activity(state: "OPEN")
       RunStore.delete_ticket_state("pr")
