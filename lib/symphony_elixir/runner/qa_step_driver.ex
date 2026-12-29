@@ -180,10 +180,10 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
          {:ok, base} <- merge_base(state),
          {drawn_by, _args_or_why} = base_form when drawn_by != :error <- base_drawing(state, base),
          {{:ok, head, not_kept}, change_seconds} <- timed(fn -> change_pictures(driver, state, windows) end),
-         {:ok, base_drawn, base_pictures} <- base_pictures(state, base, base_form, windows),
+         {:ok, base_drawn, base_pictures} <- base_pictures(state, base, base_form, {windows, head}),
          compared = compare(head, base_drawn),
          {:ok, saved} <- save(state, head, compared.changed ++ compared.new) do
-      {files, judged} = judged_before(state, windows, saved)
+      {files, judged} = judged_before(state, {windows, head}, saved)
 
       changes = %{
         "base" => base,
@@ -207,11 +207,11 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   # The pictures left to judge, and those the design check of an earlier pass judged as they are now (`judged_head`,
   # whose pictures that pass kept). When they can't be read, every one is to judge.
-  defp judged_before(%{judged_head: nil}, _windows, files), do: {files, %{}}
-  defp judged_before(_state, _windows, []), do: {[], %{}}
+  defp judged_before(%{judged_head: nil}, _drawn, files), do: {files, %{}}
+  defp judged_before(_state, _drawn, []), do: {[], %{}}
 
-  defp judged_before(%{judged_head: head} = state, windows, files) do
-    case judged_pictures(state, head, windows) do
+  defp judged_before(%{judged_head: head} = state, drawn, files) do
+    case judged_pictures(state, head, drawn) do
       {:ok, pictures} ->
         {same, to_judge} = Enum.split_with(files, &same_as_judged?(&1, pictures))
         {to_judge, %{"judged" => %{"head" => head, "files" => same}}}
@@ -221,10 +221,11 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     end
   end
 
-  defp judged_pictures(state, head, windows) do
+  defp judged_pictures(state, head, {windows, drawn}) do
     with {:ok, manifest} <- manifest_drawing_a_list(state, head) do
       keys = pictures_keys(state, {"judged", head}, manifest, windows)
-      kept = for {width, key} <- keys, do: {width, with({:ok, key} <- key, do: state.base_store.fetch.(key))}
+      held = held(drawn)
+      kept = for {width, key} <- keys, do: {width, with({:ok, key} <- key, do: state.base_store.fetch.(key, held))}
       unread = Enum.find_value(kept, fn {_width, answer} -> match?({:error, _why}, answer) && answer end)
       unread || {:ok, in_files(Map.new(kept, fn {width, {:ok, pictures}} -> {width, pictures} end), windows)}
     end
@@ -734,11 +735,12 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
 
   # The base's pictures, and where they came from: each size's from the store, when a pass drew the same before,
   # and the other sizes', all in one go, drawn now and kept there.
-  defp base_pictures(_state, _base, {:no_list, _why}, _windows), do: {:ok, %{}, nil}
+  defp base_pictures(_state, _base, {:no_list, _why}, _drawn), do: {:ok, %{}, nil}
 
-  defp base_pictures(state, base, {:ok, manifest}, windows) do
+  defp base_pictures(state, base, {:ok, manifest}, {windows, head}) do
     keys = pictures_keys(state, {"base", base}, manifest, windows)
-    {asked, read_seconds} = timed(fn -> for {width, {:ok, key}} <- keys, into: %{}, do: {width, state.base_store.fetch.(key)} end)
+    held = held(head)
+    {asked, read_seconds} = timed(fn -> for {width, {:ok, key}} <- keys, into: %{}, do: {width, state.base_store.fetch.(key, held)} end)
     read = for {width, {:ok, pictures}} <- asked, into: %{}, do: {width, Map.new(pictures, fn {name, bytes} -> {name, {:ok, bytes}} end)}
     missing = Enum.reject(windows, &is_map_key(read, &1.width))
 
@@ -759,6 +761,9 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
         error
     end
   end
+
+  # The bytes of the pictures the change was drawn as, which the store needs not send: most of the base's are the same.
+  defp held(head), do: for({_name, path} <- head, {:ok, bytes} <- [File.read(path)], do: bytes)
 
   defp count(pictures), do: pictures |> Map.values() |> Enum.sum_by(&map_size/1)
 

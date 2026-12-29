@@ -460,16 +460,21 @@ defmodule SymphonyElixirWeb.VmSessionTest do
     assert Enum.map(read, & &1["number"]) == [3]
   end
 
-  @tag timings: [check_ms: 10, attach_ms: 60, agent_silent_ms: 60, person_silent_ms: 60_000, keep_ended_ms: 100]
-  @tag keep_alive_ms: 20
-  test "an agent that never opened it, or went silent, ends it with what is known", %{port: port, linux: linux} do
+  @tag timings: [check_ms: 10, attach_ms: 60, person_silent_ms: 60_000, keep_ended_ms: 100]
+  test "an agent that never opened it ends it with what is known", %{linux: linux} do
     {id, _sent} = open!(linux, "shell")
     until(fn -> session(id).end_recorded end)
     assert %{exit_status: 255, cause: "The VM's agent did not open the session within 0 seconds."} = session(id)
     until(fn -> GenServer.whereis(Carriers.name(id)) == nil end)
+  end
 
+  @tag timings: [check_ms: 10, person_silent_ms: 60_000]
+  @tag keep_alive_ms: 20
+  test "an agent that went silent ends it with what is known", %{port: port, linux: linux} do
     {lost, _sent} = open!(linux, "shell")
     {socket, _body} = agent_stream!(port, linux, lost)
+    # Only once it is open: a session not open yet is silent too.
+    :sys.replace_state(Carriers.name(lost), &put_in(&1.timings.agent_silent_ms, 60))
     Process.sleep(100)
     :gen_tcp.close(socket)
     assert agent_output(linux, lost, []) |> json_response(200)

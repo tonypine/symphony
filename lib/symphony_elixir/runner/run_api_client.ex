@@ -14,7 +14,9 @@ defmodule SymphonyElixir.Runner.RunApiClient do
     * `503`, a `5xx`, a refused connection or a timeout: what `503` says was applied is
       acknowledged, and the flush is tried again after a backoff (doubling from `backoff_ms`'s
       first value up to its second). This is delivery retry: a flush asked for while one waits
-      goes with it. A `200` that applied nothing new waits the same way.
+      goes with it. A `200` that applied nothing new waits the same way. A large report that got no answer
+      is not simply sent again: Symphony may have it, and only its answer came too late, as each next one
+      would. Symphony is asked first what it applied, with a batch of none.
     * `413` (a body past the Run API's limit, which fits the largest artifact Symphony keeps, so
       a defect of the runner: the batch's seqs are named), `422` (a report Symphony refuses: a
       defect of the runner), `404` (no such run), `426` (a
@@ -238,18 +240,26 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   @spec get_ticket_file(String.t(), Path.t(), GenServer.server()) :: :ok | {:error, term()}
   def get_ticket_file(sha256, path, server), do: fetch("/ticket_files/" <> sha256, path, server)
 
-  @doc "Fetches the pictures of a base's Gallery kept under `key` into `path` (`SymphonyElixir.Runner.GalleryBasePictures`)."
-  @spec get_gallery_base_pictures(String.t(), Path.t(), GenServer.server()) :: :ok | {:error, term()}
-  def get_gallery_base_pictures(key, path, server), do: fetch("/gallery_base_pictures/" <> key, path, server)
+  @doc "The set of a Gallery's pictures kept under `key`, each one's SHA-256 by its name (`SymphonyElixir.Runner.GalleryBasePictures`)."
+  @spec get_gallery_set(String.t(), GenServer.server()) :: {:ok, %{String.t() => String.t()}} | {:error, term()}
+  def get_gallery_set(key, server) do
+    with {:ok, %{"pictures" => set}} <- request(server, :get, "/gallery_sets/" <> key, []), do: {:ok, set}
+  end
 
-  @doc "Sends piece `piece`, from 1, of the pictures of a base's Gallery to keep under `key`: its file, with its SHA-256."
-  @spec put_gallery_base_piece(String.t(), pos_integer(), Path.t(), String.t(), GenServer.server()) :: :ok | {:error, term()}
-  def put_gallery_base_piece(key, piece, path, sha256, server), do: put_file("/gallery_base_pictures/#{key}/#{piece}", path, sha256, server, nil)
+  @doc "Asks Symphony to keep `set` under `key`: the SHA-256s of its pictures Symphony does not have, none once the set is kept."
+  @spec keep_gallery_set(String.t(), %{String.t() => String.t()}, GenServer.server()) :: {:ok, [String.t()]} | {:error, term()}
+  def keep_gallery_set(key, set, server) do
+    with {:ok, %{"missing" => missing}} <- request(server, :post, "/gallery_sets/" <> key, json: %{pictures: set}), do: {:ok, missing}
+  end
 
-  @doc "Asks Symphony to keep the `pieces` pieces sent under `key` as the pictures whose SHA-256, joined, is `sha256`."
-  @spec keep_gallery_base_pictures(String.t(), pos_integer(), String.t(), GenServer.server()) :: :ok | {:error, term()}
-  def keep_gallery_base_pictures(key, pieces, sha256, server) do
-    with {:ok, _answer} <- request(server, :post, "/gallery_base_pictures/" <> key, json: %{pieces: pieces, sha256: sha256}), do: :ok
+  @doc "The bytes of the picture of a Gallery Symphony keeps under its SHA-256."
+  @spec get_gallery_picture(String.t(), GenServer.server()) :: {:ok, binary()} | {:error, term()}
+  def get_gallery_picture(sha256, server), do: request(server, :get, "/gallery_pictures/" <> sha256, decode_body: false)
+
+  @doc "Sends Symphony a picture of a Gallery, to keep under its SHA-256."
+  @spec put_gallery_picture(String.t(), binary(), GenServer.server()) :: {:ok, term()} | {:error, term()}
+  def put_gallery_picture(sha256, bytes, server) do
+    request(server, :put, "/gallery_pictures/" <> sha256, body: bytes, headers: [{"content-type", "application/octet-stream"}])
   end
 
   # The client may be in the middle of sending reports to a Symphony that does not answer, which its
@@ -347,6 +357,7 @@ defmodule SymphonyElixir.Runner.RunApiClient do
       away: false,
       gave_up_at: nil,
       finished_unanswered: false,
+      large_unanswered: false,
       stopped: nil,
       waiting: []
     }
@@ -380,6 +391,21 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   def handle_info(:retry, state), do: {:noreply, deliver(%{state | retry: nil})}
 
   defp deliver(%{stopped: reason} = state) when not is_nil(reason), do: state
+
+  defp deliver(%{large_unanswered: true} = state) do
+    case post([], state) do
+      {:ok, %{status: 200, body: %{"applied_through" => _applied} = body}} ->
+        acknowledge(body, state)
+        deliver(%{state | large_unanswered: false})
+
+      # The reports sent again are answered with why.
+      {:ok, %{status: status}} when status < 500 ->
+        deliver(%{state | large_unanswered: false})
+
+      _unanswered ->
+        retry_later(state, "Symphony did not say which reports it applied")
+    end
+  end
 
   defp deliver(state) do
     case ReportBuffer.unacked(state.buffer) do
@@ -428,17 +454,21 @@ defmodule SymphonyElixir.Runner.RunApiClient do
 
   # A batch carrying the run's end that got no answer may have been applied: Symphony then revoked
   # the run's token, and refuses the batch sent again.
-  defp unanswered(batch, state), do: %{state | finished_unanswered: state.finished_unanswered or Enum.any?(batch, &(&1["type"] == "run.finished"))}
+  defp unanswered(batch, state) do
+    finished? = Enum.any?(batch, &(&1["type"] == "run.finished"))
+    %{state | finished_unanswered: state.finished_unanswered or finished?, large_unanswered: large?(batch)}
+  end
 
   defp acknowledge(%{"applied_through" => applied}, state) when is_integer(applied), do: ReportBuffer.ack(applied, state.buffer)
   defp acknowledge(_body, _state), do: :ok
 
   defp post(batch, state) do
     body = %{"protocol" => RunSpec.protocol(), "reports" => Enum.map(batch, &Map.take(&1, @envelope))}
-    large? = Enum.any?(batch, &(byte_size(&1["artifact"] || "") > @batch_bytes))
-    receive_timeout = if large?, do: TransferLimits.answer_wait_ms(), else: @receive_timeout_ms
+    receive_timeout = if large?(batch), do: TransferLimits.answer_wait_ms(), else: @receive_timeout_ms
     send_request(:post, "/reports", [json: body, receive_timeout: receive_timeout], state)
   end
+
+  defp large?(batch), do: Enum.any?(batch, &(byte_size(&1["artifact"] || "") > @batch_bytes))
 
   # At most @batch_reports reports and @batch_bytes of JSON; the first report goes whatever its size.
   defp batch([first | rest]) do

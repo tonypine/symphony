@@ -1,6 +1,5 @@
 defmodule SymphonyElixir.Runner.GalleryBasePicturesTest do
-  # Not async: it sets the application's limits.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.GalleryBasePictures
@@ -135,66 +134,88 @@ defmodule SymphonyElixir.Runner.GalleryBasePicturesTest do
       GalleryBasePictures.store(%{run_api: symphony, workspace: ctx.workspace})
     end
 
-    defp set_limit(name, bytes) do
-      Application.put_env(:symphony_elixir, name, bytes)
-      on_exit(fn -> Application.delete_env(:symphony_elixir, name) end)
-    end
-
     defp digest(bytes), do: :sha256 |> :crypto.hash(bytes) |> Base.encode16(case: :lower)
 
-    test "what it keeps goes in pieces one request carries, is read back picture by picture, and leaves no file beside the clone", ctx do
-      set_limit(:transfer_body_max_bytes, 4_000)
-      {:ok, sent} = Agent.start_link(fn -> [] end)
-      whole = fn -> sent |> Agent.get(& &1) |> Enum.reverse() |> Enum.join() end
+    # A Symphony that keeps what it is sent, and tells `test` each picture that passes.
+    defp keeping(test) do
+      {:ok, kept} = Agent.start_link(fn -> %{sets: %{}, pictures: %{}} end)
 
-      store =
-        store(ctx, fn conn ->
-          {:ok, body, conn} = Plug.Conn.read_body(conn)
-
-          case {conn.method, conn.request_path} do
-            {"PUT", "/gallery_base_pictures/key-1/" <> piece} ->
-              assert piece == Integer.to_string(length(Agent.get(sent, & &1)) + 1)
-              assert byte_size(body) <= 4_000
-              assert Plug.Conn.get_req_header(conn, "x-sha256") == [digest(body)]
-              Agent.update(sent, &[body | &1])
-              Req.Test.json(conn, %{received: true})
-
-            {"POST", "/gallery_base_pictures/key-1"} ->
-              assert Jason.decode!(body) == %{"pieces" => length(Agent.get(sent, & &1)), "sha256" => digest(whole.())}
-              Req.Test.json(conn, %{kept: true})
-
-            {"GET", "/gallery_base_pictures/key-1"} ->
-              Plug.Conn.send_resp(conn, 200, whole.())
-          end
-        end)
-
-      pictures = %{"button-default-1.png" => <<1, 2, 3>>, (String.duplicate("long-", 40) <> "1.png") => <<4>>}
-      assert store.keep.("key-1", pictures) == :ok
-      assert length(Agent.get(sent, & &1)) > 1
-      assert store.fetch.("key-1") == {:ok, pictures}
-      assert File.ls!(ctx.root) == []
+      fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        [_empty, kind, name] = String.split(conn.request_path, "/")
+        answer(conn, {conn.method, kind, name}, body, {kept, test})
+      end
     end
 
-    test "none kept, damaged ones and a Symphony that does not answer are each said, never raised", ctx do
-      answers = fn status, body -> store(ctx, &Plug.Conn.send_resp(&1, status, body)).fetch.("key-1") end
+    defp answer(conn, {"POST", "gallery_sets", key}, body, {kept, _test}) do
+      %{"pictures" => set} = Jason.decode!(body)
+      missing = Enum.uniq(Map.values(set)) -- Agent.get(kept, &Map.keys(&1.pictures))
+      if missing == [], do: Agent.update(kept, &put_in(&1.sets[key], set))
+      Req.Test.json(conn, %{missing: missing})
+    end
+
+    defp answer(conn, {"GET", "gallery_sets", key}, _body, {kept, _test}), do: Req.Test.json(conn, %{pictures: Agent.get(kept, &Map.fetch!(&1.sets, key))})
+
+    defp answer(conn, {"PUT", "gallery_pictures", sha256}, body, {kept, test}) do
+      assert sha256 == digest(body)
+      send(test, {:sent, body})
+      Agent.update(kept, &put_in(&1.pictures[sha256], body))
+      Req.Test.json(conn, %{kept: true})
+    end
+
+    defp answer(conn, {"GET", "gallery_pictures", sha256}, _body, {kept, test}) do
+      picture = Agent.get(kept, &Map.fetch!(&1.pictures, sha256))
+      send(test, {:read, picture})
+      Plug.Conn.send_resp(conn, 200, picture)
+    end
+
+    defp passed(way, bytes \\ []) do
+      receive do
+        {^way, picture} -> passed(way, [picture | bytes])
+      after
+        0 -> Enum.sort(bytes)
+      end
+    end
+
+    test "only the pictures Symphony lacks are sent, and only those the pass does not hold are read", ctx do
+      store = store(ctx, keeping(self()))
+      base = %{"a.png" => <<1>>, "b.png" => <<2>>, "same-as-b.png" => <<2>>}
+      assert store.keep.("base", base) == :ok
+      assert passed(:sent) == [<<1>>, <<2>>]
+
+      # The change drew one more, and one another way.
+      change = %{base | "a.png" => <<3>>} |> Map.put("new.png", <<4>>)
+      assert store.keep.("change", change) == :ok
+      assert passed(:sent) == [<<3>>, <<4>>]
+      assert store.keep.("change-again", change) == :ok
+      assert passed(:sent) == []
+
+      assert store.fetch.("base", Map.values(change)) == {:ok, base}
+      assert passed(:read) == [<<1>>]
+      assert store.fetch.("base", []) == {:ok, base}
+      assert passed(:read) == [<<1>>, <<2>>]
+    end
+
+    test "none kept, damaged ones, one Symphony loses and a Symphony that does not answer are each said, never raised", ctx do
+      answers = fn status, body -> store(ctx, &Plug.Conn.send_resp(&1, status, body)).fetch.("key-1", []) end
       assert answers.(404, "{}") == {:error, "none are kept drawn the same way today"}
       assert answers.(410, "{}") == {:error, "the ones kept were damaged, and are removed"}
-      assert answers.(200, "no tar") == {:error, "the ones kept came back damaged"}
+
+      damaged =
+        store(ctx, fn
+          %{request_path: "/gallery_sets/key-1"} = conn -> Req.Test.json(conn, %{pictures: %{"a.png" => digest("a")}})
+          conn -> Plug.Conn.send_resp(conn, 410, "{}")
+        end)
+
+      assert damaged.fetch.("key-1", []) == {:error, "the ones kept were damaged, and are removed"}
+      assert damaged.fetch.("key-1", ["a"]) == {:ok, %{"a.png" => "a"}}
+
+      loses = store(ctx, &Req.Test.json(&1, %{missing: [digest("a")]}))
+      assert loses.keep.("key-1", %{"a.png" => "a"}) == {:error, "Symphony still lacks 1 of them once they were sent"}
 
       away = store(ctx, &Req.Test.transport_error(&1, :econnrefused))
-      assert {:error, "the ones kept could not be read: Symphony could not be reached" <> _why} = away.fetch.("key-1")
+      assert {:error, "the ones kept could not be read: Symphony could not be reached" <> _why} = away.fetch.("key-1", [])
       assert {:error, "Symphony could not be reached" <> _why} = away.keep.("key-1", %{"a.png" => "a"})
-    end
-
-    test "pictures past the most Symphony keeps of one base, or that cannot be written, are not sent", ctx do
-      never = fn _conn -> flunk("nothing is sent") end
-      set_limit(:gallery_base_pictures_max_bytes, 1_000)
-      assert {:error, "they take " <> bytes} = store(ctx, never).keep.("key-1", %{"a.png" => "a"})
-      assert bytes =~ "and Symphony keeps at most 1000 of one base"
-      set_limit(:gallery_base_pictures_max_bytes, 1_000_000)
-
-      nowhere = store(%{workspace: Path.join(ctx.root, "none/workspace")}, never)
-      assert {:error, "they could not be written: " <> _why} = nowhere.keep.("key-1", %{"a.png" => "a"})
     end
 
     test "a pass with no Symphony to ask has none" do
