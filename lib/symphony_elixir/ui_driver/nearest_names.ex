@@ -19,9 +19,10 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
   @least_contained_length 3
   # The most of an element's text an answer repeats; a whole one can be asked for as it is.
   @most_text_told 300
-  # The most elements of the role asked for an answer names, and the most of each one's name.
+  # The most elements of the role asked for an answer names.
   @most_of_role 8
-  @most_name_told 60
+  # The most of what an element found by a part of its text says.
+  @most_found_text_told 60
 
   @type element :: %{String.t() => term()}
 
@@ -50,7 +51,7 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
   @spec text_told(element(), String.t()) :: String.t() | nil
   def text_told(element, asked) do
     said = if contains?(element["text"], asked), do: element["text"], else: element["name"] || element["text"]
-    if is_binary(said), do: shortened(said, @most_name_told)
+    if is_binary(said), do: shortened(said, @most_found_text_told)
   end
 
   # A heading asked for as a plain text is told with its text, so that its role is seen to be all that differs.
@@ -67,15 +68,14 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
   @spec every_element(map()) :: [map()]
   def every_element(element), do: [element | Enum.flat_map(element["children"] || [], &every_element/1)]
 
-  @doc "What the screen names of `locator`'s role, at most eight, in the screen's order: each one's name, else its text, shortened."
+  @doc "What the screen names of `locator`'s role, at most eight, in the screen's order: each one's whole name, else its text, shortened."
   @spec of_role(Places.locator(), element()) :: [String.t()]
   def of_role(%{"role" => role}, tree) when is_binary(role) do
     tree
     |> elements()
     |> Enum.filter(&(&1["role"] == role))
-    |> Enum.map(&(&1["name"] || &1["text"]))
-    |> Enum.filter(&(is_binary(&1) and &1 != ""))
-    |> Enum.map(&shortened(&1, @most_name_told))
+    |> Enum.map(&(&1["name"] || shortened(&1["text"] || "")))
+    |> Enum.reject(&(&1 == ""))
     |> Enum.uniq()
     |> Enum.take(@most_of_role)
   end
@@ -108,7 +108,7 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
   defp holds_words?(name, words),
     do: name == words or (String.length(words) >= @least_contained_length and name =~ Regex.compile!("(?<![\\p{L}\\p{N}])#{Regex.escape(words)}(?![\\p{L}\\p{N}])", "u"))
 
-  @doc "That several `names` hold the one asked, as a tool's error says it: at most eight of them, shortened."
+  @doc "That several `names` hold the one asked, as a tool's error says it: at most eight of them, whole, since one cut short names no element."
   @spec describe_several(String.t(), [String.t()]) :: String.t()
   def describe_several(asked, names) do
     "No element is named #{Jason.encode!(asked)}, and #{length(names)} names hold it: #{told_names(names)}. Give one of them whole."
@@ -122,7 +122,7 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
         "or its role, test_id or within when it is none of these."
 
   defp told_names(names) do
-    told = names |> Enum.take(@most_of_role) |> Enum.map_join(", ", &Jason.encode!(shortened(&1, @most_name_told)))
+    told = names |> Enum.take(@most_of_role) |> Enum.map_join(", ", &Jason.encode!/1)
     if length(names) > @most_of_role, do: told <> " and others", else: told
   end
 
