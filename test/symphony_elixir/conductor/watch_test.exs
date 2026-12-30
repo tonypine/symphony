@@ -377,10 +377,14 @@ defmodule SymphonyElixir.Conductor.WatchTest do
       watch_on!()
       :ok = RunNote.record(%{id: issue_id, repo_key: "default", identifier: "WATCH"}, %{sha: "abc", run_id: "1"}, :failed, "Again.")
       run_id = run.run_id
-      %{pid: late} = start_watch!(running: fn -> [%{run | started_at: DateTime.add(DateTime.utc_now(), 60)}] end)
-      send(late, :tick)
-      :sys.get_state(late)
-      refute_received {:turn, _run_id, _trigger, _watch}
+
+      for not_since <- [%{run | started_at: DateTime.add(DateTime.utc_now(), 60)}, Map.delete(run, :started_at)] do
+        %{pid: pid} = start_watch!(running: fn -> [not_since] end)
+        send(pid, :tick)
+        :sys.get_state(pid)
+        refute_received {:turn, _run_id, _trigger, _watch}
+      end
+
       %{pid: pid} = start_watch!(running: fn -> [%{run | started_at: DateTime.add(DateTime.utc_now(), -60)}] end)
       send(pid, :tick)
       assert_receive {:turn, ^run_id, "main_failed_again", ^pid}

@@ -353,10 +353,13 @@ defmodule SymphonyElixir.Conductor.Watch do
 
   defp since_plan(events, run) do
     case events |> Enum.reverse() |> Enum.split_while(&(&1.type != "plan.written")) do
-      {_newest_first, []} -> Enum.filter(events, &DateTime.after?(&1.at, run.started_at))
+      {_newest_first, []} -> Enum.filter(events, &since_start?(&1, run))
       {newest_first, _plan_and_before} -> Enum.reverse(newest_first)
     end
   end
+
+  defp since_start?(event, %{started_at: %DateTime{} = started_at}), do: DateTime.after?(event.at, started_at)
+  defp since_start?(_event, _run), do: false
 
   @doc """
   Why the watch would look at `run` now, the strongest reason first, from its `events` (oldest
