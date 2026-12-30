@@ -15,6 +15,9 @@ defmodule SymphonyElixir.Conductor.Watch do
       failed step names the step its walk goes on at (`returns_to`): the run is already on its way to
       fix it, or to try again, so a look could change nothing. One that ends the run (`returns_to` is
       `end`, a second failure on the same inputs, say) is none of these: no turn is left to steer;
+    * the ticket fixes a workflow that failed on `main`, and the workflow failed there again after the ticket's
+      plan was written (`main_failed_again`, `SymphonyElixir.MainWorkflows.RunNote`): the plan may cover less
+      than what fails. Each failure is looked at once, on whichever run of the ticket is going, and not counted;
     * a step of a stepped QA pass answered `plan_mismatch` or `blocked` (`qa_step_answer`), read from
       the `result` the pass puts on the step's own `step.completed` (`SymphonyElixir.QaAgent.StepPayload`);
     * the run passed `watch.run_minutes` (`run_minutes`) or `watch.run_tokens` (`run_tokens`),
@@ -37,7 +40,7 @@ defmodule SymphonyElixir.Conductor.Watch do
   the task's exit, records its end with the cause (`Conductor.record_stopped_watch/3`) as a turn not taken, and the
   timer looks again. A turn that asked the person leaves the request waiting until they answer, then
   looks again. Turned off, the watch leaves the requests that wait without an answer. It checks the running runs on a timer and, while it is on, as each
-  step of a running run is recorded (it listens to the ticket events only while on). A failed
+  step of a running run and each note on its ticket is recorded (it listens to the ticket events only while on). A failed
   watch turn changes nothing for the run. It owns the steer table;
   a run that ended drops what still waited for it (`Steer.drop/1`).
   """
@@ -48,6 +51,7 @@ defmodule SymphonyElixir.Conductor.Watch do
 
   alias SymphonyElixir.{Artifacts, CommandOutput, Conductor, Config, Orchestrator, RunKind, WaiverRequests}
   alias SymphonyElixir.Conductor.{Facts, Steer}
+  alias SymphonyElixir.MainWorkflows.RunNote
   alias SymphonyElixir.TicketEvents.{Event, StepWord}
   alias SymphonyElixirWeb.ObservabilityPubSub
 
@@ -58,10 +62,11 @@ defmodule SymphonyElixir.Conductor.Watch do
   @run_ends "end"
   # The triggers whose looks `max_turns_per_run` counts.
   @counted_triggers ["step_failed_twice", "step_failed", "qa_step_answer"]
+  @main_failed "main_failed_again"
 
   @typedoc """
-  Why the watch looks at a run, and at what: the step that failed or answered, or how many times the
-  run's minutes or tokens doubled since their limit.
+  Why the watch looks at a run, and at what: the step that failed or answered, the event that says the
+  workflow failed again on `main`, or how many times the run's minutes or tokens doubled since their limit.
   """
   @type reason :: {trigger :: String.t(), about :: String.t() | non_neg_integer()}
 
@@ -93,7 +98,7 @@ defmodule SymphonyElixir.Conductor.Watch do
   """
   @type run_watch :: %{busy: boolean(), issue_id: String.t(), requests: [{String.t(), non_neg_integer()}]}
 
-  @typedoc "What makes the watch look: its timer, a step's end, a request to waive a check, the end of a turn (which may have let either wait) or a person's answer."
+  @typedoc "What makes the watch look: its timer, a step's end or a note on the ticket, a request to waive a check, the end of a turn (which may have let either wait) or a person's answer."
   @type occasion :: :tick | :step | :request | :answer
 
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -129,7 +134,9 @@ defmodule SymphonyElixir.Conductor.Watch do
     {:noreply, look(state, nil, :tick)}
   end
 
-  def handle_info({:ticket_event, %{type: "step.completed", issue_id: issue_id}}, state), do: {:noreply, look(state, issue_id, :step)}
+  def handle_info({:ticket_event, %{type: type, issue_id: issue_id}}, state) when type in ["step.completed", "note"],
+    do: {:noreply, look(state, issue_id, :step)}
+
   def handle_info({:ticket_event, %{type: "check.waiver_requested", issue_id: issue_id}}, state), do: {:noreply, look(state, issue_id, :request)}
   def handle_info({:ticket_event, %{type: "question.answered", issue_id: issue_id}}, state), do: {:noreply, look(state, issue_id, :answer)}
 
@@ -242,7 +249,7 @@ defmodule SymphonyElixir.Conductor.Watch do
   defp look_if_needed(state, run, run_watch, watch, occasion) do
     events = Facts.events(run.issue_id)
     looked = looked(events, run.run_id)
-    reasons = events |> Enum.filter(&(&1.run_id == run.run_id)) |> reasons(run, watch, looked.seen)
+    reasons = main_failures(events, run) ++ (events |> Enum.filter(&(&1.run_id == run.run_id)) |> reasons(run, watch, looked.seen))
 
     case {new_requests(events, run, run_watch, occasion), Enum.find(reasons, &due?(&1, looked, watch, state.now.()))} do
       {[_ | _] = requests, _reason} -> start_turn(state, run, "waiver_requested", %{run_watch | requests: requests})
@@ -267,7 +274,7 @@ defmodule SymphonyElixir.Conductor.Watch do
   @spec look([Event.t()], map(), String.t(), Config.Schema.Conductor.Watch.t()) :: look()
   def look(events, %{run_id: run_id} = run, trigger, watch) do
     run_events = Enum.filter(events, &(&1.run_id == run_id))
-    reasons = reasons(run_events, run, watch, looked(events, run_id).seen)
+    reasons = main_failures(events, run) ++ reasons(run_events, run, watch, looked(events, run_id).seen)
     newest = List.last(run_events)
     %{run_id: run_id, trigger: trigger, reasons: for({trigger, about} <- reasons, do: %{trigger: trigger, about: about}), read_to: newest && newest.id}
   end
@@ -280,14 +287,7 @@ defmodule SymphonyElixir.Conductor.Watch do
   """
   @spec looked([Event.t()], String.t()) :: looked()
   def looked(events, run_id) do
-    ended = for %Event{type: "run.ended"} = ended <- events, is_nil(details(ended)[:not_taken]), into: MapSet.new(), do: ended.run_id
-
-    looks =
-      for %Event{type: "run.started", at: at} = started <- events,
-          %{watch: %{run_id: ^run_id} = look} <- [details(started)],
-          MapSet.member?(ended, started.run_id),
-          do: {at, look}
-
+    looks = for {_at, %{run_id: ^run_id}} = look <- looks(events), do: look
     run_event_ids = for %Event{run_id: ^run_id, id: id} <- events, do: id
 
     %{
@@ -296,6 +296,16 @@ defmodule SymphonyElixir.Conductor.Watch do
       reasons: for({at, look} <- looks, reason <- look.reasons, into: %{}, do: {{reason.trigger, reason.about}, at}),
       seen: for({_at, look} <- looks, id <- read_ids(run_event_ids, look.read_to), into: MapSet.new(), do: id)
     }
+  end
+
+  # The looks at every run of the ticket, each with when it started.
+  defp looks(events) do
+    ended = for %Event{type: "run.ended"} = ended <- events, is_nil(details(ended)[:not_taken]), into: MapSet.new(), do: ended.run_id
+
+    for %Event{type: "run.started", at: at} = started <- events,
+        %{watch: look} <- [details(started)],
+        MapSet.member?(ended, started.run_id),
+        do: {at, look}
   end
 
   defp details(%Event{payload: payload}), do: Map.get(payload, :signal_details) || %{}
@@ -322,15 +332,34 @@ defmodule SymphonyElixir.Conductor.Watch do
   @doc """
   Whether `reason` is looked at now (`now`), after what was `looked` at. A failure or an answer is while the run
   has counted looks left and the interval passed since the last look for the same one; a limit is once at each
-  doubling, however many looks the run had.
+  doubling, however many looks the run had, and a failure on `main` at once.
   """
   @spec due?(reason(), looked(), Config.Schema.Conductor.Watch.t(), DateTime.t()) :: boolean()
   def due?({_trigger, doublings} = reason, looked, _watch, _now) when is_integer(doublings), do: not is_map_key(looked.reasons, reason)
+
+  def due?({@main_failed, _note}, _looked, _watch, _now), do: true
 
   def due?(reason, looked, watch, now) do
     looked_at = looked.reasons[reason]
     looked.counted < watch.max_turns_per_run and (is_nil(looked_at) or DateTime.diff(now, looked_at, :second) >= watch.min_interval_minutes * 60)
   end
+
+  # The failures on `main` the ticket's plan was written without (one with no plan: that came since the run started)
+  # and no look at any of its runs took.
+  defp main_failures(events, run) do
+    taken = for {_at, look} <- looks(events), %{trigger: @main_failed, about: note} <- look.reasons, do: note
+    for event <- since_plan(events, run), RunNote.failure?(event), event.id not in taken, do: {@main_failed, event.id}
+  end
+
+  defp since_plan(events, run) do
+    case events |> Enum.reverse() |> Enum.split_while(&(&1.type != "plan.written")) do
+      {_newest_first, []} -> Enum.filter(events, &since_start?(&1, run))
+      {newest_first, _plan_and_before} -> Enum.reverse(newest_first)
+    end
+  end
+
+  defp since_start?(event, %{started_at: %DateTime{} = started_at}), do: DateTime.after?(event.at, started_at)
+  defp since_start?(_event, _run), do: false
 
   @doc """
   Why the watch would look at `run` now, the strongest reason first, from its `events` (oldest

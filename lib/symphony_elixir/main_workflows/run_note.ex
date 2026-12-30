@@ -8,7 +8,8 @@ defmodule SymphonyElixir.MainWorkflows.RunNote do
   While the ticket has no plan yet, a note changes what the plan rests on: the next draft is written
   with it (`SymphonyElixir.Conductor.PlanTrace`, `SymphonyElixir.Conductor.Facts`), and a question
   whether to go on with the plan as it stood no longer asks about the plan there will be, so it is
-  settled.
+  settled. Once a run works on the ticket, a later failure makes the Conductor look at it
+  (`SymphonyElixir.Conductor.Watch`): it may show more than the plan covers.
   """
 
   require Logger
@@ -44,6 +45,10 @@ defmodule SymphonyElixir.MainWorkflows.RunNote do
   @spec note?(Event.t()) :: boolean()
   def note?(%Event{type: "note", idempotency: @key <> _run}), do: true
   def note?(_event), do: false
+
+  @doc "Whether `event` is one of these notes and says the workflow failed again."
+  @spec failure?(Event.t()) :: boolean()
+  def failure?(%Event{idempotency: key} = event), do: note?(event) and String.ends_with?(key, ":failed")
 
   # A redelivery finds the note it already wrote: a question asked since then knew of that run.
   defp settle_gaps_question(ticket, note) do

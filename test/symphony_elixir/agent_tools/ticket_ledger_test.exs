@@ -327,6 +327,18 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       assert {false, %{"error" => %{"reason" => "invalid_payload"}}} = call("ticket_record", %{"type" => "step.completed", "payload" => failed}, session(ctx))
     end
 
+    # MA-163: the rework recorded the review's change as a finding it fixed, and was told only that the id is unknown.
+    test "a change Code Review asked for is no finding to resolve: the refusal says the next review checks it", ctx do
+      findings = [%{summary: "The stack reaches the user", file: "lib/a.ex", line_range: %{start: 1, end: 2}, quoted_snippet: "x", suggested_fix: "Send its message."}]
+      payload = %{kind: "code_review", outcome: "request_changes", reason: "One fix", findings: findings}
+      %{seq: seq} = record!("verdict.recorded", payload, [])
+      resolve = fn id -> call("ticket_record", %{"type" => "finding.resolved", "payload" => %{"finding_id" => id, "how" => "x", "head" => "abc"}}, session(ctx)) end
+
+      assert {false, %{"error" => %{"reason" => "review_change", "message" => message}}} = resolve.("r#{seq}f1")
+      assert message =~ "the next review checks it on the new head, so there is nothing to record for it"
+      assert {false, %{"error" => %{"reason" => "unknown_finding"}}} = resolve.("r#{seq}f2")
+    end
+
     # MA-93: Symphony recorded the step's start, the agent recorded it again, and the ticket showed the step twice.
     test "the start of a step the run has open is not recorded again: the answer is the start it has", ctx do
       step = %{"step_id" => "code", "title" => "Write the code", "mode" => "delegated"}

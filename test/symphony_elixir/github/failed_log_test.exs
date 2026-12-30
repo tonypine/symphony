@@ -80,6 +80,14 @@ defmodule SymphonyElixir.GitHub.FailedLogTest do
     assert FailedLog.error_line("setup\nmore") == nil
   end
 
+  # MA-166: the fix ticket named a test that passed as the first error, and its duration changes with every run.
+  test "error_line/1 passes over a test that passed, whatever its name says" do
+    passed = ["  \e[32m✓\e[39m reports processing, ready and failed with its reason 1242ms", "ok 3 - a failed job's panel", "--- PASS: TestFailedPull (0.02s)", "PASS src/errors.test.ts"]
+    log = Enum.join(passed ++ [" ❯ test/drawing-pool.test.ts (3 tests | 2 failed)", "TestTimeoutError: Test timed out in 30000ms."], "\n")
+    assert FailedLog.error_line(log) == "❯ test/drawing-pool.test.ts (3 tests | 2 failed)"
+    assert FailedLog.error_line(Enum.join(passed, "\n")) == nil
+  end
+
   test "failed_tests/1 names the tests a job failed, once each: ExUnit, XCTest and pytest" do
     exunit = "  1) test renders the block (MyApp.WatchTest)\n     test/my_app/watch_test.exs:56\n  2) test renders a (nested) title (MyApp.WatchTest)\n  1) test renders the block (MyApp.WatchTest)"
     assert FailedLog.failed_tests(exunit) == ["test renders the block (MyApp.WatchTest)", "test renders a (nested) title (MyApp.WatchTest)"]

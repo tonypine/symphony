@@ -571,7 +571,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @conductor_junctions ~w(grooming after_coding after_qa_fail after_qa_blocked after_rework after_run_failed before_merge message sub_ticket_ended final_check child_message during_run before_park plan_trace)
   # What made the Conductor's watch look at a running run (`SymphonyElixir.Conductor.Watch`), and `ci_failed`, which
   # is Symphony's own word to the run (`SymphonyElixir.PrWatch.Repo`).
-  @watch_triggers ~w(step_failed step_failed_twice qa_step_answer run_minutes run_tokens waiver_requested message ci_failed)
+  @watch_triggers ~w(step_failed step_failed_twice qa_step_answer run_minutes run_tokens waiver_requested message ci_failed main_failed_again)
 
   # How a check of a plan is proved (`SymphonyElixir.TicketChecks`).
   @check_proofs ~w(test qa design attached search)

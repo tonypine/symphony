@@ -4,6 +4,7 @@ defmodule SymphonyElixir.Conductor.WatchTest do
   alias SymphonyElixir.{Artifacts, Conductor, Questions, TicketEvents, UsageLimit, WaiverRequests}
   alias SymphonyElixir.Conductor.{Facts, Steer, Watch}
   alias SymphonyElixir.Config.Schema
+  alias SymphonyElixir.MainWorkflows.RunNote
   alias SymphonyElixir.TicketEvents.Event
 
   @watch %Schema.Conductor.Watch{
@@ -329,6 +330,64 @@ defmodule SymphonyElixir.Conductor.WatchTest do
       refute_received {:turn, _run_id, _trigger, _watch}
       send(pid, {:watch_done, run_id})
       assert_receive {:turn, ^run_id, "step_failed_twice", ^pid}
+    end
+
+    # MA-166: main failed in two more test files while the run fixed the first, and nobody read the note.
+    test "looks at once, and once, when the workflow the ticket fixes failed again on main after its plan was written", %{run: run, issue_id: issue_id} = ctx do
+      watch_on!(min_interval_minutes: 10, max_turns_per_run: 1)
+      issue = %{id: issue_id, repo_key: "default", identifier: "WATCH"}
+      fails_on_main! = fn id -> :ok = RunNote.record(issue, %{sha: "abc", run_id: id}, :failed, "It failed again on main: #{id}.") end
+
+      fails_on_main!.("1")
+      planned!(issue_id)
+      %{pid: pid} = start_watch!(subscribe: true, running: fn -> [run] end)
+      send(pid, :tick)
+      :ok = RunNote.record(issue, %{sha: "abc", run_id: "2"}, :passed, "It passed.")
+      :sys.get_state(pid)
+      refute_received {:turn, _run_id, _trigger, _watch}, "the plan was written with the first failure, and a pass is none"
+
+      fails_on_main!.("3")
+      run_id = run.run_id
+      assert_receive {:turn, ^run_id, "main_failed_again", ^pid}
+      test = self()
+
+      turn = fn _plan, _issue, _run_id, prompt ->
+        send(test, {:prompt, prompt})
+        {:ok, [~s({"instructions": null, "update": "It goes on."})], 5}
+      end
+
+      assert Conductor.watch(run, "main_failed_again", turn: turn) == :ok
+      assert_receive {:prompt, prompt}
+      assert prompt =~ "It failed again on main: 3."
+      assert %{looks: 1, counted: 0, reasons: reasons} = looked(run)
+      assert [{"main_failed_again", _note}] = Map.keys(reasons)
+
+      # Neither this run nor the ticket's next one looks at the same failure again.
+      send(pid, {:watch_done, run_id})
+      send(pid, :tick)
+      record_step!(ctx, "tests", "passed")
+      next = %{run | run_id: run_id <> "-next"}
+      %{pid: next_pid} = start_watch!(running: fn -> [next] end)
+      send(next_pid, :tick)
+      for watch <- [pid, next_pid], do: :sys.get_state(watch)
+      refute_received {:turn, _run_id, _trigger, _watch}
+    end
+
+    test "on a ticket with no plan, a failure on main counts from the run's start", %{run: run, issue_id: issue_id} do
+      watch_on!()
+      :ok = RunNote.record(%{id: issue_id, repo_key: "default", identifier: "WATCH"}, %{sha: "abc", run_id: "1"}, :failed, "Again.")
+      run_id = run.run_id
+
+      for not_since <- [%{run | started_at: DateTime.add(DateTime.utc_now(), 60)}, Map.delete(run, :started_at)] do
+        %{pid: pid} = start_watch!(running: fn -> [not_since] end)
+        send(pid, :tick)
+        :sys.get_state(pid)
+        refute_received {:turn, _run_id, _trigger, _watch}
+      end
+
+      %{pid: pid} = start_watch!(running: fn -> [%{run | started_at: DateTime.add(DateTime.utc_now(), -60)}] end)
+      send(pid, :tick)
+      assert_receive {:turn, ^run_id, "main_failed_again", ^pid}
     end
 
     test "the same step that fails on is looked at again after the interval, over a restart of Symphony too, and not once it passed", %{run: run} = ctx do
