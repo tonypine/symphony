@@ -17,6 +17,8 @@ defmodule SymphonyElixir.GitHub.FailedLog do
 
   @no_job_id "The failed checks name no GitHub Actions job, so there is no log of theirs to read."
   @error_line ~r/(error|failed|failure|exception|stacktrace|traceback|panic)/i
+  # How Vitest, Playwright, Mocha, Node, Jest, Go and TAP start the line of a test that passed.
+  @passed_test_starts ["✓", "✔", "√", "--- PASS", "PASS ", "ok "]
   @failed_test [~r/\A\d+\) (test .+ \([\w.]+\))\z/, ~r/\ATest Case '(.+)' failed/, ~r/\AFAILED (\S+)/]
 
   @typedoc "The excerpt for the prompt and the first error line in it, with the jobs read and the tests each names as failed when asked for."
@@ -116,9 +118,12 @@ defmodule SymphonyElixir.GitHub.FailedLog do
     |> Enum.uniq()
   end
 
-  @doc "The first line of `log` that reads like an error, trimmed and without its timestamp; nil when none does."
+  @doc """
+  The first line of `log` that reads like an error, trimmed and without its timestamp; nil when none does. The line of
+  a test that passed is none, whatever its name says.
+  """
   @spec error_line(String.t()) :: String.t() | nil
-  def error_line(log) when is_binary(log), do: log |> lines() |> Enum.find(&String.match?(&1, @error_line))
+  def error_line(log) when is_binary(log), do: log |> lines() |> Enum.find(&(String.match?(&1, @error_line) and not String.starts_with?(&1, @passed_test_starts)))
 
   defp first_line(log), do: log |> lines() |> List.first()
 
