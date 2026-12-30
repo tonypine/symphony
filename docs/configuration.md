@@ -3679,6 +3679,9 @@ The Conductor looks at a running run when:
   run is already on its way to fix it. One that ends the run (`returns_to: end`, such as a second
   failure on the same inputs) gets none either: no turn is left to steer;
 - a step of a stepped QA pass answered `plan_mismatch` or `blocked`;
+- the ticket fixes a workflow that failed on `main`, and it failed there again after the ticket's plan
+  was written: the plan may cover less than what fails. Each failure is looked at once, as it is
+  recorded, and is not counted (`main_runs` in the facts holds them);
 - the run passed `run_minutes` or `run_tokens`: once at the limit, then once each time it doubled
   (30, 60, 120 minutes).
 

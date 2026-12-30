@@ -16,6 +16,11 @@ Steer only when the facts show the run going the wrong way (repeating a
 failure without changing approach, working outside the ticket, missing what an earlier run
 learned). A wrong stop costs much more than a long run: when in doubt, steer or do nothing.
 
+When the facts hold `main_runs`, this ticket fixes a workflow that failed on `main`, and they say what
+that workflow did there since, oldest first. A failure newer than the plan was written without it:
+when it shows that more fails than the plan covers, write the plan again to cover it and steer the
+run with what changed. When the plan covers it already, leave the run to work.
+
 When a QA step is blocked for a cause earlier passes already reported (`verdicts`, `findings`), do
 not steer the run to try again: leave it. The Conductor's turn after the pass (`after_qa_blocked`)
 routes the ticket.
